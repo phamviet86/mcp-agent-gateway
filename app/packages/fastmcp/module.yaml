@@ -1,12 +1,12 @@
 id: fastmcp
 type: "0602"
-version: 0.4.0
-status: tested            # contract-tests 0602 (version 3) passed in 0705 bp-01-default on 2026-12-14 (T0602-50 live not run)
+version: 0.5.0
+status: tested            # contract-tests 0602 (version 4) passed in 0705 bp-01-default for 0.5.0 on 2026-12-14 (T0602-50 and T0602-70 live not run)
 radar_ring: adopt
 subtopics: ["0903"]
 connection: M1
 replacement_level: B
-fits: [0705-mcp-agent-gateway-py/0602@3]
+fits: [0705-mcp-agent-gateway-py/0602@4]
 variant_of: null
 official_docs: https://gofastmcp.com/
 run_local: null             # no service of its own; runs inside the gateway process (test harness: blueprint compose.yaml)

@@ -4,7 +4,7 @@
 
 Runs `agy acp` natively on the gateway host, with the host user's own Antigravity login, one process per job in its own process group, and plays the ACP client over its stdio with the `agent-client-protocol` package 1.1.0.
 
-Contract: [0607-agent-runtime.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0607-agent-runtime.md), version 3. Module version 0.4.0, status in `module.yaml`. Python distribution `gw-runtime-antigravity`, package `gw_runtime_antigravity`; depends on `gw-tooling` and `agent-client-protocol==1.1.0`.
+Contract: [0607-agent-runtime.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0607-agent-runtime.md), version 4. Module version 0.5.0, status in `module.yaml`. Python distribution `gw-runtime-antigravity`, package `gw_runtime_antigravity`; depends on `gw-tooling` and `agent-client-protocol==1.1.0`.
 
 ## Interface
 
@@ -14,6 +14,7 @@ Contract: [0607-agent-runtime.md](https://github.com/phamviet86/viets-programmin
 - Delegation: the gateway MCP entry is an ACP `HttpMcpServer` with an `Authorization: Bearer <capability token>` header.
 - The job instructions prefix the first prompt, because ACP has no system prompt slot every agent honours.
 - Probe: `agy --version`; `logged_in` is `None`, because no login status command is documented.
+- No `background` capability ([ADR 0014](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0014-background-work-tracked-by-the-gateway.md)): an ACP prompt turn ends with a `stopReason` and `session/cancel` cancels it; the protocol has no background task notion (<https://agentclientprotocol.com/protocol/prompt-turn>), so the worker instructions keep the foreground rule.
 
 ## Tests
 

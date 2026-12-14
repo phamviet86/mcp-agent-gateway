@@ -1,12 +1,12 @@
 id: gateway-api-keys
 type: "0401"
-version: 0.2.0
-status: tested            # contract-tests 0401 passed in 0705 bp-01-default on 2026-12-13 (T0401-17 vps not run)
+version: 0.5.0
+status: tested            # contract-tests 0401 passed in 0705 bp-01-default for 0.5.0 on 2026-12-14 (T0401-17 vps and T0401-23 live not run)
 radar_ring: trial
 subtopics: ["1101", "1104"]  # 1102 for key hashing; library gap G3 in stack 0705 skeleton
 connection: M1
 replacement_level: B
-fits: [0705-mcp-agent-gateway-py/0401@1]
+fits: [0705-mcp-agent-gateway-py/0401@2]
 variant_of: null
 # Gateway-issued client API keys: gw-admin key create --name <client>, list, revoke;
 # only a hash stored in SQLite; rate limit on failed attempts. Required on every HTTP

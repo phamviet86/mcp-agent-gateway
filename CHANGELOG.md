@@ -2,6 +2,25 @@
 
 Each release of `mcp-gateway` and the packages in `app/packages/`. Add a section for every tag `v<version>` before pushing the tag.
 
+## 0.5.0 - 2026-12-14
+
+Taken from blueprint `0705-mcp-agent-gateway-py@0.5.0/bp-01-default` (stack decisions 15 to 17, ADRs 0014 to 0016). Release 0.4.0 was never tagged; 0.5.0 is the first tag.
+
+### Features
+
+- Background work: the Claude adapter tracks background subagents and commands (`TaskStartedMessage`, `TaskNotificationMessage`, `TaskUpdatedMessage`) and keeps the job `running` until they end, then returns the answer the worker gives after them. `interrupt` stops each background task with `stop_task` before the process group is killed. `catalog` lists the new `background` capability; the worker instructions now differ per runtime (background subagents allowed only where the runtime has the capability). Codex and Antigravity keep the foreground rule; their limits are in the adapter docstrings and READMEs.
+- Codex completion message: a top-level `assign` from an interactive Codex session over `127.0.0.1` or `localhost` gets one `codex queue --thread <id> --message <text>` call when the job ends `done`, `needs_input`, or `failed`, with a 5-second timeout and outside the job locks. A failure is recorded as a `notification_error` transcript event and an audit row and never changes the job. New configuration key `notify_codex` (default `true`), shown by `mcp-gateway check`; the `assign` receipt has a `notification` field.
+- `gw-admin register claude | codex`: creates a key and runs `claude mcp add-json --scope user gateway -` (key on stdin) or writes `~/.config/mcp-gateway/gateway-codex.env` (mode `0600`) and runs `codex mcp add gateway --url <url> --bearer-token-env-var MCP_GATEWAY_API_KEY`. The key is never printed; a failed client command revokes it; `--dry-run` prints the steps with the key redacted.
+- Test kit: the fake agent simulates background tasks (`background <seconds> <name>`) and `stop_task`; the MCP test client sends `_meta` and extra headers.
+
+### Package versions
+
+- `gw_tooling` (fastmcp), `gw_runtime_claude`, `gw_runtime_codex`, `gw_runtime_antigravity`, `gw_auth` (gateway-api-keys), `gw_testkit` (pytest): 0.5.0. `gw_store` (sqlite): 0.2.0, unchanged.
+
+### Documents
+
+- README quick start and `deployment/README.md` register Claude Code and Codex with `gw-admin register`; the manual entries stay for other clients and remote use.
+
 ## 0.4.0 - 2026-12-14
 
 First release of the project, from blueprint `0705-mcp-agent-gateway-py@0.4.0/bp-01-default`.

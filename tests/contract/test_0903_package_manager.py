@@ -50,7 +50,7 @@ def test_t0903_02_production_install() -> None:
         assert (PROD_VENV / "bin" / name).is_file(), f"{name} missing from {PROD_VENV}"
     out = subprocess.run([str(PROD_VENV / "bin" / "mcp-gateway"), "--version"], capture_output=True, text=True,
                          timeout=60)
-    assert out.returncode == 0 and out.stdout.strip() == "mcp-gateway 0.4.0"
+    assert out.returncode == 0 and out.stdout.strip() == "mcp-gateway 0.5.0"
     names = subprocess.run([str(PROD_VENV / "bin" / "python"), "-c",
                             "import importlib.metadata as m; print('\\n'.join(d.metadata['Name'] for d in m.distributions()))"],
                            capture_output=True, text=True, timeout=60).stdout.lower().split()
@@ -71,7 +71,7 @@ def test_t0903_03_check(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = proc.stdout.strip().splitlines()
     assert [line.split()[:3] for line in lines] == [
-        ["ok", "config", str(config)], ["ok", "database", str(tmp_path / "data")],
+        ["ok", "config", str(config)], ["ok", "database", str(tmp_path / "data")], ["ok", "notify_codex", "true"],
         ["ok", "runtime", "fake:"], ["ok", "runtime", "fake-bare:"]]
 
 
@@ -128,6 +128,30 @@ def test_t0903_12_invalid_approvals(gateway_factory, value: object) -> None:  # 
     proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
     assert proc.returncode == 2, proc.stderr
     assert "configuration error in runtimes.fake.approvals" in proc.stderr and '"cli" or "auto"' in proc.stderr
+
+
+@pytest.mark.integration
+def test_t0903_13_notify_codex_key(gateway_factory, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    # decision 16: the top-level notify_codex key, default true, shown by check; a non-boolean exits 2
+    codex = tmp_path / "codex"
+    codex.write_text("#!/bin/sh\nexit 0\n")
+    codex.chmod(0o755)
+    runtimes = {"fake": {"cli": FAKE_AGENT}, "codex": {"enabled": False, "cli": str(codex)}}
+    expected = {None: f"ok notify_codex true (codex queue through {codex})", False: "ok notify_codex false"}
+    for value, line in expected.items():
+        extra = {"runtimes": runtimes} if value is None else {"runtimes": runtimes, "notify_codex": value}
+        gw = gateway_factory(config=extra, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "check"], env=gw.env(), capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert line in proc.stdout.splitlines()
+    gw = gateway_factory(start=False)
+    proc = subprocess.run([MCP_GATEWAY, "check"], env=gw.env(), capture_output=True, text=True, timeout=120)
+    assert "ok notify_codex true (no message is sent: [runtimes.codex].cli is not an executable file)" \
+        in proc.stdout.splitlines()
+    for value in ("yes", 1):
+        gw = gateway_factory(config={"notify_codex": value}, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and "configuration error in notify_codex: must be true or false" in proc.stderr
 
 
 @pytest.mark.unit

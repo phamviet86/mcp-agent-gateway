@@ -95,3 +95,14 @@ def test_result_helpers() -> None:
     assert text_result({"a": 1}, False)["content"][0]["text"] == '{"a": 1}'
     err = tool_error("not_found", "missing", job="job_1")
     assert err["is_error"] and err["structured"]["error"] == {"code": "not_found", "message": "missing", "job": "job_1"}
+
+
+def test_background_capability_and_event() -> None:
+    # stack decision 15: "background" is the seventh capability; its event names the task and status
+    from gw_tooling.runtime_api import BACKGROUND_STOP_S, CAPABILITIES, background_event
+
+    assert CAPABILITIES == ("steer", "interrupt", "archive", "delete", "resume", "delegate", "background")
+    assert background_event("t1", "running", "build") == {"kind": "background", "text": "build",
+                                                           "data": {"task": "t1", "status": "running"}}
+    assert background_event("t1", "stopped") == {"kind": "background", "data": {"task": "t1", "status": "stopped"}}
+    assert 0 < BACKGROUND_STOP_S <= 10

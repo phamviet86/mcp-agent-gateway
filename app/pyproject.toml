@@ -1,6 +1,6 @@
 [project]
 name = "mcp-gateway"
-version = "0.4.0"
+version = "0.5.0"
 description = "MCP agent gateway: assign, steer, and collect coding jobs on the claude, codex, and agy CLIs of one host"
 requires-python = ">=3.13"
 dependencies = [

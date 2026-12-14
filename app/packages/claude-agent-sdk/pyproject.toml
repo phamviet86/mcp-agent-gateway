@@ -1,6 +1,6 @@
 [project]
 name = "gw-runtime-claude"
-version = "0.4.0"
+version = "0.5.0"
 description = "Contract 0607 adapter: Claude Code through the Claude Agent SDK, launched natively"
 requires-python = ">=3.13"
 dependencies = ["gw-tooling", "claude-agent-sdk==0.2.193"]

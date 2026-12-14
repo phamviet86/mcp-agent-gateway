@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,11 +30,19 @@ def test_case_ids(tmp_path: Path) -> None:
     assert compare(cases, {"test_t0602_01_a", "test_t0602_01_b", "test_t0602_02_c"})[2] == ["T0602-01"]
 
 
+def agent_env(home: Path) -> dict[str, str]:
+    """A bare environment; PYTHONPATH is kept so a dev loop that mounts the sources runs them."""
+    env = {"HOME": str(home), "PATH": "/bin"}
+    if os.environ.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.environ["PYTHONPATH"]
+    return env
+
+
 def run_agent(cwd: Path, text: str, home: Path) -> list[dict]:
     turn = {"type": "turn", "job": "job_1", "session": "ses_1", "text": text, "resume": None,
             "capabilities": ["steer", "interrupt", "resume"]}
     proc = subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent"], input=json.dumps(turn) + "\n",
-                          cwd=cwd, capture_output=True, text=True, timeout=30, env={"HOME": str(home), "PATH": "/bin"})
+                          cwd=cwd, capture_output=True, text=True, timeout=30, env=agent_env(home))
     return [json.loads(line) for line in proc.stdout.splitlines()]
 
 
@@ -44,7 +53,55 @@ def test_fake_agent_echo_and_version(tmp_path: Path) -> None:
     assert (tmp_path / ".fake-sessions" / f"{messages[0]['vendor_session_id']}.json").exists()
     version = subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent", "--version"], capture_output=True,
                              text=True, timeout=30)
-    assert version.stdout.strip() == "fake-agent 0.4.0"
+    assert version.stdout.strip() == "fake-agent 0.5.0"
+
+
+def test_fake_agent_background_task_ends_in_a_second_result(tmp_path: Path) -> None:
+    # decision 15: the first result arrives while the task runs; a continuation result follows its end
+    proc = subprocess.Popen([sys.executable, "-m", "gw_testkit.fake_agent"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, cwd=tmp_path, text=True, env=agent_env(tmp_path))
+    assert proc.stdin and proc.stdout
+    turn = {"type": "turn", "job": "job_1", "session": "ses_1", "text": "background 1 build\necho started",
+            "resume": None, "capabilities": []}
+    proc.stdin.write(json.dumps(turn) + "\n")
+    proc.stdin.flush()   # stdin stays open: an adapter that closes it is gone, and the agent stops waiting
+    messages = []
+    for line in proc.stdout:
+        messages.append(json.loads(line))
+        if messages[-1]["type"] == "result" and messages[-1]["answer"].startswith("background: build exit"):
+            break
+    proc.stdin.close()
+    assert proc.wait(timeout=30) == 0
+    kinds = [m["type"] for m in messages if m["type"] in ("task_started", "task_notification", "result")]
+    assert kinds == ["task_started", "result", "task_notification", "result"]
+    assert [m for m in messages if m["type"] == "task_notification"][0]["status"] == "completed"
+    assert messages[-1]["answer"] == "background: build exit 0"
+    assert (tmp_path / "build.pid").read_text().strip().isdigit()
+
+
+def test_fake_agent_stop_task_kills_the_background_task(tmp_path: Path) -> None:
+    proc = subprocess.Popen([sys.executable, "-m", "gw_testkit.fake_agent"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, cwd=tmp_path, text=True, env=agent_env(tmp_path))
+    assert proc.stdin and proc.stdout
+    turn = {"type": "turn", "job": "job_1", "session": "ses_1", "text": "background 60 long", "resume": None,
+            "capabilities": []}
+    proc.stdin.write(json.dumps(turn) + "\n")
+    proc.stdin.flush()
+    seen = []
+    for line in proc.stdout:
+        message = json.loads(line)
+        seen.append(message)
+        if message["type"] == "task_started":
+            proc.stdin.write(json.dumps({"type": "interrupt"}) + "\n")
+            proc.stdin.write(json.dumps({"type": "stop_task", "task_id": message["task_id"]}) + "\n")
+            proc.stdin.flush()
+        if message["type"] == "task_notification":
+            break
+    proc.stdin.close()
+    assert proc.wait(timeout=30) == 0
+    assert seen[-1]["status"] == "stopped"
+    pid = int((tmp_path / "long.pid").read_text())
+    assert not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text().split()[2]
 
 
 def test_fake_agent_fail(tmp_path: Path) -> None:
@@ -60,7 +117,7 @@ def test_fake_agent_runs_without_asking_and_requests_when_told(tmp_path: Path) -
             "resume": None, "capabilities": []}
     stdin = json.dumps(turn) + "\n" + json.dumps({"type": "permission_response", "id": 1, "decision": "cancel"}) + "\n"
     proc = subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent"], input=stdin, cwd=tmp_path,
-                          capture_output=True, text=True, timeout=30, env={"HOME": str(tmp_path), "PATH": "/bin"})
+                          capture_output=True, text=True, timeout=30, env=agent_env(tmp_path))
     out = [json.loads(line) for line in proc.stdout.splitlines()]
     assert {"type": "permission_request", "id": 1, "command": "make"} in out
     assert out[-1]["answer"] == "request-run: make not approved"

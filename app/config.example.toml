@@ -6,6 +6,10 @@ allowed_origins = []                 # a present Origin must be listed; absent O
 allowed_roots = ["/Users/me/code"]   # cwd must lie under one of these; keep this file's folder and data_dir outside them
 data_dir = ""                        # empty: $XDG_DATA_HOME/mcp-gateway or ~/.local/share/mcp-gateway
 keepalive_s = 15                     # SSE comment interval; 0 only for check C1
+# notify_codex (decision 16): when an interactive Codex session assigns a top-level job over 127.0.0.1,
+# run "<[runtimes.codex].cli> queue --thread <id> --message ..." once after the job is done, needs_input, or
+# failed. Needs [runtimes.codex].cli to be an executable file, even with enabled = false. Default true.
+notify_codex = true
 
 [limits]
 depth = 2

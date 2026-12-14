@@ -1,7 +1,8 @@
 """`gw-admin key create | list | revoke` of contract 0401.
 
 The gateway's `gw-admin` entry point registers these subcommands with `add_key_parser` and runs them with
-`run_key_command`; this module never opens the database itself.
+`run_key_command`; this module never opens the database itself. `create_key` is the shared create step that
+`key create` and the gateway's `gw-admin register` both use (stack decision 17).
 """
 
 from __future__ import annotations
@@ -10,9 +11,10 @@ import argparse
 import json
 import secrets
 import sys
+from dataclasses import dataclass
 from typing import Any, TextIO
 
-from gw_auth.keys import NAME_PATTERN, generate, valid_scopes
+from gw_auth.keys import NAME_PATTERN, NewKey, generate, valid_scopes
 from gw_store import Store, iso
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_NO_MATCH = 0, 1, 2, 3
@@ -37,29 +39,44 @@ def _audit(store: Store, action: str, outcome: str, target: str | None, detail: 
                 target=target, detail=detail)
 
 
+@dataclass(frozen=True)
+class Created:
+    """Outcome of `create_key`: the new key, or an exit code and a message for stderr."""
+
+    code: int
+    key: NewKey | None = None
+    scopes: tuple[str, ...] = ()
+    message: str = ""
+
+
+def create_key(store: Store, name: str, principal: str, scopes_text: str, *, action: str = "admin:key-create",
+               detail: dict[str, Any] | None = None) -> Created:
+    """Validate, create, and audit one client key; the caller decides where the secret goes."""
+    if not NAME_PATTERN.match(name):
+        return Created(EXIT_USAGE, message=f"error: --name must match {NAME_PATTERN.pattern}")
+    if not NAME_PATTERN.match(principal):
+        return Created(EXIT_USAGE, message=f"error: --principal must match {NAME_PATTERN.pattern}")
+    scopes = valid_scopes(scopes_text)
+    if scopes is None:
+        return Created(EXIT_USAGE, message="error: --scopes must be a non-empty subset of read, run, admin")
+    key = generate()
+    if not store.create_api_key(key_id=key.key_id, name=name, principal=principal, scopes=" ".join(scopes),
+                                sha256=key.sha256):
+        _audit(store, action, "conflict", name, {"name": name, **(detail or {})})
+        return Created(EXIT_ERROR, message=f"error: an active key is already named {name}")
+    _audit(store, action, "ok", f"gwk_{key.key_id}",
+           {"name": name, "principal": principal, "scopes": list(scopes), **(detail or {})})
+    return Created(EXIT_OK, key, tuple(scopes))
+
+
 def run_key_command(args: argparse.Namespace, store: Store, out: TextIO = sys.stdout,
                     err: TextIO = sys.stderr) -> int:
     if args.key_command == "create":
-        if not NAME_PATTERN.match(args.name):
-            print(f"error: --name must match {NAME_PATTERN.pattern}", file=err)
-            return EXIT_USAGE
-        if not NAME_PATTERN.match(args.principal):
-            print(f"error: --principal must match {NAME_PATTERN.pattern}", file=err)
-            return EXIT_USAGE
-        scopes = valid_scopes(args.scopes)
-        if scopes is None:
-            print("error: --scopes must be a non-empty subset of read, run, admin", file=err)
-            return EXIT_USAGE
-        key = generate()
-        created = store.create_api_key(key_id=key.key_id, name=args.name, principal=args.principal,
-                                       scopes=" ".join(scopes), sha256=key.sha256)
-        if not created:
-            print(f"error: an active key is already named {args.name}", file=err)
-            _audit(store, "admin:key-create", "conflict", args.name, {"name": args.name})
-            return EXIT_ERROR
-        _audit(store, "admin:key-create", "ok", f"gwk_{key.key_id}",
-               {"name": args.name, "principal": args.principal, "scopes": scopes})
-        print(key.full, file=out)
+        created = create_key(store, args.name, args.principal, args.scopes)
+        if created.key is None:
+            print(created.message, file=err)
+            return created.code
+        print(created.key.full, file=out)
         print("Store this key now: it is shown only once.", file=err)
         return EXIT_OK
     if args.key_command == "list":

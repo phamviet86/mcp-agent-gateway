@@ -26,6 +26,7 @@ from gw_tooling.runtime_api import AgentRuntime
 from mcp_gateway import __version__
 from mcp_gateway.clock import Clock
 from mcp_gateway.core import JobCore
+from mcp_gateway.notifications import codex_cli
 from mcp_gateway.registry import build_runtimes
 from mcp_gateway.settings import ConfigError, Settings, load_settings
 
@@ -103,6 +104,13 @@ async def _check(settings: Settings) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"fail database {settings.data_dir}: {exc}")
         failed = True
+    codex = settings.runtimes.get("codex")
+    if not settings.notify_codex:
+        print("ok notify_codex false")
+    elif codex is not None and codex_cli(codex.cli):
+        print(f"ok notify_codex true (codex queue through {codex.cli})")
+    else:
+        print("ok notify_codex true (no message is sent: [runtimes.codex].cli is not an executable file)")
     runtimes = build_runtimes(settings)
     for name, runtime in runtimes.items():
         conf = settings.runtimes[name]

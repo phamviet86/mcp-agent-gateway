@@ -63,6 +63,20 @@ def test_admin_create_list_revoke(store: Store) -> None:
     assert {r["action"] for r in store.audit_rows()} >= {"admin:key-create", "admin:key-list", "admin:key-revoke"}
 
 
+def test_create_key_helper_for_register(store: Store) -> None:
+    # decision 17: gw-admin register reuses the create step and audits under its own action
+    from gw_auth.admin import create_key
+
+    created = create_key(store, "claude", "owner", "read,run", action="admin:register", detail={"client": "claude"})
+    assert created.code == 0 and created.key is not None and created.scopes == ("read", "run")
+    again = create_key(store, "claude", "owner", "read,run", action="admin:register")
+    assert again.code == 1 and again.key is None and "already named claude" in again.message
+    assert create_key(store, "claude", "owner", "root").code == 2
+    rows = [r for r in store.audit_rows() if r["action"] == "admin:register"]
+    assert [r["outcome"] for r in rows] == ["ok", "conflict"]
+    assert created.key.full not in json.dumps(rows, default=str)
+
+
 def test_verifier_paths(store: Store) -> None:
     clock = Clock()
     verifier = ApiKeyVerifier(store, clock=clock)

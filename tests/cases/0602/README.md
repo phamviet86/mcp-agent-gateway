@@ -1,6 +1,6 @@
 # Contract tests for position 0602: agent tooling
 
-> Copy of `stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contract-tests/0602/README.md` from the library repository `phamviet86/viets-programming` at stack 0.4.0. `tests/check_case_ids.py` (T0701-02) reads the table below. In this project the tests live in `tests/contract/test_0602_agent_tooling.py`, every `blueprints/bp-01-default/` path below maps to the project root, and `~/Dev/0705-mcp-agent-gateway-py-bp-01` maps to the test folder `~/Dev/mcp-agent-gateway`. Change a case in the library first, then copy the table again.
+> Copy of `stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contract-tests/0602/README.md` from the library repository `phamviet86/viets-programming` at stack 0.5.0. `tests/check_case_ids.py` (T0701-02) reads the table below. In this project the tests live in `tests/contract/test_0602_agent_tooling.py`, every `blueprints/bp-01-default/` path below maps to the project root, and `~/Dev/0705-mcp-agent-gateway-py-bp-01` maps to the test folder `~/Dev/mcp-agent-gateway`. Change a case in the library first, then copy the table again.
 
 Every module of position `0602` passes these cases before it `fits` this stack. The contract is [0602-agent-tooling.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0602-agent-tooling.md). Write the code later in `blueprints/bp-01-default/tests/contract/test_0602_agent_tooling.py`, one test per case, named as in [0701-unit-integration-test.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0701-unit-integration-test.md#layout-and-naming).
 
@@ -117,3 +117,22 @@ Fix of 2026-12-14 from the project review: a runtime left enabled while its CLI 
 | Id | Checks | Pass condition | Level |
 | --- | --- | --- | --- |
 | T0602-61 | `fake` enabled with a `cli` path that does not exist, then `fake-bare`; `assign` without `runtime` | `catalog` lists `fake` as disabled; the new session runs on `fake-bare` and the job ends `done` | simulated |
+
+Decision 15 of 2026-12-14 ([ADR 0014](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0014-background-work-tracked-by-the-gateway.md)): the gateway keeps a job `running` while the worker's background tasks run.
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0602-62 | `assign` with text `background 3 build` then `echo started` on `fake`; `result` one second after the task's pid file appears | `result` says `running` after the agent's first result; the job ends `done` with answer `background: build exit 0`; the transcript holds `background` events `running` then `completed` | simulated |
+| T0602-63 | `assign` with text `background 120 long` then `echo started`; `interrupt` while the task runs; then a follow-up `assign` to the same session | The job ends `interrupted`; the task process is gone before the follow-up starts; the follow-up ends with `echo: next` | simulated |
+
+Decision 16 of 2026-12-14 ([ADR 0015](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0015-codex-completion-message.md)): a completion message to a local Codex main session. These cases run a gateway whose `[runtimes.codex]` has `enabled = false` and `cli` set to a stand-in `codex` program that records its argv; `_meta` carries `io.modelcontextprotocol/clientInfo` `{"name": "codex-mcp-client"}` and `x-codex-turn-metadata` `{"thread_id": <id>, "turn_trigger": "user"}` unless a case says otherwise.
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0602-64 | Top-level `assign` over `127.0.0.1` for jobs that end `done`, `failed`, `needs_input`, and `interrupted` | Each receipt has `notification` naming the thread and a `next` that mentions the message; the stand-in runs once per job for the first three, with `queue --thread <id> --message "MCP gateway session <name> (<session>) is <state>. Call the gateway result tool for this session."`; it never runs for `interrupted`; audit rows `notify:codex` `ok` | simulated |
+| T0602-65 | `turn_trigger = "exec"`; then `notify_codex = false` with an eligible `_meta` | No `notification` field; the stand-in never runs | simulated |
+| T0602-66 | `clientInfo.name = "claude-code"`; then a plain `assign` with no Codex keys | No `notification` field; the stand-in never runs | simulated |
+| T0602-67 | An eligible `_meta` sent with `Host` set to the public hostname | The job runs; no `notification` field; the stand-in never runs | simulated |
+| T0602-68 | A root job with an eligible `_meta`; its worker, with its capability token, assigns a child with the same `_meta`; the root is then interrupted | The child receipt has no `notification`; the stand-in never runs, neither for the child (`done`) nor for the root (`interrupted`) | simulated |
+| T0602-69 | The stand-in exits 3 | The job stays `done` with its answer; one `notification_error` transcript event names the thread and `status 3`; audit row `notify:codex` `failed` | simulated |
+| T0602-70 | A real interactive Codex CLI session on the user's computer assigns a job to the gateway over `127.0.0.1` | The receipt has `notification`; when the job is `done`, the Codex thread gets the gateway's message as a new turn and calls `result`; record the `_meta` keys Codex sent (`clientInfo`, `x-codex-turn-metadata`) | not-tested-for-real |

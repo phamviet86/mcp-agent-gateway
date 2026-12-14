@@ -16,6 +16,14 @@ adapter honours `RuntimeConfig.approvals` as the vendor adapters do:
 - `auto` (stack decisions 12 and 14): answer `allow`, record a `permission` event with `decision: allow`, and
   the action proceeds; the fake sets no folder limit and declines no request, as the gateway sets no limit on
   workers under `auto`.
+
+Background tasks (stack decision 15): with the `background` capability the adapter tracks the agent's
+`task_started` and `task_notification` messages as the Claude adapter tracks Claude Code's task messages. A
+`result` that arrives while a task runs is held, the agent's input stays open, and the turn ends with the
+continuation `result` once every task has ended. `interrupt()` sends `stop_task` for each running task and
+waits up to `BACKGROUND_STOP_S` for its notification before the process-group kill. Without the capability
+(`fake-bare`, or `GW_FAKE_CAPABILITIES` without it) the first `result` ends the turn and closes the input, so a
+background task is left running, as work was lost before 0.5.0.
 """
 
 from __future__ import annotations
@@ -26,6 +34,8 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from gw_tooling.runtime_api import (
+    BACKGROUND_STOP_S,
+    CAPABILITIES,
     CONFIRM_TIMEOUT_S,
     INTERRUPT_LIMIT_S,
     AdapterError,
@@ -42,6 +52,7 @@ from gw_tooling.runtime_api import (
     RuntimeStatus,
     RuntimeUnavailable,
     UnsupportedOperation,
+    background_event,
     check_cli,
     child_env,
     permission_allowed,
@@ -52,7 +63,7 @@ from gw_tooling.runtime_api import (
     with_questions,
 )
 
-ALL_CAPABILITIES: frozenset[Capability] = frozenset({"steer", "interrupt", "archive", "delete", "resume", "delegate"})
+ALL_CAPABILITIES: frozenset[Capability] = frozenset(CAPABILITIES)
 MODELS: dict[str, ModelSpec] = {
     "fake-small": {"efforts": ["low", "high"], "default": True, "default_effort": "low"},
     "fake-large": {"efforts": [], "default": False, "default_effort": None},
@@ -81,6 +92,9 @@ class FakeRun:
         self.done.add_done_callback(_retrieve)
         self.interrupting = False
         self.questions: list[str] = []
+        self.background: set[str] = set()          # running background task ids
+        self.held: RunResult | None = None         # a result that arrived while background tasks ran
+        self.changed = asyncio.Event()             # set on every background change
         self.reader = loop.create_task(self._read())
 
     def events(self) -> AsyncIterator[RuntimeEvent]:
@@ -123,11 +137,29 @@ class FakeRun:
                     self.queue.put(payload)  # type: ignore[arg-type]
             elif kind == "permission_request":
                 await self._answer(message)
+            elif kind == "task_started" and "background" in self.runtime.capabilities:
+                task_id = str(message.get("task_id"))
+                self.background.add(task_id)
+                self.queue.put(background_event(task_id, "running", str(message.get("description") or "")))
+                self.changed.set()
+            elif kind == "task_notification" and "background" in self.runtime.capabilities:
+                task_id = str(message.get("task_id"))
+                self.background.discard(task_id)
+                self.queue.put(background_event(task_id, str(message.get("status") or "completed")))
+                self.changed.set()
+                if not self.background and self.held is not None and (
+                        self.interrupting or self.held.status == "interrupted"):
+                    self._finish(RunResult("interrupted", self.held.answer, self.vendor_session_id, self.held.usage))
+                    await self.proc.close_input()
             elif kind == "result":
                 status = "interrupted" if message.get("status") == "interrupted" else "completed"
                 usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
                 answer = with_questions(str(message.get("answer", "")), self.questions)
-                self._finish(RunResult(status, answer, self.vendor_session_id, dict(usage)))  # type: ignore[arg-type]
+                result = RunResult(status, answer, self.vendor_session_id, dict(usage))  # type: ignore[arg-type]
+                if self.background:   # decision 15: the worker's background work goes on; hold the turn open
+                    self.held = result
+                    continue
+                self._finish(result)
                 await self.proc.close_input()
             elif kind == "error":
                 code = str(message.get("code"))
@@ -163,6 +195,7 @@ class FakeRun:
             if "interrupt" in self.runtime.capabilities and not self.done.done():
                 try:
                     await self.proc.send({"type": "interrupt"})
+                    await self._stop_background()
                     await asyncio.wait_for(asyncio.shield(self.done), CONFIRM_TIMEOUT_S)
                 except (TimeoutError, AdapterError):
                     pass
@@ -173,6 +206,23 @@ class FakeRun:
             await asyncio.wait_for(run(), INTERRUPT_LIMIT_S)
         except TimeoutError:
             self._finish(RunResult("interrupted", "", self.vendor_session_id))
+
+    async def _stop_background(self) -> None:
+        """Send `stop_task` for every running background task and wait for their notifications."""
+        if not self.background:
+            return
+        for task_id in sorted(self.background):
+            await self.proc.send({"type": "stop_task", "task_id": task_id})
+        deadline = asyncio.get_running_loop().time() + BACKGROUND_STOP_S
+        while self.background:
+            self.changed.clear()
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self.changed.wait(), remaining)
+            except TimeoutError:
+                return
 
     async def result(self) -> RunResult:
         return await asyncio.shield(self.done)

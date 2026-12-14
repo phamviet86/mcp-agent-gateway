@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import sys
 import json
 import re
 import secrets
@@ -19,6 +21,7 @@ from gw_store import Store
 from gw_testkit.mcp import REV_NEW, McpClient
 
 KEY_RE = re.compile(r"^gwk_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$")
+KEY_ANY = re.compile(r"gwk_[0-9a-f]{8}_[A-Za-z0-9_-]{43}")
 PING = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "catalog", "arguments": {},
                    "_meta": {"io.modelcontextprotocol/protocolVersion": REV_NEW}}}
@@ -299,3 +302,118 @@ def test_t0401_18_capability_checks(gateway: Gateway, workdir: Path) -> None:
         assert wait_for(lambda: gateway.query("SELECT state FROM jobs WHERE id = ?", (job3["job"],))[0]["state"]
                         == "interrupted", 30)
         assert gateway.admin("principal", "enable", "owner")[0] == 0
+
+
+# ---- gw-admin register (stack decision 17) -----------------------------------------------------------------
+
+def fake_client(root: Path, name: str, exit_code: int = 0) -> tuple[Path, Path]:
+    """A `claude` or `codex` stand-in that records argv, stdin, and environment, then exits with `exit_code`;
+    on failure it echoes its stdin to stderr, so the test sees whether gw-admin redacts it."""
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / f"{name}-runs.jsonl"
+    script = root / name
+    script.write_text(f"#!{os.path.realpath(sys.executable)}\n"
+                      "import json, os, sys\n"
+                      "data = sys.stdin.read()\n"
+                      f"open({str(log)!r}, 'a').write(json.dumps({{'argv': sys.argv[1:], 'stdin': data, "
+                      "'env': dict(os.environ)}) + '\\n')\n"
+                      f"code = {exit_code}\n"
+                      "print('Added server' if code == 0 else 'failed: ' + data, file=sys.stdout if code == 0 else sys.stderr)\n"
+                      "sys.exit(code)\n")
+    script.chmod(0o755)
+    return script, log
+
+
+def runs(log: Path) -> list[dict]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def active_keys(gateway: Gateway) -> list[dict]:
+    return json.loads(gateway.admin("key", "list", "--json")[1])
+
+
+@pytest.mark.integration
+def test_t0401_19_register_claude(gateway: Gateway, tmp_path: Path) -> None:
+    script, log = fake_client(tmp_path / "bin", "claude")
+    code, out, err = gateway.admin("register", "claude", "--cli", str(script))
+    assert code == 0, err
+    (run,) = runs(log)
+    assert run["argv"] == ["mcp", "add-json", "--scope", "user", "gateway", "-"]
+    server = json.loads(run["stdin"])
+    assert server["type"] == "http" and server["url"] == gateway.url
+    key = server["headers"]["Authorization"].removeprefix("Bearer ")
+    assert KEY_RE.match(key) and post(gateway, f"Bearer {key}").status_code == 200
+    secret = key.split("_", 2)[2]
+    for text in (out, err, json.dumps(run["argv"]), json.dumps(run["env"]), gateway.logs()):
+        assert secret not in text
+    assert f"gwk_{key.split('_')[1]}" in out and "user scope" in out
+    (row,) = active_keys(gateway)
+    assert row["name"] == "claude" and row["principal"] == "owner" and row["scopes"] == ["read", "run"]
+    audit = gateway.query("SELECT outcome, detail FROM audit WHERE action = 'admin:register'")
+    assert [r["outcome"] for r in audit] == ["ok"] and secret not in json.dumps(audit, default=str)
+
+
+@pytest.mark.integration
+def test_t0401_20_register_codex_env_file(gateway: Gateway, tmp_path: Path) -> None:
+    script, log = fake_client(tmp_path / "bin", "codex")
+    url = f"https://{PUBLIC}/mcp"
+    code, out, err = gateway.admin("register", "codex", "--cli", str(script), "--name", "laptop-codex",
+                                   "--principal", "alice", "--server-name", "gw2", "--url", url)
+    assert code == 0, err
+    (run,) = runs(log)
+    assert run["argv"] == ["mcp", "add", "gw2", "--url", url, "--bearer-token-env-var", "MCP_GATEWAY_API_KEY"]
+    env_file = gateway.config_dir / "gw2-codex.env"
+    assert (env_file.stat().st_mode & 0o777) == 0o600
+    match = re.fullmatch(r"export MCP_GATEWAY_API_KEY=(\S+)\n", env_file.read_text())
+    assert match and KEY_RE.match(match.group(1))
+    key = match.group(1)
+    assert post(gateway, f"Bearer {key}").status_code == 200
+    secret = key.split("_", 2)[2]
+    for text in (out, err, run["stdin"], json.dumps(run["argv"]), json.dumps(run["env"]), gateway.logs()):
+        assert secret not in text
+    assert f"[ -f {env_file} ] && . {env_file}" in out
+    (row,) = active_keys(gateway)
+    assert row["name"] == "laptop-codex" and row["principal"] == "alice" and row["scopes"] == ["read", "run"]
+
+
+@pytest.mark.integration
+def test_t0401_21_register_dry_run(gateway: Gateway, tmp_path: Path) -> None:
+    for client in ("claude", "codex"):
+        script, log = fake_client(tmp_path / "bin", client)
+        code, out, err = gateway.admin("register", client, "--cli", str(script), "--dry-run")
+        assert code == 0, err
+        assert "gwk_<redacted>" in out and not KEY_ANY.search(out) and "no key is created" in out
+        assert runs(log) == []
+        command = "mcp add-json --scope user gateway -" if client == "claude" else \
+            f"mcp add gateway --url {gateway.url} --bearer-token-env-var MCP_GATEWAY_API_KEY"
+        assert command in out
+    assert active_keys(gateway) == [] and not (gateway.config_dir / "gateway-codex.env").exists()
+    assert gateway.admin("register", "codex", "--env-var", "GW_KEY", "--dry-run")[0] == 2
+
+
+@pytest.mark.integration
+def test_t0401_22_register_failure_revokes_the_key(gateway: Gateway, tmp_path: Path) -> None:
+    errors = {}
+    for client in ("claude", "codex"):
+        script, log = fake_client(tmp_path / f"bin-{client}", client, exit_code=1)
+        code, out, err = gateway.admin("register", client, "--cli", str(script))
+        assert code == 1 and "revoked" in err and not KEY_ANY.search(out + err)
+        assert len(runs(log)) == 1
+        errors[client] = err
+    assert "Bearer gwk_<redacted>" in errors["claude"]   # the client echoed the key; gw-admin redacted it
+    assert active_keys(gateway) == [] and not (gateway.config_dir / "gateway-codex.env").exists()
+    revoked = json.loads(gateway.admin("key", "list", "--all", "--json")[1])
+    assert len(revoked) == 2 and all(r["revoked_at"] for r in revoked)
+    outcomes = [r["outcome"] for r in gateway.query("SELECT outcome FROM audit WHERE action = 'admin:register'")]
+    assert outcomes == ["ok", "client_failed", "ok", "client_failed"]
+    # an active key with the same name: register stops before running the client and names the fix
+    script, log = fake_client(tmp_path / "bin-ok", "claude")
+    assert gateway.admin("register", "claude", "--cli", str(script))[0] == 0
+    code, _, err = gateway.admin("register", "claude", "--cli", str(script))
+    assert code == 1 and "already named claude" in err and "--name" in err and len(runs(log)) == 1
+
+
+@pytest.mark.live
+def test_t0401_23_register_real_clients_live() -> None:
+    """gw-admin register claude and register codex against the real CLIs on the user's computer; each client
+    lists the gateway, connects with the key, and calls catalog."""

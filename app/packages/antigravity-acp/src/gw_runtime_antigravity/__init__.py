@@ -25,6 +25,10 @@ request offers no `allow_once` option, the adapter selects the `allow_always` op
 `PermissionOptionKind` values, https://agentclientprotocol.com/protocol/tool-calls#permission-options); only a
 request that offers no allow-kind option at all is declined as under `cli`.
 
+Background work (stack decision 15, 2026-12-14): no `background` capability. An ACP prompt turn ends with a
+`stopReason` and `session/cancel` cancels it (https://agentclientprotocol.com/protocol/prompt-turn); ACP has no
+background task notion, so the job ends with the turn and the worker instructions keep the foreground rule.
+
 Unverified vendor facts (contract 0607): the config option ids `model` and `thought_level`, the version
 command, the login status command (none is documented, so `logged_in` is None), and
 `agy conversations clean -y <id>` for delete.

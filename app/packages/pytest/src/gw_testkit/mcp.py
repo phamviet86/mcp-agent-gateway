@@ -112,15 +112,20 @@ class McpClient:
     def list_tools(self) -> list[dict[str, Any]]:
         return self.request("tools/list")["tools"]  # type: ignore[no-any-return]
 
-    def call_raw(self, tool: str, args: dict[str, Any] | None = None, *, task: bool = False) -> dict[str, Any]:
+    def call_raw(self, tool: str, args: dict[str, Any] | None = None, *, task: bool = False,
+                 meta: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> dict[str, Any]:
+        """`meta` adds keys to `params._meta` (both revisions), as a client such as Codex sends its own keys."""
         params: dict[str, Any] = {"name": tool, "arguments": args or {}}
         if task and self.revision == REV_OLD:
             params["task"] = {"ttl": 600000}
-        return self.request("tools/call", params)
+        if meta:
+            params["_meta"] = dict(meta)
+        return self.request("tools/call", params, headers=headers)
 
-    def call(self, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    def call(self, tool: str, args: dict[str, Any] | None = None, *, meta: dict[str, Any] | None = None,
+             headers: dict[str, str] | None = None) -> dict[str, Any]:
         """Return structuredContent; business errors come back as {"error": {...}}."""
-        return self.call_raw(tool, args).get("structuredContent") or {}
+        return self.call_raw(tool, args, meta=meta, headers=headers).get("structuredContent") or {}
 
     def wait_job(self, job: str, states: tuple[str, ...] = FINAL_STATES, timeout: float = 60) -> dict[str, Any]:
         end = time.time() + timeout

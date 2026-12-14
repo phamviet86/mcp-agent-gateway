@@ -12,6 +12,7 @@ import re
 import secrets
 import signal
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -851,3 +852,178 @@ def test_t0602_61_default_runtime_skips_missing_cli(gateway_factory, workdir: Pa
         job = assign(client, workdir, "echo picked")
         assert client.wait_job(job["job"])["state"] == "done"
     assert gw.query("SELECT runtime FROM sessions WHERE id = ?", (job["session"],))[0]["runtime"] == "fake-bare"
+
+
+# ---- background work (stack decision 15) -------------------------------------------------------------------
+
+def test_t0602_62_job_waits_for_background_work(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
+    job = assign(mcp_client, workdir, "background 3 build\necho started")
+    wait_for(lambda: (workdir / "build.pid").exists())
+    time.sleep(1.0)   # the agent's first result has arrived; its background task still runs
+    assert mcp_client.call("result", {"job": job["job"]})["state"] == "running"
+    record = mcp_client.wait_job(job["job"])
+    assert record["state"] == "done" and record["answer"] == "background: build exit 0"
+    rows = gateway.query("SELECT kind, data FROM events WHERE job = ? AND kind = 'background' ORDER BY id",
+                         (job["job"],))
+    statuses = [(r["data"] if isinstance(r["data"], dict) else json.loads(r["data"]))["data"]["status"] for r in rows]
+    assert statuses == ["running", "completed"]
+
+
+def test_t0602_63_interrupt_stops_background_work(mcp_client: McpClient, workdir: Path) -> None:
+    job = assign(mcp_client, workdir, "background 120 long\necho started")
+    pid = int(wait_for(lambda: (workdir / "long.pid").exists() and (workdir / "long.pid").read_text().strip()))
+    time.sleep(0.5)
+    assert pid_alive(pid) and mcp_client.call("result", {"job": job["job"]})["state"] == "running"
+    mcp_client.call("interrupt", {"session": job["session"]})
+    assert mcp_client.wait_job(job["job"], timeout=25)["state"] == "interrupted"
+    assert not pid_alive(pid)   # stopped before the session takes its next job
+    following = mcp_client.call("assign", {"session": job["session"], "text": "echo next"})
+    assert mcp_client.wait_job(following["job"])["answer"].endswith("echo: next")
+
+
+# ---- Codex completion message (stack decision 16) ----------------------------------------------------------
+
+THREAD = "0199a0f0-1111-7222-8333-944445555666"
+
+
+def codex_meta(trigger: str = "user", client: str = "codex-mcp-client") -> dict:
+    return {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "0.174.0"},
+            "x-codex-turn-metadata": {"thread_id": THREAD, "turn_trigger": trigger}}
+
+
+def fake_codex(root: Path, exit_code: int = 0) -> tuple[Path, Path]:
+    """A `codex` stand-in that records its argv, one JSON line per run, and exits with `exit_code`."""
+    root.mkdir(parents=True, exist_ok=True)
+    log = root / "codex-argv.jsonl"
+    script = root / "codex"
+    script.write_text(f"#!{os.path.realpath(sys.executable)}\n"
+                      "import json, sys\n"
+                      f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                      f"sys.exit({exit_code})\n")
+    script.chmod(0o755)
+    return script, log
+
+
+def notify_gateway(gateway_factory, tmp_path: Path, exit_code: int = 0, **extra):  # type: ignore[no-untyped-def]
+    script, log = fake_codex(tmp_path / f"codex-{secrets.token_hex(3)}", exit_code)
+    runtimes = {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"},
+                "codex": {"enabled": False, "cli": str(script)}}
+    return gateway_factory(config={"runtimes": runtimes, **extra}), log
+
+
+def queued(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def message(name: str, session: str, state: str) -> list[str]:
+    return ["queue", "--thread", THREAD, "--message",
+            f"MCP gateway session {name} ({session}) is {state}. Call the gateway result tool for this session."]
+
+
+def test_t0602_64_codex_message_when_job_ends(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+                                              revision: str) -> None:
+    gw, log = notify_gateway(gateway_factory, tmp_path)
+    with gw.client(gw.key(), revision) as client:
+        receipt = client.call("assign", {"name": "lead-a", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        assert THREAD in receipt["notification"] and "message" in receipt["next"]
+        assert client.wait_job(receipt["job"])["state"] == "done"
+        wait_for(lambda: queued(log))
+        failed = client.call("assign", {"name": "lead-b", "cwd": str(workdir), "text": "fail boom"}, meta=codex_meta())
+        assert client.wait_job(failed["job"])["state"] == "failed"
+        wait_for(lambda: len(queued(log)) == 2)
+        asked = client.call("assign", {"name": "lead-c", "cwd": str(workdir), "text": "ask Which branch?"},
+                            meta=codex_meta())
+        assert client.wait_job(asked["job"])["state"] == "needs_input"
+        wait_for(lambda: len(queued(log)) == 3)
+        stopped = client.call("assign", {"name": "lead-d", "cwd": str(workdir), "text": "wait"}, meta=codex_meta())
+        wait_running(client, stopped["job"])
+        client.call("interrupt", {"session": stopped["session"]})
+        assert client.wait_job(stopped["job"], timeout=25)["state"] == "interrupted"
+    time.sleep(1.0)
+    assert queued(log) == [message("lead-a", receipt["session"], "done"),
+                           message("lead-b", failed["session"], "failed"),
+                           message("lead-c", asked["session"], "needs_input")]   # none for interrupted
+    rows = gw.query("SELECT outcome FROM audit WHERE action = 'notify:codex'")
+    assert [r["outcome"] for r in rows] == ["ok", "ok", "ok"]
+
+
+def test_t0602_65_no_message_for_codex_exec_or_when_off(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+                                                        revision: str) -> None:
+    gw, log = notify_gateway(gateway_factory, tmp_path)
+    with gw.client(gw.key(), revision) as client:
+        receipt = client.call("assign", {"name": "exec", "cwd": str(workdir), "text": "echo hi"},
+                              meta=codex_meta(trigger="exec"))
+        assert "notification" not in receipt and client.wait_job(receipt["job"])["state"] == "done"
+    off, off_log = notify_gateway(gateway_factory, tmp_path, notify_codex=False)
+    with off.client(off.key(), revision) as client:
+        receipt = client.call("assign", {"name": "off", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        assert "notification" not in receipt and client.wait_job(receipt["job"])["state"] == "done"
+    time.sleep(1.0)
+    assert queued(log) == [] and queued(off_log) == []
+
+
+def test_t0602_66_no_message_for_other_clients(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+                                               revision: str) -> None:
+    gw, log = notify_gateway(gateway_factory, tmp_path)
+    with gw.client(gw.key(), revision) as client:
+        receipt = client.call("assign", {"name": "claude", "cwd": str(workdir), "text": "echo hi"},
+                              meta=codex_meta(client="claude-code"))
+        assert "notification" not in receipt and client.wait_job(receipt["job"])["state"] == "done"
+        plain = assign(client, workdir, "echo plain")
+        assert "notification" not in plain and client.wait_job(plain["job"])["state"] == "done"
+    time.sleep(1.0)
+    assert queued(log) == []
+
+
+def test_t0602_67_no_message_through_the_tunnel(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+                                                revision: str) -> None:
+    gw, log = notify_gateway(gateway_factory, tmp_path)
+    key = gw.key()
+    with gw.client(key, revision, headers={"Host": PUBLIC}) as remote:
+        receipt = remote.call("assign", {"name": "remote", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        assert receipt["job"] and "notification" not in receipt
+    with gw.client(key, revision) as client:
+        assert client.wait_job(receipt["job"])["state"] == "done"
+    time.sleep(1.0)
+    assert queued(log) == []
+
+
+def test_t0602_68_no_message_for_child_jobs(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+                                            revision: str) -> None:
+    gw, log = notify_gateway(gateway_factory, tmp_path)
+    with gw.client(gw.key(), revision) as client:
+        root = client.call("assign", {"name": "root", "cwd": str(workdir), "text": "token-file root.json\nwait"},
+                           meta=codex_meta())
+        assert "notification" in root
+        wait_for(lambda: (workdir / "root.json").exists())
+        token = json.loads((workdir / "root.json").read_text())["token"]
+        with gw.client(token, REV_NEW) as worker:
+            child = worker.call("assign", {"name": "child", "text": "echo child"}, meta=codex_meta())
+            assert child["job"] and "notification" not in child
+        assert client.wait_job(child["job"])["state"] == "done"
+        client.call("interrupt", {"session": root["session"]})
+        assert client.wait_job(root["job"], timeout=25)["state"] == "interrupted"
+    time.sleep(1.0)
+    assert queued(log) == []
+
+
+def test_t0602_69_message_failure_is_recorded(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+                                              revision: str) -> None:
+    gw, log = notify_gateway(gateway_factory, tmp_path, exit_code=3)
+    with gw.client(gw.key(), revision) as client:
+        receipt = client.call("assign", {"name": "lead", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        record = client.wait_job(receipt["job"])
+        assert record["state"] == "done" and record["answer"] == "echo: hi"
+        rows = wait_for(lambda: gw.query("SELECT data FROM events WHERE job = ? AND kind = 'notification_error'",
+                                         (receipt["job"],)))
+        data = rows[0]["data"] if isinstance(rows[0]["data"], dict) else json.loads(rows[0]["data"])
+        assert "status 3" in data["message"] and data["thread"] == THREAD
+        assert client.call("result", {"job": receipt["job"]})["state"] == "done"   # the job state is unchanged
+    assert len(queued(log)) == 1
+    assert [r["outcome"] for r in gw.query("SELECT outcome FROM audit WHERE action = 'notify:codex'")] == ["failed"]
+
+
+@pytest.mark.live
+def test_t0602_70_codex_message_live() -> None:
+    """An interactive Codex CLI session assigns a job over 127.0.0.1; when it is done, the Codex thread gets
+    the gateway's message as a new turn (checks `x-codex-turn-metadata` and the `_meta` client info)."""

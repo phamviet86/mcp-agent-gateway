@@ -30,8 +30,28 @@ removals that Claude Code routes to the callback (documented in ADR 0012). Stack
 no gateway limit on workers under `auto`; this adapter already allows every call that reaches it, so it still
 passes no `bypassPermissions`, and the user's own deny rules and hooks stay the only stop.
 
-Not run against a real Claude login here (contract-tests 0607, T0607-19 is live): only option building,
-the launcher, models parsing, and event mapping are unit-tested.
+Background work (stack decision 15, 2026-12-14, ADR 0014; ported from worker-hub `hub/runtimes/claude.py`): a
+worker may run subagents and Bash commands in the background (`run_in_background`). Claude Code sends the
+turn's `ResultMessage` while such a task still runs and wakes the model for a new turn when it ends
+(<https://code.claude.com/docs/en/agent-sdk/python>, `ResultMessage.origin`: "A background-task notification:
+`origin["kind"]` is `"task-notification"`"). The adapter tracks every background task from
+`TaskStartedMessage`, `TaskNotificationMessage`, and `TaskUpdatedMessage` (terminal when the status is in
+`TERMINAL_TASK_STATUSES`) and from the `background_tasks_changed` system message, holds a result that arrives
+while a task runs, and ends the turn with the first result after every task has ended. When no new turn
+starts within `BACKGROUND_SETTLE_S` after the last task ended, the held result is the answer. `interrupt()`
+calls `ClaudeSDKClient.stop_task(task_id)` for every running task ("Stop a running background task. A
+`TaskNotificationMessage` with status `"stopped"` follows in the message stream"; the 0.2.193 docstring adds
+that a `TaskUpdatedMessage` with status `"killed"` reports it and the notification is sometimes suppressed),
+then `client.interrupt()`, and waits up to `BACKGROUND_STOP_S` for the terminal messages before the
+process-group kill, so no task outlives the job. Read from the installed 0.2.193 sources, not stated on the
+docs page (unverified until live case T0607-29): the `is_backgrounded` and `ambient` keys of
+`task_started`, and the `tasks` list of `background_tasks_changed`. A background shell that never ends, such
+as a dev server, keeps the job running until its deadline; the worker instructions tell workers to stop
+such processes before their final answer.
+
+Not run against a real Claude login here (contract-tests 0607, T0607-19 and T0607-29 are live): option
+building, the launcher, models parsing, event mapping, and the background tracking with a stand-in client are
+unit-tested.
 """
 
 from __future__ import annotations
@@ -50,6 +70,7 @@ from typing import Any
 from uuid import uuid4
 
 from gw_tooling.runtime_api import (
+    BACKGROUND_STOP_S,
     CONFIRM_TIMEOUT_S,
     INTERRUPT_LIMIT_S,
     AdapterError,
@@ -64,6 +85,7 @@ from gw_tooling.runtime_api import (
     RuntimeFailed,
     RuntimeStatus,
     RuntimeUnavailable,
+    background_event,
     check_cli,
     child_env,
     kill_group,
@@ -82,6 +104,8 @@ FALLBACK_MODELS: dict[str, ModelSpec] = {
     "default": {"efforts": ["low", "medium", "high", "xhigh", "max"], "default": True, "default_effort": None},
 }
 MCP_CONFIG_NAME = "mcp.json"
+BACKGROUND_SETTLE_S = 30.0   # after the last background task ended, wait this long for the continuation turn
+TERMINAL = frozenset({"completed", "failed", "stopped", "killed"})   # claude_agent_sdk TERMINAL_TASK_STATUSES
 LAUNCHER_CODE = (
     "import os,sys\n"
     "os.setsid()\n"
@@ -227,6 +251,61 @@ def transcript(message: object, tools: dict[str, Any]) -> list[RuntimeEvent]:
     return events
 
 
+class Background:
+    """The worker's background tasks in one job, as worker-hub's `track_background` keeps them."""
+
+    def __init__(self) -> None:
+        self.active: set[str] = set()
+        self.finished: set[str] = set()
+        self.seen: set[str] = set()
+
+    def track(self, message: object) -> list[RuntimeEvent]:
+        """Update the running set from one SDK message; return `background` events for starts and ends."""
+        from claude_agent_sdk.types import (
+            SystemMessage,
+            TaskNotificationMessage,
+            TaskStartedMessage,
+            TaskUpdatedMessage,
+        )
+
+        events: list[RuntimeEvent] = []
+        if isinstance(message, TaskStartedMessage):
+            data = message.data if isinstance(message.data, dict) else {}
+            if data.get("is_backgrounded") is not False and not data.get("ambient"):
+                self._start(message.task_id, message.description or "", events)
+        elif isinstance(message, TaskNotificationMessage):
+            self._end(message.task_id, str(message.status), events)
+        elif isinstance(message, TaskUpdatedMessage):
+            status = message.status or (message.patch or {}).get("status")
+            if status in TERMINAL:
+                self._end(message.task_id, str(status), events)
+        elif isinstance(message, SystemMessage) and message.subtype == "background_tasks_changed":
+            tasks = (message.data or {}).get("tasks")
+            for task in tasks if isinstance(tasks, list) else []:
+                if not isinstance(task, dict) or not isinstance(task_id := task.get("task_id"), str):
+                    continue
+                if task.get("status") in TERMINAL:
+                    self._end(task_id, str(task.get("status")), events)
+                elif not task.get("ambient"):
+                    self._start(task_id, str(task.get("description") or ""), events)
+        return events
+
+    def _start(self, task_id: str, description: str, events: list[RuntimeEvent]) -> None:
+        if task_id in self.finished or task_id in self.active:
+            return
+        self.active.add(task_id)
+        self.seen.add(task_id)
+        events.append(background_event(task_id, "running", description))
+
+    def _end(self, task_id: str, status: str, events: list[RuntimeEvent]) -> None:
+        if task_id in self.finished:
+            return
+        self.finished.add(task_id)
+        self.active.discard(task_id)
+        if task_id in self.seen:
+            events.append(background_event(task_id, status if status in TERMINAL else "completed"))
+
+
 def classify(text: str) -> AdapterError:
     lowered = text.lower()
     if any(p in lowered for p in AUTH_PATTERNS):
@@ -295,6 +374,10 @@ class ClaudeRun:
         self.done: asyncio.Future[RunResult] = asyncio.get_running_loop().create_future()
         self.done.add_done_callback(lambda f: f.cancelled() or f.exception())
         self.reader: asyncio.Task[None] | None = None
+        self.background = Background()
+        self.foreground = True                   # a main-thread turn is under way (no result since it began)
+        self.held: RunResult | None = None       # a result that arrived while background tasks ran
+        self.changed = asyncio.Event()           # set after every message, for interrupt()
 
     def events(self) -> AsyncIterator[RuntimeEvent]:
         return self.queue
@@ -346,31 +429,62 @@ class ClaudeRun:
         self.reader = asyncio.get_running_loop().create_task(self._read())
 
     async def _read(self) -> None:
-        from claude_agent_sdk.types import ResultMessage
+        from claude_agent_sdk.types import AssistantMessage, ResultMessage
 
         tools: dict[str, Any] = {}
         last = ""
+        messages = self.client.receive_messages().__aiter__()
         try:
-            async for message in self.client.receive_messages():
-                events = transcript(message, tools)
+            while True:
+                # decision 15: after the last background task ended, wait a while for the continuation turn
+                settle = (self.held is not None and not self.background.active and not self.foreground
+                          and not self.interrupted)
+                try:
+                    if settle:
+                        message = await asyncio.wait_for(anext(messages), BACKGROUND_SETTLE_S)
+                    else:
+                        message = await anext(messages)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    break
+                events = transcript(message, tools) + self.background.track(message)
                 if not events:
                     self.queue.put({"kind": "activity"})
                 for event in events:
                     self.queue.put(event)
                     if event["kind"] == "agent_message":
                         last = event.get("text", "")
-                if not isinstance(message, ResultMessage):
-                    continue
-                self.vendor_session_id = message.session_id or self.vendor_session_id
-                if self.interrupted or (message.terminal_reason in ABORTED and not self.questions):
-                    self._finish(RunResult("interrupted", message.result or last, self.vendor_session_id))
-                    return
-                if message.is_error and not self.questions:
-                    self._fail(classify(message.result or "\n".join(message.errors or []) or message.subtype))
-                    return
-                answer = with_questions(message.result or last, self.questions)
-                usage = {k: v for k, v in (message.usage or {}).items() if isinstance(v, (int, float))}
-                self._finish(RunResult("completed", answer, self.vendor_session_id, usage=usage))
+                if isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+                    self.foreground = True
+                if isinstance(message, ResultMessage):
+                    self.foreground = False
+                    self.vendor_session_id = message.session_id or self.vendor_session_id
+                    if self.interrupted or (message.terminal_reason in ABORTED and not self.questions):
+                        self.held = RunResult("interrupted", message.result or last, self.vendor_session_id)
+                    elif message.is_error and not self.questions:
+                        self._fail(classify(message.result or "\n".join(message.errors or []) or message.subtype))
+                        return
+                    elif self.held is not None and message.num_turns == 0 and not message.result:
+                        # several task notifications answered in one turn: every result but the last is empty
+                        # with num_turns 0 (docs, ResultMessage.origin); keep waiting for the one with the answer
+                        self.changed.set()
+                        continue
+                    else:
+                        answer = with_questions(message.result or last, self.questions)
+                        usage = {k: v for k, v in (message.usage or {}).items() if isinstance(v, (int, float))}
+                        self.held = RunResult("completed", answer, self.vendor_session_id, usage=usage)
+                self.changed.set()
+                if self.held is not None and not self.background.active and not self.foreground:
+                    if self.held.status == "interrupted" or self.interrupted:
+                        self._finish(RunResult("interrupted", self.held.answer, self.vendor_session_id))
+                        return
+                    if isinstance(message, ResultMessage):
+                        self._finish(self.held)
+                        return
+            if self.held is not None and not self.background.active:
+                status = "interrupted" if self.interrupted else self.held.status
+                self._finish(RunResult(status, self.held.answer, self.vendor_session_id, self.held.usage))
                 return
             self._fail(RuntimeFailed("Claude stopped before returning a result"))
         except AdapterError as exc:
@@ -378,6 +492,7 @@ class ClaudeRun:
         except Exception as exc:  # noqa: BLE001
             self._fail(classify(str(exc)))
         finally:
+            self.changed.set()
             await self._close()
 
     def _finish(self, result: RunResult) -> None:
@@ -413,12 +528,32 @@ class ClaudeRun:
             raise RuntimeFailed("no running turn")
         await self.client.query(self._prompt(text))
 
+    async def _stop_background(self) -> None:
+        """`stop_task` for every running background task, then wait for their terminal messages (decision 15)."""
+        for task_id in sorted(self.background.active):
+            try:
+                await self.client.stop_task(task_id)
+            except Exception:  # noqa: BLE001 - the process-group kill below still ends it
+                pass
+        deadline = asyncio.get_running_loop().time() + BACKGROUND_STOP_S
+        while self.background.active and not self.done.done():
+            self.changed.clear()
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            try:
+                await asyncio.wait_for(self.changed.wait(), remaining)
+            except TimeoutError:
+                return
+
     async def interrupt(self) -> None:
         async def run() -> None:
             self.interrupted = True
             if self.client is not None and not self.done.done():
                 try:
-                    await self.client.interrupt()
+                    await self._stop_background()
+                    if not self.done.done():
+                        await self.client.interrupt()
                     await asyncio.wait_for(asyncio.shield(self.done), CONFIRM_TIMEOUT_S)
                 except Exception:  # noqa: BLE001
                     pass
@@ -441,7 +576,8 @@ class ClaudeRuntime:
     """Claude Code launched natively by `claude-agent-sdk`."""
 
     name = "claude"
-    capabilities: frozenset[Capability] = frozenset({"steer", "interrupt", "delete", "resume", "delegate"})
+    capabilities: frozenset[Capability] = frozenset({"steer", "interrupt", "delete", "resume", "delegate",
+                                                     "background"})
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
@@ -503,5 +639,5 @@ class ClaudeRuntime:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)
 
 
-__all__: Sequence[str] = ("ClaudeRun", "ClaudeRuntime", "build_options", "launcher_script", "mcp_servers",
+__all__: Sequence[str] = ("Background", "ClaudeRun", "ClaudeRuntime", "build_options", "launcher_script", "mcp_servers",
                           "parse_auth_status", "parse_models", "permission_args", "transcript", "write_mcp_config")

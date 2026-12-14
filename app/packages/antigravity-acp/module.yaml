@@ -1,7 +1,7 @@
 id: antigravity-acp
 type: "0607"
-version: 0.4.0
-status: written            # unit tests pass (both approvals modes, 2026-12-14); live cases T0607-21 and T0607-25 need a real Antigravity login (not-tested-for-real)
+version: 0.5.0
+status: written            # unit tests pass for 0.5.0 (2026-12-14); live cases T0607-21 and T0607-25 need a real Antigravity login (not-tested-for-real)
 radar_ring: assess
 subtopics: ["0903"]
 connection: M5

@@ -274,13 +274,65 @@ async def test_t0607_24_auto_approvals_allow(workdir: Path) -> None:
 
 
 def test_t0607_26_worker_instructions_set_no_folder_limit() -> None:
-    # decision 14: cwd is where the job starts; the instructions do not confine the worker to it
-    from mcp_gateway.core import INSTRUCTIONS
+    # decision 14: cwd is where the job starts; the instructions do not confine the worker to it.
+    # decision 15: a runtime with `background` may run background work; one without keeps the foreground rule.
+    from mcp_gateway.core import worker_instructions
 
-    text = INSTRUCTIONS.lower()
-    assert "starts in its working folder" in text and "anywhere the task needs" in text
-    assert "only inside" not in text and "work only" not in text
-    assert "foreground" in text and QUESTION_HEADING in INSTRUCTIONS
+    for background in (True, False):
+        text = worker_instructions(background).lower()
+        assert "starts in its working folder" in text and "anywhere the task needs" in text
+        assert "only inside" not in text and "work only" not in text
+        assert QUESTION_HEADING in worker_instructions(background)
+    with_bg, without = worker_instructions(True).lower(), worker_instructions(False).lower()
+    assert "in the background" in with_bg and "never run" not in with_bg and "is lost" not in with_bg
+    assert "until every background task has ended" in with_bg
+    assert "never run a shell command in the background" in without and "foreground" in without
+
+
+async def test_t0607_27_background_task_keeps_the_turn_open(fake: FakeRuntime, workdir: Path) -> None:
+    # decision 15: the agent's first result arrives while its background task runs; the turn stays open
+    # until the task ends and the continuation result arrives, and the result is that final answer
+    started = time.monotonic()
+    events, result = await collect(await fake.start(spec(workdir, "background 2 build\necho started")))
+    assert time.monotonic() - started >= 1.5
+    assert result.status == "completed" and result.answer == "background: build exit 0"
+    background = [(e["data"]["status"]) for e in events if e["kind"] == "background"]
+    assert background == ["running", "completed"]
+    bare = FakeBareRuntime(config())
+    events, result = await collect(await bare.start(spec(workdir, "background 30 lost\necho started")))
+    # without the capability the first result ends the turn, as before 0.5.0, and the task is left running
+    assert result.answer.startswith("background: lost started") and not [e for e in events if e["kind"] == "background"]
+    pid = int((workdir / "lost.pid").read_text())
+    assert pid_alive(pid)
+    os.kill(pid, 9)
+
+
+async def test_t0607_28_interrupt_stops_background_tasks(fake: FakeRuntime, workdir: Path) -> None:
+    # decision 15: interrupt sends stop_task for each running task before the process-group kill
+    handle = await fake.start(spec(workdir, "background 120 long\necho started"))
+    events: list[dict] = []
+
+    async def drain() -> None:
+        async for event in handle.events():
+            events.append(dict(event))
+
+    task = asyncio.create_task(drain())
+    pid = int(await asyncio.to_thread(wait_for, lambda: (workdir / "long.pid").exists()
+                                      and (workdir / "long.pid").read_text().strip(), 20))
+    await asyncio.to_thread(wait_for, lambda: any(e["kind"] == "background" for e in events), 20)
+    assert pid_alive(pid)
+    await handle.interrupt()
+    result = await handle.result()
+    await asyncio.wait_for(task, 10)
+    assert result.status == "interrupted"
+    assert [e["data"]["status"] for e in events if e["kind"] == "background"] == ["running", "stopped"]
+    assert await asyncio.to_thread(wait_for, lambda: not pid_alive(pid), 10)
+
+
+@pytest.mark.live
+def test_t0607_29_claude_background_live() -> None:
+    """A real Claude Code worker runs a background Bash command and a background subagent; the job stays
+    running until both end and the final answer follows them; an interrupt stops a running one."""
 
 
 @pytest.mark.live

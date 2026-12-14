@@ -35,7 +35,7 @@ JOB_RECORD_PROPS = {
     "finished_at": {"type": ["string", "null"]}, "deadline_at": {"type": ["string", "null"]},
     "seconds_since_last_event": {"type": ["number", "null"]}, "latest_message": {"type": ["string", "null"]},
     "usage": {"type": "object"}, "jobs": {"type": "array", "items": {"type": "string"}},
-    "warnings": {"type": "array"}, "next": {"type": "string"},
+    "warnings": {"type": "array"}, "next": {"type": "string"}, "notification": {"type": "string"},
 }
 
 

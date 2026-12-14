@@ -5,7 +5,9 @@ An MCP server for one person that assigns, steers, and collects coding jobs on t
 - 12 MCP tools: `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers`.
 - Streamable HTTP on `127.0.0.1:<port>/mcp` only, with a gateway-issued API key on every request; Cloudflare Tunnel publishes it for the claude.ai connector.
 - Approvals per runtime: `auto` (default) starts each CLI in its own unattended mode; `cli` leaves approvals to the CLI's configuration and returns `needs_input` when it asks.
-- State in SQLite; operator commands `mcp-gateway check` and `gw-admin key | pause | resume | status | principal`.
+- Background work: a Claude worker may run background subagents and commands; the job stays `running` until they end, and `interrupt` stops them.
+- A local Codex session that assigns a job gets a message in its thread when the job ends (`notify_codex`, default on).
+- State in SQLite; operator commands `mcp-gateway check` and `gw-admin register | key | pause | resume | status | principal`.
 
 [brief.md](brief.md) lists every feature and acceptance criterion, [architecture.md](architecture.md) explains the layout and build choices, and [deployment/README.md](deployment/README.md) is the full install runbook.
 
@@ -28,20 +30,20 @@ Run these on the host where the CLIs are installed and logged in, as the user wh
    .venv/bin/mcp-gateway serve     # listens on 127.0.0.1:8765
    ```
 
-4. In a second terminal, `cd ~/mcp-agent-gateway/app`, then create a key for the client; it is printed once:
+4. In a second terminal, `cd ~/mcp-agent-gateway/app`, then register Claude Code. The command creates the key `claude` (scopes `read,run`) and runs `claude mcp add-json --scope user gateway -` with the key on stdin; the key is never printed:
 
    ```bash
-   .venv/bin/gw-admin key create --name laptop-claude-code
+   .venv/bin/gw-admin register claude --dry-run   # print the steps with the key redacted
+   .venv/bin/gw-admin register claude
    ```
 
-5. Connect Claude Code, with the key in `GW_API_KEY`:
+5. Register Codex the same way. The key goes to `~/.config/mcp-gateway/gateway-codex.env` (mode `0600`), and Codex reads it from `MCP_GATEWAY_API_KEY`:
 
    ```bash
-   claude mcp add --transport http --scope user gw-local http://127.0.0.1:8765/mcp \
-     --header 'Authorization: Bearer ${GW_API_KEY}'
+   .venv/bin/gw-admin register codex
    ```
 
-   Then ask Claude Code to call `catalog`. Expect the list of runtimes with their versions and login status.
+   Add the line the command prints to your shell profile and start Codex from a new shell. Then ask Claude Code or Codex to call `catalog`. Expect the list of runtimes with their versions and login status.
 
 For a permanent service (launchd or systemd), Codex, the claude.ai connector, and a VPS behind Cloudflare Tunnel, follow [deployment/README.md](deployment/README.md).
 
@@ -78,4 +80,4 @@ brief.md architecture.md test-report.md CHANGELOG.md project.yaml
 
 ## Origin
 
-This repository is a project of the private library repository `phamviet86/viets-programming`, built from blueprint `0705-mcp-agent-gateway-py@0.4.0/bp-01-default`. Design decisions and contracts live there; [architecture.md](architecture.md) lists them.
+This repository is a project of the private library repository `phamviet86/viets-programming`, built from blueprint `0705-mcp-agent-gateway-py@0.5.0/bp-01-default`. Design decisions and contracts live there; [architecture.md](architecture.md) lists them.

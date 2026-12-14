@@ -50,17 +50,10 @@ The facts below come from the stack documents of the library repository `phamvie
    ~/mcp-agent-gateway/app/.venv/bin/mcp-gateway check
    ```
 
-   Expect exit code 0, one `ok` line each for config and database, and one `ok runtime` line per runtime that ends with `approvals <mode>`.
+   Expect exit code 0, one `ok` line each for config, database, and `notify_codex`, and one `ok runtime` line per runtime that ends with `approvals <mode>`. Set `notify_codex = false` to stop the completion messages to local Codex sessions.
 8. Install the service: [launchd](#service-on-macos-launchd) on macOS, [systemd](#service-on-linux-systemd-user-unit) on Linux.
-9. Create one key per local client. Each command prints `gwk_<key_id>_<secret>` once; that is the only time the full key appears.
-
-   ```bash
-   ~/mcp-agent-gateway/app/.venv/bin/gw-admin key create --name mac-claude-code
-   ~/mcp-agent-gateway/app/.venv/bin/gw-admin key create --name mac-codex
-   ```
-
-   Add `--scopes read` for a read-only client. Run `gw-admin key list` and expect a row per key with no secret. Never commit a key or a file that holds one; treat a key pasted into chat, a ticket, or a log as exposed and revoke it with `gw-admin key revoke <name>`.
-10. Register the clients with `http://127.0.0.1:<port>/mcp` ([Register clients](#register-clients)).
+9. Register Claude Code and Codex with `gw-admin register claude` and `gw-admin register codex` ([gw-admin register](#gw-admin-register)). Each creates its own key and adds the gateway to the client; the key is never printed.
+10. For any other client, create a key with `gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once, and register it by hand ([Register clients](#register-clients)). Add `--scopes read` for a read-only client. Run `gw-admin key list` and expect a row per key with no secret. Never commit a key or a file that holds one; treat a key pasted into chat, a ticket, or a log as exposed and revoke it with `gw-admin key revoke <name>`.
 
 End state: `curl -s http://127.0.0.1:<port>/healthz` returns `{"status":"ok"}`, and `catalog` called from a registered client lists each signed-in runtime with its version, login status, and `approvals` mode.
 
@@ -153,6 +146,22 @@ End state: `https://<domain>/healthz` returns 200, the claude.ai connector lists
 ## Register clients
 
 Every entry sends `Authorization: Bearer <key>`, with the key supplied by the user in the variable `GW_API_KEY` (never the literal key in a committed file). Use `http://127.0.0.1:<port>/mcp` on the gateway's own host and `https://<domain>/mcp` from any other machine. Name the local entry `gw-local` and the VPS entry `gw-vps`, and issue a separate key per registration.
+
+### gw-admin register
+
+Recommended for Claude Code and Codex on the gateway host. Run as the user who runs the clients:
+
+```bash
+~/mcp-agent-gateway/app/.venv/bin/gw-admin register claude --dry-run   # print the steps, key redacted
+~/mcp-agent-gateway/app/.venv/bin/gw-admin register claude
+~/mcp-agent-gateway/app/.venv/bin/gw-admin register codex
+```
+
+- Claude Code: creates key `claude` and runs `claude mcp add-json --scope user gateway -` with `{"type": "http", "url": "http://127.0.0.1:<port>/mcp", "headers": {"Authorization": "Bearer <key>"}}` on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
+- Codex: creates key `codex`, writes `~/.config/mcp-gateway/gateway-codex.env` with mode `0600` and the line `export MCP_GATEWAY_API_KEY=<key>`, and runs `codex mcp add gateway --url http://127.0.0.1:<port>/mcp --bearer-token-env-var MCP_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell. <https://learn.chatgpt.com/docs/cli/reference>
+- Options: `--name`, `--principal`, `--scopes`, `--url` (for example `https://<domain>/mcp`), `--server-name`, `--cli`, `--env-var`.
+- A failed client command revokes the new key and exits 1. An active key with the same name stops the command; pass `--name` or revoke the old key.
+- Check: `claude mcp get gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `gateway`; `catalog` answers from each client.
 
 ### Claude Code
 

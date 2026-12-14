@@ -6,10 +6,12 @@ process group, and speaks one JSON object per line on stdin and stdout:
 
   adapter -> agent: {"type": "turn", "job", "session", "text", "cwd", "resume", "capabilities"}
                     {"type": "steer", "text"}   {"type": "interrupt"}
-                    {"type": "permission_response", "id", "decision"}
+                    {"type": "permission_response", "id", "decision"}   {"type": "stop_task", "task_id"}
   agent -> adapter: {"type": "started", "vendor_session_id"}   {"type": "activity"}
                     {"type": "event", "event": {...}}
                     {"type": "permission_request", "id", "command" | "path", "tool"}
+                    {"type": "task_started", "task_id", "description"}
+                    {"type": "task_notification", "task_id", "status"}
                     {"type": "result", "status", "answer", "usage"}   {"type": "error", "code", "message"}
 
 Directives of the contract: echo, wait, sleep, events, ask, fail, write, run, request-write, request-run,
@@ -19,6 +21,14 @@ permission request, as a vendor CLI does when its configuration says to ask, act
 otherwise end the turn (stack decisions 11 and 12: the adapter answers `allow` only under `approvals = "auto"`). Fake-only extensions for contract tests: `spawn <runtime> <text>`
 (delegate without waiting), `token-file <name>` (write GW_MCP_URL and GW_CAP_TOKEN to a file in cwd, so
 a test can act as this worker), and `call <tool> <json>` (any gateway tool with the capability token).
+
+`background <seconds> <name>` (stack decision 15) simulates a Claude Code background task: it starts
+`sleep <seconds>` in a new session, so the agent's process-group kill does not reach it, writes its pid to
+`<name>.pid` in cwd, and sends `task_started`. Like Claude Code, the agent sends its `result` while the task
+still runs; when every task has ended it sends `task_notification` for each and, unless interrupted, a
+second `result` with the final answer `background: <name> exit <code>` per task (the continuation turn). A
+`stop_task` message kills the task and reports it `stopped`; an `interrupt` does not stop background tasks,
+as the Claude Code interrupt does not.
 
 `fake-agent --version` prints the version; `fake-agent --delete <vendor_session_id>` removes a session.
 """
@@ -38,13 +48,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 QUESTION_HEADING = "Questions for the lead"
 SESSION_DIR = ".fake-sessions"
 INDEX = Path(os.environ.get("HOME", "/tmp")) / ".fake-agent-index"
 OUT_LOCK = threading.Lock()
 KNOWN = ("echo", "wait", "sleep", "events", "ask", "fail", "write", "run", "request-write", "request-run",
-         "spawn-child", "ignore-term", "delegate", "probe-env", "probe-cwd", "spawn", "token-file", "call")
+         "spawn-child", "ignore-term", "delegate", "probe-env", "probe-cwd", "spawn", "token-file", "call",
+         "background")
 FINAL = ("done", "needs_input", "failed", "interrupted")
 
 
@@ -66,6 +77,57 @@ class TurnFailed(Exception):
     pass
 
 
+class Background:
+    """Background tasks of the turn: processes in their own session, watched by one thread each."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.procs: dict[str, subprocess.Popen[bytes]] = {}
+        self.outcomes: dict[str, tuple[str, str, int | None]] = {}   # task id -> (name, status, exit code)
+        self.names: dict[str, str] = {}
+        self.stopping: set[str] = set()
+        self.idle = threading.Event()
+        self.idle.set()
+
+    def start(self, name: str, seconds: str, cwd: str) -> str:
+        task_id = f"bg-{secrets.token_hex(4)}"
+        proc = subprocess.Popen(["sleep", seconds or "1"], cwd=cwd, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        (Path(cwd) / f"{name}.pid").write_text(str(proc.pid))
+        with self.lock:
+            self.procs[task_id] = proc
+            self.names[task_id] = name
+            self.idle.clear()
+        send({"type": "task_started", "task_id": task_id, "description": f"background {name}"})
+        threading.Thread(target=self._watch, args=(task_id, proc), daemon=True).start()
+        return task_id
+
+    def _watch(self, task_id: str, proc: subprocess.Popen[bytes]) -> None:
+        code = proc.wait()
+        with self.lock:
+            status = "stopped" if task_id in self.stopping else ("completed" if code == 0 else "failed")
+            self.outcomes[task_id] = (self.names[task_id], status, code)
+            # the notification goes out before the turn may answer, as Claude Code sends it first
+            send({"type": "task_notification", "task_id": task_id, "status": status})
+            self.procs.pop(task_id, None)
+            if not self.procs:
+                self.idle.set()
+
+    def stop(self, task_id: str) -> None:
+        with self.lock:
+            proc = self.procs.get(task_id)
+            if proc is None:
+                return
+            self.stopping.add(task_id)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+BACKGROUND = Background()
+
+
 class Inbox:
     """Reads stdin on a thread so long directives notice steer and interrupt messages."""
 
@@ -74,6 +136,7 @@ class Inbox:
         self.steers: list[str] = []
         self.interrupted = threading.Event()
         self.released = threading.Event()
+        self.closed = threading.Event()      # stdin reached EOF: the adapter is gone
         self.permissions: dict[int, str] = {}
         self.cond = threading.Condition()
         threading.Thread(target=self._read, daemon=True).start()
@@ -92,6 +155,8 @@ class Inbox:
                     self.released.set()
             elif kind == "interrupt":
                 self.interrupted.set()
+            elif kind == "stop_task":
+                BACKGROUND.stop(str(message.get("task_id", "")))
             elif kind == "permission_response":
                 with self.cond:
                     self.permissions[int(message.get("id", 0))] = str(message.get("decision", "deny"))
@@ -99,6 +164,7 @@ class Inbox:
             else:
                 self.messages.put(message)
         self.messages.put(None)
+        self.closed.set()
         self.interrupted.set()
 
     def tick(self, seconds: float = 1.0) -> None:
@@ -283,9 +349,14 @@ def run_turn(turn: dict, inbox: Inbox) -> None:
                 answer.append("set" if os.environ.get(rest) else "unset")
             elif word == "probe-cwd":
                 answer.append(cwd)
+            elif word == "background":
+                seconds, _, name = rest.partition(" ")
+                BACKGROUND.start(name.strip() or "bg", seconds, cwd)
+                answer.append(f"background: {name.strip() or 'bg'} started")
     except Interrupted:
         send({"type": "result", "status": "interrupted", "answer": "\n".join(answer),
               "usage": {"input_tokens": 1, "output_tokens": 1}})
+        finish_background(inbox)
         return
     except TurnFailed as exc:
         send({"type": "error", "code": "runtime_failed", "message": str(exc)})
@@ -295,6 +366,31 @@ def run_turn(turn: dict, inbox: Inbox) -> None:
     final_text = "\n".join(answer)
     event("agent_message", text=final_text)
     event("usage", usage={"input_tokens": 1, "output_tokens": 1})
+    send({"type": "result", "status": "completed", "answer": final_text,
+          "usage": {"input_tokens": 1, "output_tokens": 1}})
+    finish_background(inbox)
+
+
+def finish_background(inbox: Inbox) -> None:
+    """Stay alive until every background task ended; then, unless interrupted, answer in a continuation turn.
+
+    Claude Code sends its turn's result while background tasks still run and wakes the model for a new turn
+    when they end; this mirrors that, so the adapter must keep the turn open (stack decision 15).
+    """
+    with BACKGROUND.lock:
+        started = bool(BACKGROUND.procs or BACKGROUND.outcomes)
+    if not started:
+        return
+    while not BACKGROUND.idle.wait(1.0):
+        if inbox.closed.is_set():   # the adapter stopped listening: the task is left running, as work is lost
+            return
+        send({"type": "activity"})
+    if inbox.interrupted.is_set():
+        return
+    with BACKGROUND.lock:
+        lines = [f"background: {name} exit {code}" for name, _status, code in BACKGROUND.outcomes.values()]
+    final_text = "\n".join(lines)
+    event("agent_message", text=final_text)
     send({"type": "result", "status": "completed", "answer": final_text,
           "usage": {"input_tokens": 1, "output_tokens": 1}})
 

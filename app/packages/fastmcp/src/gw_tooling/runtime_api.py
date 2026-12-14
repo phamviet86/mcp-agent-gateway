@@ -18,7 +18,11 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, TypedDict, runtime_checkable
 
-Capability = Literal["steer", "interrupt", "archive", "delete", "resume", "delegate"]
+# "background" (stack decision 15, 2026-12-14): the adapter tracks the worker's background tasks, keeps the turn
+# open until they end and the worker's final answer arrives, and stops them on interrupt (contract 0607).
+Capability = Literal["steer", "interrupt", "archive", "delete", "resume", "delegate", "background"]
+CAPABILITIES: tuple[Capability, ...] = ("steer", "interrupt", "archive", "delete", "resume", "delegate", "background")
+BACKGROUND_STOP_S = 10.0     # interrupt(): wait this long for stopped background tasks to report their end
 Approvals = Literal["cli", "auto"]
 APPROVAL_MODES: tuple[Approvals, ...] = ("cli", "auto")
 QUESTION_HEADING = "Questions for the lead"
@@ -181,6 +185,18 @@ def unsupported_advice(runtime: str, operation: str) -> str:
 def require(runtime: AgentRuntime, capability: Capability) -> None:
     if capability not in runtime.capabilities:
         raise UnsupportedOperation(unsupported_advice(runtime.name, capability))
+
+
+def background_event(task_id: str, status: str, description: str = "") -> RuntimeEvent:
+    """The `background` event of contract 0607: a background task of the worker started or ended.
+
+    `status` is `running` when the task starts, else the runtime's terminal status (`completed`, `failed`,
+    `stopped`, `killed`).
+    """
+    event: RuntimeEvent = {"kind": "background", "data": {"task": task_id, "status": status}}
+    if description:
+        event["text"] = description
+    return event
 
 
 # ---- permission requests ------------------------------------------------------------------------

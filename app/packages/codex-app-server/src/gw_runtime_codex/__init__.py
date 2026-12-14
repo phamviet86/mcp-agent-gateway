@@ -31,6 +31,14 @@ event with `decision: allow`, which the job core writes to the audit log.
 Delegation is on: live case T0607-20 and round-2 case X4c passed on 2026-12-13 (codex 0.174.0). Method and
 field names follow the library; regenerate the schema with `codex app-server generate-json-schema` on each
 upgrade.
+
+Background work (stack decision 15, 2026-12-14): no `background` capability. `turn/completed` is "emitted when
+the model finishes or after a turn/interrupt", and no documented method waits for background terminals or
+subagents (https://learn.chatgpt.com/docs/app-server); whether a turn can complete while they run is unverified.
+The job ends at `turn/completed` and the worker instructions keep the foreground rule. `interrupt()` still
+lists and terminates background terminals (`thread/backgroundTerminals/*`, experimental); terminals left at
+`turn/completed` are killed with the app-server's process group when the job ends; a terminal that left that
+group is not covered (unverified).
 """
 
 from __future__ import annotations
@@ -69,7 +77,7 @@ from gw_tooling.runtime_api import (
     with_questions,
 )
 
-CLIENT_INFO = {"name": "mcp-agent-gateway", "title": "MCP agent gateway", "version": "0.4.0"}
+CLIENT_INFO = {"name": "mcp-agent-gateway", "title": "MCP agent gateway", "version": "0.5.0"}
 AUTO_APPROVAL_POLICY = "never"           # approvals = "auto" (decision 12)
 AUTO_SANDBOX = "danger-full-access"      # no sandbox under auto (decision 14)
 ACCEPT = {"decision": "accept"}           # approval answer under auto (decision 14)

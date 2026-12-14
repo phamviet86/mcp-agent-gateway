@@ -4,7 +4,7 @@
 
 Issues client keys `gwk_<key_id>_<secret>` and per-job capability tokens `gwc_<token_id>_<secret>`, stores only the SHA-256 of the secret, verifies the `Authorization: Bearer` header on every request, and limits failed attempts per key id.
 
-Contract: [0401-authentication.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0401-authentication.md), version 1. Module version 0.2.0, status in `module.yaml`. Python distribution `gw-auth`, package `gw_auth`; depends on `gw-store`.
+Contract: [0401-authentication.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0401-authentication.md), version 2. Module version 0.5.0, status in `module.yaml`. Python distribution `gw-auth`, package `gw_auth`; depends on `gw-store`.
 
 ## Files
 
@@ -24,7 +24,7 @@ Contract: [0401-authentication.md](https://github.com/phamviet86/viets-programmi
 
 ## Tests
 
-- Unit: `cd app/packages/gateway-api-keys && pytest` in the project test image (see the root `README.md`) (5 tests).
+- Unit: `cd app/packages/gateway-api-keys && pytest` in the project test image (see the root `README.md`) (6 tests, including `create_key` for `gw-admin register`).
 - Contract: `tests/contract/test_0401_authentication.py` of `0705-mcp-agent-gateway-py/bp-01-default`.
 
 ## Notes

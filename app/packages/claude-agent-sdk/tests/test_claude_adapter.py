@@ -6,6 +6,7 @@ checked only by live case T0607-19 on the user's computer.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -16,12 +17,18 @@ import pytest
 from claude_agent_sdk.types import (
     AssistantMessage,
     ResultMessage,
+    SystemMessage,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
 )
+import gw_runtime_claude
 from gw_runtime_claude import (
+    Background,
     ClaudeRun,
     ClaudeRuntime,
     build_options,
@@ -218,3 +225,115 @@ async def test_auto_approvals_allow_and_job_completes() -> None:
     await run._read()
     result = await run.result()
     assert result.status == "completed" and result.answer == "Tests pass." and parse_questions(result.answer) is None
+
+
+# ---- background work (stack decision 15) ---------------------------------------------------------------
+
+
+def started(task_id: str, **data: object) -> TaskStartedMessage:
+    return TaskStartedMessage(subtype="task_started", data=dict(data), task_id=task_id, description=f"run {task_id}",
+                              uuid="u", session_id="s")
+
+
+def notified(task_id: str, status: str = "completed") -> TaskNotificationMessage:
+    return TaskNotificationMessage(subtype="task_notification", data={}, task_id=task_id, status=status,  # type: ignore[arg-type]
+                                   output_file="", summary="", uuid="u", session_id="s")
+
+
+def result(text: str, **kw: object) -> ResultMessage:
+    base: dict[str, object] = {"subtype": "success", "duration_ms": 1, "duration_api_ms": 1, "is_error": False,
+                               "num_turns": 1, "session_id": "s3", "result": text}
+    base.update(kw)
+    return ResultMessage(**base)  # type: ignore[arg-type]
+
+
+def test_background_tracking_follows_worker_hub() -> None:
+    tracker = Background()
+    assert tracker.track(started("t1")) == [{"kind": "background", "text": "run t1",
+                                             "data": {"task": "t1", "status": "running"}}]
+    assert tracker.track(started("fg", is_backgrounded=False)) == [] and tracker.active == {"t1"}
+    assert tracker.track(started("amb", ambient=True)) == []
+    changed = SystemMessage(subtype="background_tasks_changed",
+                            data={"tasks": [{"task_id": "t2", "status": "running"},
+                                            {"task_id": "t3", "status": "running", "ambient": True}]})
+    tracker.track(changed)
+    assert tracker.active == {"t1", "t2"}
+    killed = TaskUpdatedMessage(subtype="task_updated", data={}, task_id="t1", patch={"status": "killed"})
+    assert tracker.track(killed) == [{"kind": "background", "data": {"task": "t1", "status": "killed"}}]
+    tracker.track(notified("t2"))
+    assert tracker.active == set()
+    assert tracker.track(started("t1")) == [] and tracker.active == set()   # a finished id never comes back
+
+
+class StreamClient:
+    """A stand-in `ClaudeSDKClient` fed from a queue; `None` ends the stream."""
+
+    def __init__(self, messages: list[object]) -> None:
+        self.queue: asyncio.Queue[object] = asyncio.Queue()
+        for message in messages:
+            self.queue.put_nowait(message)
+        self.stopped: list[str] = []
+        self.interrupts = 0
+
+    async def receive_messages(self):  # type: ignore[no-untyped-def]
+        while (message := await self.queue.get()) is not None:
+            yield message
+
+    async def stop_task(self, task_id: str) -> None:
+        self.stopped.append(task_id)
+        self.queue.put_nowait(TaskUpdatedMessage(subtype="task_updated", data={}, task_id=task_id,
+                                                 patch={"status": "killed"}))
+
+    async def interrupt(self) -> None:
+        self.interrupts += 1
+
+    async def disconnect(self) -> None:
+        return None
+
+
+async def drain(run: ClaudeRun) -> list[dict]:  # type: ignore[type-arg]
+    events = []
+    while not run.queue.queue.empty():
+        event = run.queue.queue.get_nowait()
+        if event is not None and event.get("kind") != "activity":
+            events.append(event)
+    return events
+
+
+async def test_turn_stays_open_until_background_work_ends() -> None:
+    run = ClaudeRun(ClaudeRuntime(RuntimeConfig(cli="/nope/claude")), spec())
+    run.client = StreamClient([
+        started("t1"), result("Started the build in the background."), notified("t1"),
+        AssistantMessage(content=[TextBlock("Build finished: 3 tests pass.")], model="m"),
+        result("Build finished: 3 tests pass.", origin={"kind": "task-notification"}), None])
+    await asyncio.wait_for(run._read(), 5)
+    done = await run.result()
+    assert done.status == "completed" and done.answer == "Build finished: 3 tests pass."
+    kinds = [(e["kind"], e.get("data", {}).get("status")) for e in await drain(run) if e["kind"] == "background"]
+    assert kinds == [("background", "running"), ("background", "completed")]
+
+
+async def test_held_result_answers_when_no_new_turn_follows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gw_runtime_claude, "BACKGROUND_SETTLE_S", 0.2)
+    run = ClaudeRun(ClaudeRuntime(RuntimeConfig(cli="/nope/claude")), spec())
+    client = StreamClient([started("t1"), result("first answer"), notified("t1"),
+                           result("", num_turns=0, origin={"kind": "task-notification"})])
+    run.client = client   # the stream stays open: only the settle timeout ends the turn
+    await asyncio.wait_for(run._read(), 5)
+    assert (await run.result()).answer == "first answer"
+
+
+async def test_interrupt_stops_background_tasks_first() -> None:
+    run = ClaudeRun(ClaudeRuntime(RuntimeConfig(cli="/nope/claude")), spec())
+    client = StreamClient([started("t1"), started("t2"), result("waiting for the tasks")])
+    run.client = client
+    run.reader = asyncio.get_running_loop().create_task(run._read())
+    for _ in range(50):
+        if run.held is not None:
+            break
+        await asyncio.sleep(0.02)
+    assert run.background.active == {"t1", "t2"} and not run.done.done()
+    await asyncio.wait_for(run.interrupt(), 5)
+    done = await run.result()
+    assert done.status == "interrupted" and sorted(client.stopped) == ["t1", "t2"]
+    assert run.background.active == set()

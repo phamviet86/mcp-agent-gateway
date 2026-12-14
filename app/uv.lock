@@ -499,7 +499,7 @@ wheels = [
 
 [[package]]
 name = "gw-auth"
-version = "0.2.0"
+version = "0.5.0"
 source = { directory = "packages/gateway-api-keys" }
 dependencies = [
     { name = "gw-store" },
@@ -510,7 +510,7 @@ requires-dist = [{ name = "gw-store", directory = "packages/sqlite" }]
 
 [[package]]
 name = "gw-runtime-antigravity"
-version = "0.4.0"
+version = "0.5.0"
 source = { directory = "packages/antigravity-acp" }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -525,7 +525,7 @@ requires-dist = [
 
 [[package]]
 name = "gw-runtime-claude"
-version = "0.4.0"
+version = "0.5.0"
 source = { directory = "packages/claude-agent-sdk" }
 dependencies = [
     { name = "claude-agent-sdk" },
@@ -540,7 +540,7 @@ requires-dist = [
 
 [[package]]
 name = "gw-runtime-codex"
-version = "0.4.0"
+version = "0.5.0"
 source = { directory = "packages/codex-app-server" }
 dependencies = [
     { name = "gw-tooling" },
@@ -556,7 +556,7 @@ source = { directory = "packages/sqlite" }
 
 [[package]]
 name = "gw-testkit"
-version = "0.4.0"
+version = "0.5.0"
 source = { directory = "packages/pytest" }
 dependencies = [
     { name = "gw-tooling" },
@@ -571,7 +571,7 @@ requires-dist = [
 
 [[package]]
 name = "gw-tooling"
-version = "0.4.0"
+version = "0.5.0"
 source = { directory = "packages/fastmcp" }
 dependencies = [
     { name = "gw-auth" },
@@ -868,7 +868,7 @@ wheels = [
 
 [[package]]
 name = "mcp-gateway"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },

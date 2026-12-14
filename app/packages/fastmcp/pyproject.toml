@@ -1,6 +1,6 @@
 [project]
 name = "gw-tooling"
-version = "0.4.0"
+version = "0.5.0"
 description = "MCP front (12 tools, both MCP revisions, HTTP guard) and runtime interface of the 0705 MCP agent gateway"
 requires-python = ">=3.13"
 dependencies = ["gw-auth", "starlette==1.10.0"]

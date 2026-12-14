@@ -1,6 +1,6 @@
 # Architecture: mcp-agent-gateway
 
-What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.4.0/bp-01-default`, and the reason for each choice. The gateway's own design (12 tools, job core, runtime adapters, store, keys, delegation limits, approvals) is the blueprint's, unchanged; the stack documents linked under [Stack decisions](#stack-decisions) own it.
+What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.5.0/bp-01-default`, and the reason for each choice. The gateway's own design (12 tools, job core, runtime adapters, store, keys, delegation limits, approvals, background work, the Codex completion message, `gw-admin register`) is the blueprint's, unchanged; the stack documents linked under [Stack decisions](#stack-decisions) own it.
 
 ## Contents
 
@@ -17,14 +17,14 @@ What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.4.0/
 
 - The library repository is `phamviet86/viets-programming` (private). The blueprint lives there at `stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default`, and its seven module packages at `modules/<xx>-<slug>/<xxyy>-<type>/<module-id>/`.
 - This folder is pushed as-is to its own GitHub repository, whose root is this folder. So it must build, test, and release with no path outside itself.
-- The source code of `mcp-gateway` and of every package is the blueprint's 0.4.0 code. No feature is added; the project's feature list equals the blueprint's brief (see [brief.md](brief.md)).
+- The source code of `mcp-gateway` and of every package is the blueprint's 0.5.0 code. The project adds no feature of its own; the project's feature list equals the blueprint's brief (see [brief.md](brief.md)).
 
 ## Layout
 
 ```text
 project.yaml  brief.md  architecture.md  README.md  CHANGELOG.md  test-report.md
 Dockerfile  compose.yaml  pytest.ini  .dockerignore  .gitignore
-app/                  uv project "mcp-gateway" 0.4.0
+app/                  uv project "mcp-gateway" 0.5.0
   pyproject.toml  uv.lock  .python-version  config.example.toml
   src/mcp_gateway/    the gateway: server, admin CLI, job core, settings, registry
   service/            launchd and systemd templates
@@ -101,5 +101,8 @@ Paths in the library repository `phamviet86/viets-programming`, under `stacks/07
 - `0011-runtime-owned-sandbox-and-approvals.md`
 - `0012-optional-auto-approval-per-runtime.md`
 - `0013-unrestricted-workers-under-auto.md`
+- `0014-background-work-tracked-by-the-gateway.md`
+- `0015-codex-completion-message.md`
+- `0016-gw-admin-register.md`
 
 The skeleton (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/skeleton.md`), the contracts (`system-design/contracts/`), and the blueprint's `features.md` hold the rest of the design.

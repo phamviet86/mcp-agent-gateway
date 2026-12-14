@@ -18,7 +18,7 @@ REGISTRY = {
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
 TOP_KEYS = {"port", "public_hostname", "allowed_origins", "allowed_roots", "data_dir", "keepalive_s", "limits",
-            "results", "runtimes"}
+            "results", "runtimes", "notify_codex"}
 LIMIT_DEFAULTS = {"depth": 2, "fanout": 4, "concurrent_per_root": 8, "job_timeout_s": 3600, "root_budget_s": 7200,
                   "max_running": 4, "calls_per_min": 60, "assign_per_min": 10}
 RESULT_DEFAULTS = {"ttl_s": 604800, "poll_interval_ms": 10000, "audit_retention_days": 90}
@@ -62,6 +62,7 @@ class Settings:
     results: dict[str, int]
     runtimes: dict[str, RuntimeSettings] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    notify_codex: bool = True   # decision 16 (2026-12-14): message a local Codex main session when its job ends
 
     @property
     def config_dir(self) -> Path:
@@ -157,6 +158,9 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         raise ConfigError("data_dir", "must be an absolute path or empty")
     data_dir = Path(data_dir_value) if data_dir_value else default_data_dir()
     keepalive = _int(raw.get("keepalive_s", 15), "keepalive_s", 0, 25)
+    notify_codex = raw.get("notify_codex", True)
+    if not isinstance(notify_codex, bool):
+        raise ConfigError("notify_codex", "must be true or false")
     limits_raw = _table(raw, "limits", set(LIMIT_DEFAULTS))
     limits = {k: _int(limits_raw.get(k, v), f"limits.{k}", 1) for k, v in LIMIT_DEFAULTS.items()}
     results_raw = _table(raw, "results", set(RESULT_DEFAULTS))
@@ -192,4 +196,4 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals)
     return Settings(path=path, port=port, public_hostname=public_hostname.lower(), allowed_origins=tuple(origins),
                     allowed_roots=tuple(resolved), data_dir=data_dir, keepalive_s=keepalive, limits=limits,
-                    results=results, runtimes=runtimes, warnings=tuple(warnings))
+                    results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex)

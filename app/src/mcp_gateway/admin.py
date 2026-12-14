@@ -1,5 +1,8 @@
 """`gw-admin`: the operator CLI on the gateway host (contract 0401 key commands, kill-switch flow).
 
+`gw-admin register claude|codex` (stack decision 17) creates a client key and adds the gateway to the
+client CLI; see `mcp_gateway.register`.
+
 It opens the gateway's SQLite file directly; the running job core picks up `control.paused` and
 `principals.disabled` by polling. Every command writes an audit row with `actor: operator`.
 """
@@ -18,6 +21,7 @@ from gw_auth.admin import add_key_parser, run_key_command
 from gw_store import Store, iso
 
 from mcp_gateway.clock import Clock
+from mcp_gateway.register import add_register_parser, register
 from mcp_gateway.registry import build_runtimes
 from mcp_gateway.settings import ConfigError, load_settings
 
@@ -121,6 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG or the XDG path)")
     sub = parser.add_subparsers(dest="command", required=True)
     add_key_parser(sub)
+    add_register_parser(sub)
     sub.add_parser("pause", help="stop all agent work and refuse write tools")
     sub.add_parser("resume", help="accept write tools again")
     st = sub.add_parser("status", help="paused flag, running jobs, runtime probes")
@@ -143,6 +148,8 @@ def main(argv: list[str] | None = None, out: TextIO = sys.stdout, err: TextIO = 
     try:
         if args.command == "key":
             return run_key_command(args, store, out, err)
+        if args.command == "register":
+            return register(args, settings, store, out, err)
         if args.command == "pause":
             return pause(store, out)
         if args.command == "resume":

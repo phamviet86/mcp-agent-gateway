@@ -58,6 +58,9 @@ class CallContext:
     tasks_requested: bool = False
     task_ttl_ms: int | None = None
     client_caps: dict[str, Any] = field(default_factory=dict)
+    # The request's `params._meta` as the client sent it (client info, vendor keys such as Codex's
+    # `x-codex-turn-metadata`); the job core reads it for the Codex completion message (stack decision 16).
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 class Backend(Protocol):
@@ -181,7 +184,8 @@ class McpFront:
             raise RpcError(-32602, "params must be an object")
         revision, caps = self._revision(request, method, params)
         ctx = CallContext(principal=info.principal, revision=revision, correlation=info.correlation,
-                          local_host=info.local_host, cf_connecting_ip=info.cf_connecting_ip, client_caps=caps)
+                          local_host=info.local_host, cf_connecting_ip=info.cf_connecting_ip, client_caps=caps,
+                          meta=dict(params.get("_meta") or {}))
         if method == "initialize":
             return {"protocolVersion": REV_OLD,
                     "capabilities": {"tools": {"listChanged": False},
