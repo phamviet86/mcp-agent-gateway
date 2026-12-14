@@ -884,11 +884,20 @@ def test_t0602_63_interrupt_stops_background_work(mcp_client: McpClient, workdir
 # ---- Codex completion message (stack decision 16) ----------------------------------------------------------
 
 THREAD = "0199a0f0-1111-7222-8333-944445555666"
+CODEX_UA = {"User-Agent": "codex-mcp-client/0.174.0"}
 
 
-def codex_meta(trigger: str = "user", client: str = "codex-mcp-client") -> dict:
-    return {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "0.174.0"},
-            "x-codex-turn-metadata": {"thread_id": THREAD, "turn_trigger": trigger}}
+def codex_meta(trigger: str = "user", client: str | None = None) -> dict:
+    """A `tools/call` `_meta` with the keys Codex 0.174.0 sent over HTTP in live run 6: `x-codex-turn-metadata`
+    and a top-level `threadId`, no client info. Values other than the trigger are placeholders. `client` adds
+    `io.modelcontextprotocol/clientInfo`, which Codex sends only in `initialize`."""
+    meta: dict = {"x-codex-turn-metadata": {"session_id": THREAD, "thread_id": THREAD,
+                                            "turn_id": "0199a0f0-2222-7333-8444-955556666777",
+                                            "turn_trigger": trigger, "thread_source": "cli", "model": "gpt-5.5"},
+                  "threadId": THREAD}
+    if client is not None:
+        meta["io.modelcontextprotocol/clientInfo"] = {"name": client, "version": "0.174.0"}
+    return meta
 
 
 def fake_codex(root: Path, exit_code: int = 0) -> tuple[Path, Path]:
@@ -924,18 +933,21 @@ def test_t0602_64_codex_message_when_job_ends(gateway_factory, tmp_path: Path, w
                                               revision: str) -> None:
     gw, log = notify_gateway(gateway_factory, tmp_path)
     with gw.client(gw.key(), revision) as client:
-        receipt = client.call("assign", {"name": "lead-a", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        receipt = client.call("assign", {"name": "lead-a", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta(),
+                              headers=CODEX_UA)
         assert THREAD in receipt["notification"] and "message" in receipt["next"]
         assert client.wait_job(receipt["job"])["state"] == "done"
         wait_for(lambda: queued(log))
-        failed = client.call("assign", {"name": "lead-b", "cwd": str(workdir), "text": "fail boom"}, meta=codex_meta())
+        failed = client.call("assign", {"name": "lead-b", "cwd": str(workdir), "text": "fail boom"},
+                             meta=codex_meta(trigger="queue"), headers=CODEX_UA)   # a turn `codex queue` started
         assert client.wait_job(failed["job"])["state"] == "failed"
         wait_for(lambda: len(queued(log)) == 2)
         asked = client.call("assign", {"name": "lead-c", "cwd": str(workdir), "text": "ask Which branch?"},
-                            meta=codex_meta())
+                            meta=codex_meta(client="codex-mcp-client"))   # client info, no Codex User-Agent
         assert client.wait_job(asked["job"])["state"] == "needs_input"
         wait_for(lambda: len(queued(log)) == 3)
-        stopped = client.call("assign", {"name": "lead-d", "cwd": str(workdir), "text": "wait"}, meta=codex_meta())
+        stopped = client.call("assign", {"name": "lead-d", "cwd": str(workdir), "text": "wait"}, meta=codex_meta(),
+                              headers=CODEX_UA)
         wait_running(client, stopped["job"])
         client.call("interrupt", {"session": stopped["session"]})
         assert client.wait_job(stopped["job"], timeout=25)["state"] == "interrupted"
@@ -952,11 +964,12 @@ def test_t0602_65_no_message_for_codex_exec_or_when_off(gateway_factory, tmp_pat
     gw, log = notify_gateway(gateway_factory, tmp_path)
     with gw.client(gw.key(), revision) as client:
         receipt = client.call("assign", {"name": "exec", "cwd": str(workdir), "text": "echo hi"},
-                              meta=codex_meta(trigger="exec"))
+                              meta=codex_meta(trigger="exec"), headers=CODEX_UA)
         assert "notification" not in receipt and client.wait_job(receipt["job"])["state"] == "done"
     off, off_log = notify_gateway(gateway_factory, tmp_path, notify_codex=False)
     with off.client(off.key(), revision) as client:
-        receipt = client.call("assign", {"name": "off", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        receipt = client.call("assign", {"name": "off", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta(),
+                              headers=CODEX_UA)
         assert "notification" not in receipt and client.wait_job(receipt["job"])["state"] == "done"
     time.sleep(1.0)
     assert queued(log) == [] and queued(off_log) == []
@@ -969,6 +982,9 @@ def test_t0602_66_no_message_for_other_clients(gateway_factory, tmp_path: Path, 
         receipt = client.call("assign", {"name": "claude", "cwd": str(workdir), "text": "echo hi"},
                               meta=codex_meta(client="claude-code"))
         assert "notification" not in receipt and client.wait_job(receipt["job"])["state"] == "done"
+        no_agent = client.call("assign", {"name": "no-agent", "cwd": str(workdir), "text": "echo hi"},
+                               meta=codex_meta())   # Codex keys, but neither the User-Agent nor client info
+        assert "notification" not in no_agent and client.wait_job(no_agent["job"])["state"] == "done"
         plain = assign(client, workdir, "echo plain")
         assert "notification" not in plain and client.wait_job(plain["job"])["state"] == "done"
     time.sleep(1.0)
@@ -980,7 +996,8 @@ def test_t0602_67_no_message_through_the_tunnel(gateway_factory, tmp_path: Path,
     gw, log = notify_gateway(gateway_factory, tmp_path)
     key = gw.key()
     with gw.client(key, revision, headers={"Host": PUBLIC}) as remote:
-        receipt = remote.call("assign", {"name": "remote", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        receipt = remote.call("assign", {"name": "remote", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta(),
+                              headers=CODEX_UA)
         assert receipt["job"] and "notification" not in receipt
     with gw.client(key, revision) as client:
         assert client.wait_job(receipt["job"])["state"] == "done"
@@ -993,12 +1010,12 @@ def test_t0602_68_no_message_for_child_jobs(gateway_factory, tmp_path: Path, wor
     gw, log = notify_gateway(gateway_factory, tmp_path)
     with gw.client(gw.key(), revision) as client:
         root = client.call("assign", {"name": "root", "cwd": str(workdir), "text": "token-file root.json\nwait"},
-                           meta=codex_meta())
+                           meta=codex_meta(), headers=CODEX_UA)
         assert "notification" in root
         wait_for(lambda: (workdir / "root.json").exists())
         token = json.loads((workdir / "root.json").read_text())["token"]
         with gw.client(token, REV_NEW) as worker:
-            child = worker.call("assign", {"name": "child", "text": "echo child"}, meta=codex_meta())
+            child = worker.call("assign", {"name": "child", "text": "echo child"}, meta=codex_meta(), headers=CODEX_UA)
             assert child["job"] and "notification" not in child
         assert client.wait_job(child["job"])["state"] == "done"
         client.call("interrupt", {"session": root["session"]})
@@ -1011,7 +1028,8 @@ def test_t0602_69_message_failure_is_recorded(gateway_factory, tmp_path: Path, w
                                               revision: str) -> None:
     gw, log = notify_gateway(gateway_factory, tmp_path, exit_code=3)
     with gw.client(gw.key(), revision) as client:
-        receipt = client.call("assign", {"name": "lead", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta())
+        receipt = client.call("assign", {"name": "lead", "cwd": str(workdir), "text": "echo hi"}, meta=codex_meta(),
+                              headers=CODEX_UA)
         record = client.wait_job(receipt["job"])
         assert record["state"] == "done" and record["answer"] == "echo: hi"
         rows = wait_for(lambda: gw.query("SELECT data FROM events WHERE job = ? AND kind = 'notification_error'",
@@ -1023,7 +1041,31 @@ def test_t0602_69_message_failure_is_recorded(gateway_factory, tmp_path: Path, w
     assert [r["outcome"] for r in gw.query("SELECT outcome FROM audit WHERE action = 'notify:codex'")] == ["failed"]
 
 
+@pytest.mark.unit
+def test_t0602_71_codex_detection_rule() -> None:
+    from mcp_gateway.notifications import codex_thread
+
+    ua = CODEX_UA["User-Agent"]
+    for trigger in ("user", "queue"):
+        assert codex_thread(codex_meta(trigger), ua) == THREAD                      # as observed: no client info
+        assert codex_thread(codex_meta(trigger, client="codex-mcp-client"), None) == THREAD
+        assert codex_thread(codex_meta(trigger, client="codex-mcp-client"), "python-httpx/0.29.0") == THREAD
+        assert codex_thread(codex_meta(trigger), None) is None                      # neither signal
+        assert codex_thread(codex_meta(trigger), "python-httpx/0.29.0") is None
+        assert codex_thread(codex_meta(trigger, client="claude-code"), None) is None
+    assert codex_thread(codex_meta("exec"), ua) is None
+    assert codex_thread(codex_meta("exec", client="codex-mcp-client"), ua) is None
+    as_text = codex_meta()
+    as_text["x-codex-turn-metadata"] = json.dumps(as_text["x-codex-turn-metadata"])
+    assert codex_thread(as_text, ua) == THREAD
+    for broken in ({"thread_id": "", "turn_trigger": "user"}, {"turn_trigger": "user"},
+                   {"thread_id": THREAD}, {"thread_id": THREAD, "turn_trigger": ""}, "not json", None):
+        assert codex_thread({"x-codex-turn-metadata": broken, "threadId": THREAD}, ua) is None
+    assert codex_thread({"threadId": THREAD}, ua) is None                          # threadId alone is not enough
+
+
 @pytest.mark.live
 def test_t0602_70_codex_message_live() -> None:
     """An interactive Codex CLI session assigns a job over 127.0.0.1; when it is done, the Codex thread gets
-    the gateway's message as a new turn (checks `x-codex-turn-metadata` and the `_meta` client info)."""
+    the gateway's message as a new turn (checks the `User-Agent` and `x-codex-turn-metadata`; live run 6 found
+    no client info in the `_meta`, see T0602-71)."""

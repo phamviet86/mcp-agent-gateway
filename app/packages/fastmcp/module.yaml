@@ -1,7 +1,7 @@
 id: fastmcp
 type: "0602"
 version: 0.5.0
-status: tested            # contract-tests 0602 (version 4) passed in 0705 bp-01-default for 0.5.0 on 2026-12-14 (T0602-50 and T0602-70 live not run)
+status: tested            # contract-tests 0602 (version 4) passed in 0705 bp-01-default for 0.5.0 on 2026-12-14 (T0602-50 live not run; T0602-70 failed in live run 6, detection rule fixed and T0602-71 added, not re-run live)
 radar_ring: adopt
 subtopics: ["0903"]
 connection: M1

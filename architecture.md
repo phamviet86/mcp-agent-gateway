@@ -23,6 +23,7 @@ What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.5.0/
 
 ```text
 project.yaml  brief.md  architecture.md  README.md  CHANGELOG.md  test-report.md
+SECURITY.md  CONTRIBUTING.md
 Dockerfile  compose.yaml  pytest.ini  .dockerignore  .gitignore
 app/                  uv project "mcp-gateway" 0.5.0
   pyproject.toml  uv.lock  .python-version  config.example.toml
@@ -33,6 +34,7 @@ tests/
   conftest.py  check_case_ids.py  config/  contract/  harness_samples/  typecheck/
   cases/<xxyy>/README.md   copies of the stack's contract-test tables
 deployment/README.md  runbook for the real host
+docs/                 usage.md (how-to), tools.md and configuration.md (reference), troubleshooting.md
 .github/workflows/    test.yml, release.yml
 ```
 

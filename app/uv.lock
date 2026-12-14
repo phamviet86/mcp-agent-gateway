@@ -551,7 +551,7 @@ requires-dist = [{ name = "gw-tooling", directory = "packages/fastmcp" }]
 
 [[package]]
 name = "gw-store"
-version = "0.2.0"
+version = "0.5.0"
 source = { directory = "packages/sqlite" }
 
 [[package]]

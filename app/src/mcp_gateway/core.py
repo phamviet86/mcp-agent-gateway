@@ -507,7 +507,7 @@ class JobCore:
         codex = self.settings.runtimes.get("codex")
         if codex is None or codex_cli(codex.cli) is None:
             return None
-        return codex_thread(ctx.meta)
+        return codex_thread(ctx.meta, ctx.user_agent)
 
     def _send_notification(self, job: dict[str, Any], state: str) -> None:
         thread = self.notify.pop(job["id"], None)

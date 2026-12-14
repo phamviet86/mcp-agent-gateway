@@ -22,7 +22,8 @@ from gw_store import MigrationError, Store, StoreBusy, current_boot_id, migratio
 TABLES = {
     "schema_migrations": {"version", "name", "applied_at"},
     "principals": {"id", "label", "disabled", "created_at"},
-    "api_keys": {"key_id", "name", "principal", "scopes", "sha256", "created_at", "last_used_at", "revoked_at"},
+    "api_keys": {"key_id", "name", "principal", "scopes", "sha256", "created_at", "last_used_at", "revoked_at",
+                 "registration"},
     "sessions": {"id", "principal", "name", "runtime", "model", "effort", "cwd", "vendor_id", "root_job",
                  "caller_label", "archived", "last_activity", "created_at"},
     "jobs": {"id", "session", "principal", "text", "state", "answer", "error_message", "error_code", "questions",
@@ -79,7 +80,8 @@ def test_t0301_01_fresh_store(tmp_path: Path) -> None:
     s = Store(data)
     names = [m["name"] for m in s.applied_migrations()]
     assert names == [f[1] for f in migration_files()] == ["0001-init.sql", "0002-audit-append-only.sql",
-                                                       "0003-job-pgid-boot.sql"]
+                                                       "0003-job-pgid-boot.sql",
+                                                       "0004-api-key-registration.sql"]
     for table, columns in TABLES.items():
         assert set(s.columns(table)) == columns, table
     assert s.principal("owner") is not None
@@ -116,7 +118,7 @@ def test_t0301_04_newer_database(gateway_factory) -> None:
     proc = subprocess.run([str(Path(os.sys.executable).parent / "mcp-gateway"), "serve"], env=gw.env(),
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 1
-    assert "9" in proc.stderr and "3" in proc.stderr and "newer" in proc.stderr
+    assert "9" in proc.stderr and "4" in proc.stderr and "newer" in proc.stderr
     assert hashlib.sha256(db_file.read_bytes()).hexdigest() == digest
 
 
@@ -128,14 +130,14 @@ def test_t0301_05_broken_migration(tmp_path: Path) -> None:
         (folder / name).write_text(sql)
     s = Store(tmp_path / "data", migrations_dir=folder)
     s.close()
-    (folder / "0004-broken.sql").write_text("CREATE TABLE ok_one (id TEXT PRIMARY KEY);\nCREATE TABLEX nope;\n")
+    (folder / "0005-broken.sql").write_text("CREATE TABLE ok_one (id TEXT PRIMARY KEY);\nCREATE TABLEX nope;\n")
     with pytest.raises(MigrationError) as info:
         Store(tmp_path / "data", migrations_dir=folder)
-    assert "0004-broken.sql" in str(info.value)
+    assert "0005-broken.sql" in str(info.value)
     s = Store(tmp_path / "data", migrate=False)
-    assert s.schema_version() == 3
+    assert s.schema_version() == 4
     assert "ok_one" not in s.table_names()
-    assert list((tmp_path / "data" / "backups").glob("gateway-pre-migrate-0003-*.db"))
+    assert list((tmp_path / "data" / "backups").glob("gateway-pre-migrate-0004-*.db"))
     s.close()
 
 

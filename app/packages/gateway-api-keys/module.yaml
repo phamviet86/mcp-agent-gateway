@@ -1,7 +1,7 @@
 id: gateway-api-keys
 type: "0401"
 version: 0.5.0
-status: tested            # contract-tests 0401 passed in 0705 bp-01-default for 0.5.0 on 2026-12-14 (T0401-17 vps and T0401-23 live not run)
+status: tested            # contract-tests 0401 passed in 0705 bp-01-default for 0.5.0 on 2026-12-14 (T0401-17 vps not run; T0401-23 partly run in live run 6, re-registration and session fixes covered by T0401-24 and T0401-25, not re-run live)
 radar_ring: trial
 subtopics: ["1101", "1104"]  # 1102 for key hashing; library gap G3 in stack 0705 skeleton
 connection: M1

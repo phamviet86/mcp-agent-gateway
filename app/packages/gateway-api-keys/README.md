@@ -14,7 +14,7 @@ Contract: [0401-authentication.md](https://github.com/phamviet86/viets-programmi
 | `src/gw_auth/verifier.py` | `ApiKeyVerifier.verify()`: constant-time digest compare, revoked keys and disabled principals refused, capability tokens accepted only on a local `Host` and before expiry, `last_used_at` written at most once a minute and never fatal; `www_authenticate()`. |
 | `src/gw_auth/limiter.py` | `FailedAttemptLimiter`: 5 failures per key id per 60 seconds, then 429 with a doubling `Retry-After` up to 300 seconds; 30 unknown-key failures per 60 seconds overall. Keyed by key id, never by peer address. |
 | `src/gw_auth/capabilities.py` | `mint_capability()`: one `gwc_` token per job, stored as a digest. |
-| `src/gw_auth/admin.py` | `gw-admin key create --name <n> [--scopes read,run] [--principal owner]`, `key list [--all] [--json]`, `key revoke <key_id or name>`; exit codes 0, 1, 2, 3; one audit row per command. |
+| `src/gw_auth/admin.py` | `gw-admin key create --name <n> [--scopes read,run] [--principal owner]`, `key list [--all] [--json]`, `key revoke <key_id or name>`; exit codes 0, 1, 2, 3; one audit row per command. `create_key()` is the shared create step; its `registration` argument (`<client>:<server-name>`) records the `gw-admin register` entry a key is for. |
 | `tests/test_auth.py` | Unit tests: format, admin commands, verifier paths, per-key limit, capability token local-only and expiry. |
 
 ## Use in bp-01

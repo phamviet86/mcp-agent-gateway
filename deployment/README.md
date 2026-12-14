@@ -42,7 +42,8 @@ The facts below come from the stack documents of the library repository `phamvie
 6. Write the configuration file. Run `mkdir -p ~/.config/mcp-gateway`, then copy `app/config.example.toml` to `~/.config/mcp-gateway/config.toml` (or `$XDG_CONFIG_HOME/mcp-gateway/config.toml`, or the path in `GW_CONFIG`). Set:
    - `public_hostname = ""`.
    - `allowed_roots` to the folders where clients may send work. Each entry is absolute, exists, and is neither `/` nor your home directory.
-   - Each `[runtimes.<name>]` `cli` to the absolute path from step 3. For a CLI that is not installed, set `enabled = false` in its table instead. Leave `approvals` out or set `"auto"` for unattended workers; set `"cli"` to let each CLI's own configuration decide (see the `approvals` comments in `app/config.example.toml` and section "Usage model" of [brief.md](../brief.md#usage-model)).
+   - Each `[runtimes.<name>]` `cli` to the absolute path from step 3. For a CLI that is not installed, set `enabled = false` in its table instead. Leave `approvals` out or set `"auto"` for unattended workers with your full user access; set `"cli"` to let each CLI's own configuration decide ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)).
+   - Every other key, with its default and validation, is in [docs/configuration.md](../docs/configuration.md).
    - Keep the configuration folder and `data_dir` outside every allowed root; a `cwd` under them is refused with `cwd_not_allowed`.
 7. Check the installation:
 
@@ -158,9 +159,12 @@ Recommended for Claude Code and Codex on the gateway host. Run as the user who r
 ```
 
 - Claude Code: creates key `claude` and runs `claude mcp add-json --scope user gateway -` with `{"type": "http", "url": "http://127.0.0.1:<port>/mcp", "headers": {"Authorization": "Bearer <key>"}}` on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
-- Codex: creates key `codex`, writes `~/.config/mcp-gateway/gateway-codex.env` with mode `0600` and the line `export MCP_GATEWAY_API_KEY=<key>`, and runs `codex mcp add gateway --url http://127.0.0.1:<port>/mcp --bearer-token-env-var MCP_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell. <https://learn.chatgpt.com/docs/cli/reference>
-- Options: `--name`, `--principal`, `--scopes`, `--url` (for example `https://<domain>/mcp`), `--server-name`, `--cli`, `--env-var`.
-- A failed client command revokes the new key and exits 1. An active key with the same name stops the command; pass `--name` or revoke the old key.
+- Codex: creates key `codex`, writes `~/.config/mcp-gateway/gateway-codex.env` with mode `0600` and the line `export MCP_GATEWAY_API_KEY=<key>`, and runs `codex mcp add gateway --url http://127.0.0.1:<port>/mcp --bearer-token-env-var MCP_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell; Codex started from a desktop app reads no shell profile, so it does not get the key this way. <https://learn.chatgpt.com/docs/cli/reference>
+- Options: `--name`, `--principal`, `--scopes`, `--url` (for example `https://<domain>/mcp`), `--server-name`, `--cli`, `--env-var`, `--replace`, `--dry-run`.
+- A failed client command revokes the new key and exits 1. A failed Codex registration restores the earlier env file (it is removed only when none existed). An active key with the same name stops the command; pass `--name` or revoke the old key.
+- Claude Code: before it creates a key, the command runs `claude mcp get <server-name>` and stops on an existing entry unless you pass `--replace`, which runs `claude mcp remove --scope user <server-name>` first. Codex replaces an existing entry of the same name.
+- Re-registration: each key records its entry (`<client>:<server-name>`). Registering the same client and server name again revokes the earlier key once the client accepts the new key, so no key stays active without a client.
+- Claude Code session: `gw-admin register claude` exits 2 before it creates a key when `CLAUDECODE=1`, because `claude mcp add-json ... -` refuses stdin there. Run it in your own terminal; `--dry-run` works anywhere.
 - Check: `claude mcp get gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `gateway`; `catalog` answers from each client.
 
 ### Claude Code
@@ -226,11 +230,13 @@ Put the table in `~/.codex/config.toml` or a trusted project's `.codex/config.to
 
 ## Release
 
-1. Bump `version` in `app/pyproject.toml` and `__version__` in `app/src/mcp_gateway/__init__.py`, and add a `## <version> - <date>` section to `CHANGELOG.md`; push to `main` and wait for the `test` workflow to pass.
+1. Bump `version` in `app/pyproject.toml` and `__version__` in `app/src/mcp_gateway/__init__.py`, and rename `## Unreleased` in `CHANGELOG.md` to `## <version> - <date>`; push to `main` and wait for the `test` workflow to pass.
 2. Create the tag `v<version>` in one of two ways, from an account that may push tags:
    - Run `git tag -a v<version> -m "mcp-gateway <version>"`, then `git push origin v<version>`.
    - Or on the repository page, open Releases, choose "Draft a new release", type the new tag `v<version>` on `main`, and publish.
 3. The `release` workflow checks the versions, runs the tests, builds the sdists and wheels, and attaches them to the release (creating it for a pushed tag). Expect 16 files on the release page.
+
+- The workflow creates the release with `gh release create --generate-notes`. Generated notes list merged pull requests, so with direct pushes to `main` they hold little more than the full-changelog link; `CHANGELOG.md` is the record of changes. <https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes>
 
 ## Done when
 
@@ -238,6 +244,8 @@ Put the table in `~/.codex/config.toml` or a trusted project's `.codex/config.to
 - VPS: also cases `T0805-05` to `T0805-09`, `T0401-17`, and checks C1 to C4 pass and are recorded in [test-report.md](../test-report.md).
 
 ## If it fails
+
+The common install and service failures are below; [docs/troubleshooting.md](../docs/troubleshooting.md) lists every symptom, including client registration and job errors.
 
 - `mcp-gateway check` exits 2: a configuration key is wrong; the message names the key. Fix it in the configuration file.
 - A runtime line is missing or fails: the `cli` path does not exist or the CLI is not logged in; rerun steps 2 and 3 of [Local host](#local-host-mac-or-linux-desktop).

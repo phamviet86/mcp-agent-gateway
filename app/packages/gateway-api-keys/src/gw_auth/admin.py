@@ -50,8 +50,11 @@ class Created:
 
 
 def create_key(store: Store, name: str, principal: str, scopes_text: str, *, action: str = "admin:key-create",
-               detail: dict[str, Any] | None = None) -> Created:
-    """Validate, create, and audit one client key; the caller decides where the secret goes."""
+               detail: dict[str, Any] | None = None, registration: str | None = None) -> Created:
+    """Validate, create, and audit one client key; the caller decides where the secret goes.
+
+    `registration` (`<client>:<server-name>`) records the `gw-admin register` entry the key is for.
+    """
     if not NAME_PATTERN.match(name):
         return Created(EXIT_USAGE, message=f"error: --name must match {NAME_PATTERN.pattern}")
     if not NAME_PATTERN.match(principal):
@@ -61,7 +64,7 @@ def create_key(store: Store, name: str, principal: str, scopes_text: str, *, act
         return Created(EXIT_USAGE, message="error: --scopes must be a non-empty subset of read, run, admin")
     key = generate()
     if not store.create_api_key(key_id=key.key_id, name=name, principal=principal, scopes=" ".join(scopes),
-                                sha256=key.sha256):
+                                sha256=key.sha256, registration=registration):
         _audit(store, action, "conflict", name, {"name": name, **(detail or {})})
         return Created(EXIT_ERROR, message=f"error: an active key is already named {name}")
     _audit(store, action, "ok", f"gwk_{key.key_id}",

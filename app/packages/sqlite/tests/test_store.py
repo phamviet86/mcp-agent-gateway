@@ -73,6 +73,20 @@ def test_api_key_lifecycle(store: Store) -> None:
     assert "sha256" not in store.list_api_keys(include_revoked=True)[0]
 
 
+def test_registered_keys(store: Store) -> None:
+    assert store.create_api_key(key_id="0000aaaa", name="codex", principal="owner", scopes="read run",
+                                sha256="a" * 64, registration="codex:gateway")
+    assert store.create_api_key(key_id="0000bbbb", name="codex-2", principal="owner", scopes="read run",
+                                sha256="b" * 64, registration="codex:gateway")
+    assert store.create_api_key(key_id="0000cccc", name="manual", principal="owner", scopes="read",
+                                sha256="c" * 64)
+    assert [r["key_id"] for r in store.registered_keys("codex:gateway")] == ["0000aaaa", "0000bbbb"]
+    assert store.registered_keys("claude:gateway") == []
+    store.revoke_api_key("0000aaaa")
+    assert [r["key_id"] for r in store.registered_keys("codex:gateway")] == ["0000bbbb"]
+    assert store.api_key("0000cccc")["registration"] is None
+
+
 def test_audit_append_only_and_redacted(store: Store) -> None:
     store.audit(correlation_id="c1", actor="client", action="tool:catalog", outcome="ok",
                 detail={"text": "use Bearer abc.def and gwk_0123abcd_secret"})

@@ -14,8 +14,22 @@ log, or a command line:
   (https://learn.chatgpt.com/docs/cli/reference, "codex mcp"; https://learn.chatgpt.com/docs/extend/mcp,
   `bearer_token_env_var`). The user sources the env file from the shell profile once.
 
-When the client command fails, the key is revoked and the env file removed, so a failed run leaves nothing
+When the client command fails, the key is revoked and the env file restored, so a failed run leaves nothing
 behind. `--dry-run` prints the steps with the key redacted and creates nothing.
+
+Re-registration (live run 6, 2026-12-14): each key records its entry `<client>:<server-name>` in
+`api_keys.registration`. After the client accepts a new key, every other active key recorded for the same
+entry is revoked, so no earlier key stays active unused. Codex's `codex mcp add` replaced an existing entry of
+the same name in live run 6 (no official page states it). Claude Code refuses an existing name ("running
+`claude mcp add` again with the same server name at the same scope fails", https://code.claude.com/docs/en/mcp),
+so before creating a key the command runs `claude mcp get <server-name>`; exit status 0 means the entry
+exists (unverified: the page does not state the exit status), and the command stops unless `--replace` is
+given, which runs `claude mcp remove --scope user <server-name>` before `add-json`.
+
+Claude Code session: `claude mcp add-json <name> -` refuses stdin inside a Claude Code session ("Run the
+command outside a Claude Code session", https://code.claude.com/docs/en/mcp). Claude Code sets `CLAUDECODE=1`
+in the subprocesses it spawns (https://code.claude.com/docs/en/env-vars), so `register claude` with
+`CLAUDECODE=1` exits 2 before it creates a key; `--dry-run` still works there.
 """
 
 from __future__ import annotations
@@ -42,6 +56,7 @@ SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ENV_VAR = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 REDACTED = "gwk_<redacted>"
 CLIENT_TIMEOUT_S = 60
+CLAUDE_SESSION_VAR = "CLAUDECODE"
 EXIT_OK, EXIT_ERROR, EXIT_USAGE = 0, 1, 2
 
 
@@ -55,6 +70,8 @@ def add_register_parser(subparsers: Any) -> None:
     reg.add_argument("--server-name", default=DEFAULT_SERVER_NAME, help="MCP server name in the client")
     reg.add_argument("--cli", help="client CLI path (default: [runtimes.<client>].cli, then PATH)")
     reg.add_argument("--env-var", default=DEFAULT_ENV_VAR, help="Codex only: variable that holds the key")
+    reg.add_argument("--replace", action="store_true",
+                     help="Claude Code: remove an existing <server-name> entry first (Codex replaces it anyway)")
     reg.add_argument("--dry-run", action="store_true", help="print the steps with the key redacted; change nothing")
 
 
@@ -73,6 +90,23 @@ def claude_json(url: str, key: str) -> str:
 
 def claude_argv(cli: str, server_name: str) -> list[str]:
     return [cli, "mcp", "add-json", "--scope", "user", server_name, "-"]
+
+
+def claude_get_argv(cli: str, server_name: str) -> list[str]:
+    return [cli, "mcp", "get", server_name]
+
+
+def claude_remove_argv(cli: str, server_name: str) -> list[str]:
+    return [cli, "mcp", "remove", "--scope", "user", server_name]
+
+
+def registration_of(client: str, server_name: str) -> str:
+    return f"{client}:{server_name}"
+
+
+def in_claude_session(environ: Any = None) -> bool:
+    """True inside a Claude Code session: Claude Code sets CLAUDECODE=1 in the subprocesses it spawns."""
+    return (environ if environ is not None else os.environ).get(CLAUDE_SESSION_VAR) == "1"
 
 
 def codex_argv(cli: str, server_name: str, url: str, env_var: str) -> list[str]:
@@ -123,6 +157,54 @@ def _usage(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _run(argv: list[str], stdin_text: str | None = None) -> tuple[int, str]:
+    """Run a client command with the 60 s limit; return its exit code and combined output (-1 if it never ran)."""
+    try:
+        if stdin_text is None:
+            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=CLIENT_TIMEOUT_S, check=False)
+        else:
+            proc = subprocess.run(argv, input=stdin_text, capture_output=True, text=True,
+                                  timeout=CLIENT_TIMEOUT_S, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return -1, str(exc)
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _dry_run(args: argparse.Namespace, client: str, name: str, url: str, cli: str | None, env_path: Path,
+             previous: list[dict[str, Any]], out: TextIO, err: TextIO) -> int:
+    shown = cli or client
+    earlier = ", ".join(f"gwk_{r['key_id']}" for r in previous)
+    steps: list[str] = []
+    if client == "claude":
+        check = shlex.join(claude_get_argv(shown, args.server_name))
+        steps.append(f"check: {check}; an existing entry is removed before the add" if args.replace else
+                     f"check: {check}; an existing entry stops the command (pass --replace to remove it first)")
+    steps.append(f"create key: name {name}, principal {args.principal}, scopes {args.scopes}")
+    if client == "claude":
+        if args.replace:
+            steps.append(f"when the entry exists, run: {shlex.join(claude_remove_argv(shown, args.server_name))}")
+        steps.append(f"run: {shlex.join(claude_argv(shown, args.server_name))}\n"
+                     f"   stdin: {claude_json(url, REDACTED)}")
+    else:
+        steps.append(f"write {env_path} (mode 600): {env_line(args.env_var, REDACTED).strip()}")
+        steps.append(f"run: {shlex.join(codex_argv(shown, args.server_name, url, args.env_var))}")
+    if earlier:
+        steps.append(f"revoke the earlier key {earlier} recorded for "
+                     f"{registration_of(client, args.server_name)} once {client} accepts the new key")
+    if client == "codex":
+        steps.append(f"add to your shell profile: {profile_line(env_path)}")
+    print("dry run: no key is created and no command is run", file=out)
+    for number, step in enumerate(steps, 1):
+        print(f"{number}. {step}", file=out)
+    if client == "claude" and in_claude_session():
+        print(f"note: {CLAUDE_SESSION_VAR}=1, so this is a Claude Code session; run the command without --dry-run "
+              "in your own terminal", file=out)
+    if cli is None:
+        print(f"warning: {client} CLI not found; pass --cli", file=err)
+    return EXIT_OK
+
+
 def register(args: argparse.Namespace, settings: Settings, store: Store, out: TextIO, err: TextIO) -> int:
     problem = _usage(args)
     if problem:
@@ -133,66 +215,113 @@ def register(args: argparse.Namespace, settings: Settings, store: Store, out: Te
     url = args.url or settings.mcp_url
     cli = client_cli(client, settings, args.cli)
     env_path = env_file_path(settings, args.server_name)
+    registration = registration_of(client, args.server_name)
+    previous = store.registered_keys(registration)
+    detail = {"client": client, "server_name": args.server_name, "url": url}
     if args.dry_run:
-        shown = cli or client
-        print("dry run: no key is created and no command is run", file=out)
-        print(f"1. create key: name {name}, principal {args.principal}, scopes {args.scopes}", file=out)
-        if client == "claude":
-            print(f"2. run: {shlex.join(claude_argv(shown, args.server_name))}", file=out)
-            print(f"   stdin: {claude_json(url, REDACTED)}", file=out)
-        else:
-            print(f"2. write {env_path} (mode 600): {env_line(args.env_var, REDACTED).strip()}", file=out)
-            print(f"3. run: {shlex.join(codex_argv(shown, args.server_name, url, args.env_var))}", file=out)
-            print(f"4. add to your shell profile: {profile_line(env_path)}", file=out)
-        if cli is None:
-            print(f"warning: {client} CLI not found; pass --cli", file=err)
-        return EXIT_OK
+        return _dry_run(args, client, name, url, cli, env_path, previous, out, err)
+    if client == "claude" and in_claude_session():
+        store.audit(correlation_id=f"register-{os.getpid()}", actor="operator", action="admin:register",
+                    outcome="refused", target=registration, detail={**detail, "reason": "claude_code_session"})
+        print(f"error: this shell runs inside a Claude Code session ({CLAUDE_SESSION_VAR}=1), where "
+              "`claude mcp add-json` refuses to read the server JSON from stdin; no key was created. Run "
+              "`gw-admin register claude` in your own terminal. If this is an IDE terminal that sets "
+              f"{CLAUDE_SESSION_VAR}, run `env -u {CLAUDE_SESSION_VAR} gw-admin register claude`.", file=err)
+        return EXIT_USAGE
     if cli is None:
         print(f"error: {client} CLI not found; install it or pass --cli <path>", file=err)
         return EXIT_ERROR
-    detail = {"client": client, "server_name": args.server_name, "url": url}
-    created = create_key(store, name, args.principal, args.scopes, action="admin:register", detail=detail)
+    exists = False
+    if client == "claude":
+        code, output = _run(claude_get_argv(cli, args.server_name))
+        exists = code == 0
+        if code == -1:
+            print(f"error: could not run `claude mcp get {args.server_name}`: {redact(output, None)}; "
+                  "no key was created", file=err)
+            return EXIT_ERROR
+        if exists and not args.replace:
+            store.audit(correlation_id=f"register-{os.getpid()}", actor="operator", action="admin:register",
+                        outcome="exists", target=registration, detail=detail)
+            print(f"error: Claude Code already has an MCP server named {args.server_name}; no key was created. "
+                  f"Run `claude mcp remove --scope user {args.server_name}`, pass --server-name, or pass "
+                  "--replace to remove it and add the gateway with a new key", file=err)
+            return EXIT_ERROR
+    created = create_key(store, name, args.principal, args.scopes, action="admin:register", detail=detail,
+                         registration=registration)
     if created.key is None:
-        hint = f" (revoke it with gw-admin key revoke {name}, or pass --name)" if created.code == EXIT_ERROR else ""
+        hint = ""
+        if created.code == EXIT_ERROR:
+            holder = store.find_active_key(name)
+            if holder is not None and holder.get("registration") == registration:
+                hint = (f" (gwk_{holder['key_id']} is the key of the current {client} entry {args.server_name}; "
+                        f"pass --name <another name> to replace the entry, and gw-admin revokes "
+                        f"gwk_{holder['key_id']} once {client} accepts the new key)")
+            else:
+                hint = f" (revoke it with gw-admin key revoke {name}, or pass --name)"
         print(created.message + hint, file=err)
         return created.code
     key = created.key
-    wrote_env = False
-    try:
-        if client == "claude":
-            argv = claude_argv(cli, args.server_name)
-            proc = subprocess.run(argv, input=claude_json(url, key.full), capture_output=True, text=True,
-                                  timeout=CLIENT_TIMEOUT_S, check=False)
-        else:
+    old_env = env_path.read_text() if client == "codex" and env_path.is_file() else None
+    wrote_env = removed_entry = False
+    output = ""
+    if client == "claude":
+        code = 0
+        if exists:
+            code, output = _run(claude_remove_argv(cli, args.server_name))
+            removed_entry = code == 0
+        if code == 0:
+            code, output = _run(claude_argv(cli, args.server_name), claude_json(url, key.full))
+    else:
+        try:
             write_env_file(env_path, env_line(args.env_var, key.full))
             wrote_env = True
-            argv = codex_argv(cli, args.server_name, url, args.env_var)
-            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=CLIENT_TIMEOUT_S, check=False)
-        code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        code, output = -1, str(exc)
+            code, output = _run(codex_argv(cli, args.server_name, url, args.env_var))
+        except OSError as exc:
+            code, output = -1, str(exc)
     if code != 0:
         store.revoke_api_key(key.key_id)
         if wrote_env:
-            env_path.unlink(missing_ok=True)
+            if old_env is None:
+                env_path.unlink(missing_ok=True)
+            else:
+                write_env_file(env_path, old_env)
         store.audit(correlation_id=f"register-{key.key_id}", actor="operator", action="admin:register",
                     outcome="client_failed", target=f"gwk_{key.key_id}", detail={**detail, "exit_code": code})
         print(f"error: {client} exited with status {code}; the new key gwk_{key.key_id} is revoked", file=err)
         if output.strip():
             print(redact(output.strip(), key.full), file=err)
-        if client == "claude":
+        if removed_entry:
+            print(f"the earlier {args.server_name} entry was removed from Claude Code", file=err)
+            _revoke_previous(store, previous, key.key_id, registration, err)
+        elif client == "claude":
             print(f"hint: if {args.server_name} is already registered, run "
                   f"`claude mcp remove --scope user {args.server_name}` or pass --server-name", file=err)
         return EXIT_ERROR
     if output.strip():
         print(redact(output.strip(), key.full), file=err)
     if client == "claude":
-        print(f"registered {args.server_name} ({url}) in Claude Code, user scope, with key gwk_{key.key_id} "
-              f"(name {name}); Claude Code keeps the key in its user configuration", file=out)
-        return EXIT_OK
-    print(f"registered {args.server_name} ({url}) in Codex with key gwk_{key.key_id} (name {name}); "
-          f"the key is in {env_path} (mode 600)", file=out)
-    print("Add this line to your shell profile (such as ~/.bashrc or ~/.zshrc), then start Codex from a new "
-          f"shell:\n{profile_line(env_path)}", file=out)
+        replaced = " (replaced the earlier entry)" if removed_entry else ""
+        print(f"registered {args.server_name} ({url}) in Claude Code, user scope{replaced}, with key "
+              f"gwk_{key.key_id} (name {name}); Claude Code keeps the key in its user configuration", file=out)
+    else:
+        print(f"registered {args.server_name} ({url}) in Codex with key gwk_{key.key_id} (name {name}); "
+              f"the key is in {env_path} (mode 600)", file=out)
+    _revoke_previous(store, previous, key.key_id, registration, out)
+    if client == "codex":
+        print("Add this line to your shell profile (such as ~/.bashrc or ~/.zshrc), then start Codex from a new "
+              f"shell:\n{profile_line(env_path)}", file=out)
     return EXIT_OK
+
+
+def _revoke_previous(store: Store, previous: list[dict[str, Any]], new_key_id: str, registration: str,
+                     out: TextIO) -> None:
+    """Revoke the keys recorded for the same entry before this run; the client no longer holds them."""
+    for row in previous:
+        if row["key_id"] == new_key_id:
+            continue
+        store.revoke_api_key(row["key_id"])
+        store.audit(correlation_id=f"register-{new_key_id}", actor="operator", action="admin:key-revoke",
+                    outcome="ok", target=f"gwk_{row['key_id']}",
+                    detail={"name": row["name"], "registration": registration, "replaced_by": f"gwk_{new_key_id}"})
+        print(f"revoked the earlier key gwk_{row['key_id']} (name {row['name']}) recorded for {registration}",
+              file=out)

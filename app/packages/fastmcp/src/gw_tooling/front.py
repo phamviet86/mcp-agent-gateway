@@ -61,6 +61,9 @@ class CallContext:
     # The request's `params._meta` as the client sent it (client info, vendor keys such as Codex's
     # `x-codex-turn-metadata`); the job core reads it for the Codex completion message (stack decision 16).
     meta: dict[str, Any] = field(default_factory=dict)
+    # The request's `User-Agent` header. Codex sends `codex-mcp-client/<version>` on every request, while its
+    # client info arrives only in `initialize`, which the stateless gateway does not keep (live run 6).
+    user_agent: str | None = None
 
 
 class Backend(Protocol):
@@ -185,7 +188,7 @@ class McpFront:
         revision, caps = self._revision(request, method, params)
         ctx = CallContext(principal=info.principal, revision=revision, correlation=info.correlation,
                           local_host=info.local_host, cf_connecting_ip=info.cf_connecting_ip, client_caps=caps,
-                          meta=dict(params.get("_meta") or {}))
+                          meta=dict(params.get("_meta") or {}), user_agent=request.headers.get("user-agent"))
         if method == "initialize":
             return {"protocolVersion": REV_OLD,
                     "capabilities": {"tools": {"listChanged": False},

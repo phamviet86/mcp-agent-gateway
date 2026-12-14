@@ -67,8 +67,10 @@ def test_create_key_helper_for_register(store: Store) -> None:
     # decision 17: gw-admin register reuses the create step and audits under its own action
     from gw_auth.admin import create_key
 
-    created = create_key(store, "claude", "owner", "read,run", action="admin:register", detail={"client": "claude"})
+    created = create_key(store, "claude", "owner", "read,run", action="admin:register", detail={"client": "claude"},
+                         registration="claude:gateway")
     assert created.code == 0 and created.key is not None and created.scopes == ("read", "run")
+    assert [r["key_id"] for r in store.registered_keys("claude:gateway")] == [created.key.key_id]
     again = create_key(store, "claude", "owner", "read,run", action="admin:register")
     assert again.code == 1 and again.key is None and "already named claude" in again.message
     assert create_key(store, "claude", "owner", "root").code == 2

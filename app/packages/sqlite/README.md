@@ -4,18 +4,19 @@
 
 Keeps principals, API keys, capability tokens, sessions, jobs, events, tasks, control flags, and the append-only audit log in one SQLite file, `<data_dir>/gateway.db`, in WAL mode, with SQL migration files that stay portable to Postgres.
 
-Contract: [0301-relational-db.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0301-relational-db.md), version 1. Module version 0.2.0, status in `module.yaml`. Python distribution `gw-store`, package `gw_store`, no third-party dependency.
+Contract: [0301-relational-db.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0301-relational-db.md), version 2. Module version 0.5.0, status in `module.yaml`. Python distribution `gw-store`, package `gw_store`, no third-party dependency.
 
 ## Files
 
 | Path | Content |
 | --- | --- |
-| `src/gw_store/store.py` | `Store`: connection pragmas (WAL, `synchronous = FULL`, foreign keys, 5-second busy timeout), file modes `0700` and `0600`, `PRAGMA quick_check` at open, migrations, `BEGIN IMMEDIATE` transactions that raise `StoreBusy`, repository methods, `record_pgid()` and `recorded_group()` with the boot id from `current_boot_id()`, `recover_after_restart()`, `cleanup()`, `backup()`. |
+| `src/gw_store/store.py` | `Store`: connection pragmas (WAL, `synchronous = FULL`, foreign keys, 5-second busy timeout), file modes `0700` and `0600`, `PRAGMA quick_check` at open, migrations, `BEGIN IMMEDIATE` transactions that raise `StoreBusy`, repository methods (`registered_keys()` lists the active keys of one `gw-admin register` entry), `record_pgid()` and `recorded_group()` with the boot id from `current_boot_id()`, `recover_after_restart()`, `cleanup()`, `backup()`. |
 | `src/gw_store/migrations/0001-init.sql` | Schema of contract 0301. Event and audit ids are `INTEGER PRIMARY KEY` without `AUTOINCREMENT`, so the file parses as Postgres SQL. |
 | `src/gw_store/migrations/0002-audit-append-only.sql` | SQLite triggers that reject `UPDATE` and `DELETE` on `audit`. |
 | `src/gw_store/migrations/0003-job-pgid-boot.sql` | Column `jobs.pgid_boot`: the host boot id recorded with each `pgid`. |
+| `src/gw_store/migrations/0004-api-key-registration.sql` | Column `api_keys.registration`: the `<client>:<server-name>` entry that `gw-admin register` created the key for, so a later registration of the same entry revokes it. |
 | `src/gw_store/redact.py` | Redaction of `gwk_`, `gwc_`, `sk-`, `ghp_`, `github_pat_` values and `Bearer` tokens in event payloads, audit details, and error messages before they reach the database or a log line. |
-| `tests/test_store.py` | Unit tests: migration order, reopen, newer schema refused, pragmas and modes, key lifecycle, audit append-only and redaction, control upsert, recorded `pgid` with its boot id, restart recovery that skips groups of another or unknown boot. |
+| `tests/test_store.py` | Unit tests: migration order, reopen, newer schema refused, pragmas and modes, key lifecycle, audit append-only and redaction, control upsert, recorded `pgid` with its boot id, restart recovery that skips groups of another or unknown boot, keys recorded per registration. |
 
 ## Use in bp-01
 
@@ -25,7 +26,7 @@ Contract: [0301-relational-db.md](https://github.com/phamviet86/viets-programmin
 
 ## Tests
 
-- Unit: `cd app/packages/sqlite && pytest` in the project test image (see the root `README.md`) (11 tests).
+- Unit: `cd app/packages/sqlite && pytest` in the project test image (see the root `README.md`) (12 tests).
 - Contract: `tests/contract/test_0301_relational_db.py` of `0705-mcp-agent-gateway-py/bp-01-default`; results in its `test-report.md`.
 
 ## Notes

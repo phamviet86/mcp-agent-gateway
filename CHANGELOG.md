@@ -1,6 +1,6 @@
 # Changelog
 
-Each release of `mcp-gateway` and the packages in `app/packages/`. Add a section for every tag `v<version>` before pushing the tag.
+Each release of `mcp-gateway` and the packages in `app/packages/`. Record changes under `## Unreleased`, and rename it to `## <version> - <date>` before pushing the tag `v<version>`.
 
 ## 0.5.0 - 2026-12-14
 
@@ -15,11 +15,23 @@ Taken from blueprint `0705-mcp-agent-gateway-py@0.5.0/bp-01-default` (stack deci
 
 ### Package versions
 
-- `gw_tooling` (fastmcp), `gw_runtime_claude`, `gw_runtime_codex`, `gw_runtime_antigravity`, `gw_auth` (gateway-api-keys), `gw_testkit` (pytest): 0.5.0. `gw_store` (sqlite): 0.2.0, unchanged.
+- `gw_tooling` (fastmcp), `gw_runtime_claude`, `gw_runtime_codex`, `gw_runtime_antigravity`, `gw_auth` (gateway-api-keys), `gw_testkit` (pytest), `gw_store` (sqlite): 0.5.0. `gw_store` moved from 0.2.0 for migration `0004-api-key-registration.sql`.
 
-### Documents
+### Fixes from live run 6
+
+Live run 6 on the user's Mac (Codex 0.174.0, Claude Code 2.1.339) found three faults; they are fixed in Docker tests and not yet re-run live.
+
+- Codex completion message: no message was ever sent, because Codex puts no `io.modelcontextprotocol/clientInfo` in a tool call's `_meta` over HTTP (it sends it only in `initialize`). A call now counts as from Codex when `_meta` `x-codex-turn-metadata` has a `thread_id` and the request `User-Agent` starts with `codex-mcp-client/` or the client info names `codex-mcp-client`. Turns with `turn_trigger` `user` and `queue` get the message; `exec` does not. The MCP front passes the header as `CallContext.user_agent`.
+- `gw-admin register` again for the same client and server name left the earlier key active with no client holding it. Each key now records its entry (`<client>:<server-name>`, new column `api_keys.registration`); once the client accepts the new key, the earlier key is revoked and its key id printed. A failed Codex re-registration restores the earlier env file.
+- `gw-admin register claude` now checks `claude mcp get <server-name>` before it creates a key and stops on an existing entry; the new flag `--replace` runs `claude mcp remove --scope user <server-name>` first.
+- `gw-admin register claude` inside a Claude Code session (`CLAUDECODE=1`), where `claude mcp add-json ... -` refuses stdin, now exits 2 before it creates a key and says to run it in your own terminal; `--dry-run` still works there.
+
+### Documentation
 
 - README quick start and `deployment/README.md` register Claude Code and Codex with `gw-admin register`; the manual entries stay for other clients and remote use.
+- README restructured: requirements, install, quick start, usage with example prompts, configuration, a security section on `approvals = "auto"`, troubleshooting, and a documentation map; the test commands moved to `CONTRIBUTING.md`.
+- New `docs/usage.md` (how-to), `docs/tools.md` and `docs/configuration.md` (reference), and `docs/troubleshooting.md`.
+- New `SECURITY.md` (supported versions, how to report, threat notes) and `CONTRIBUTING.md` (change, test, and release rules for the owner and coding agents).
 
 ## 0.4.0 - 2026-12-14
 

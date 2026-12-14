@@ -4,14 +4,24 @@ Ported from worker-hub `hub/notifications.py`. When a Codex CLI session assigns 
 local listener, the gateway remembers the Codex thread id. After the job is stored `done`, `needs_input`, or
 `failed`, it runs `codex queue --thread <id> --message <text>` once, so Codex starts a turn in that thread
 and the lead calls `result`. The command is documented at https://learn.chatgpt.com/docs/cli/reference
-("codex queue"). The `_meta` keys come from what Codex sends on a tool call; the gateway reads them as data:
+("codex queue").
 
-- `io.modelcontextprotocol/clientInfo`: `{"name": "codex-mcp-client", ...}` (the MCP 2026-07-28 key).
-- `x-codex-turn-metadata`: an object with `thread_id` (or a top-level `threadId`) and `turn_trigger`;
-  `turn_trigger = "exec"` marks a non-interactive `codex exec` run, which gets no message.
+What Codex 0.174.0 sends over Streamable HTTP, seen in live run 6 on 2026-12-14 (the gateway reads it as data):
 
-Unverified: no official Codex page documents `x-codex-turn-metadata` or that Codex puts its client info in
-a tool call's `_meta`; worker-hub observed both. Live case T0602-70 checks them against a real Codex.
+- Every request has the header `User-Agent: codex-mcp-client/<version>`.
+- A `tools/call` `_meta` holds `x-codex-turn-metadata`, an object with `session_id`, `thread_id`, `turn_id`,
+  `turn_trigger`, `thread_source`, `model`, and more, plus a top-level `threadId`.
+- `turn_trigger` was `user` for a turn the user typed, `queue` for a turn that `codex queue` started, and
+  `exec` for a `codex exec` run. `exec` has no one to message; `user` and `queue` are interactive turns.
+- The `_meta` holds no `io.modelcontextprotocol/clientInfo`: Codex sends `{"name": "codex-mcp-client"}` only
+  in `initialize`, which the stateless gateway does not keep. The key is still accepted when present.
+
+Rule: a call is from Codex when `x-codex-turn-metadata` is an object with a non-empty `thread_id` and either
+the `User-Agent` starts with `codex-mcp-client/` or the `_meta` client info is named `codex-mcp-client`.
+It is eligible when its `turn_trigger` is a non-empty string other than `exec`.
+
+Unverified: no official Codex page documents `x-codex-turn-metadata`, its `turn_trigger` values, or the
+`User-Agent`; the rule rests on live run 6 and may change with a Codex release.
 """
 
 from __future__ import annotations
@@ -23,27 +33,35 @@ from contextlib import suppress
 from typing import Any
 
 CODEX_CLIENT = "codex-mcp-client"
+CODEX_USER_AGENT = f"{CODEX_CLIENT}/"
 CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
 TURN_METADATA = "x-codex-turn-metadata"
+SKIPPED_TRIGGERS = ("exec",)
 QUEUE_TIMEOUT_S = 5.0
 NOTIFY_STATES = ("done", "needs_input", "failed")
 
 
-def codex_thread(meta: dict[str, Any]) -> str | None:
-    """The Codex thread id of an interactive Codex turn, or None for any other client or an `exec` run."""
+def _client_name(meta: dict[str, Any]) -> Any:
     client = meta.get(CLIENT_INFO)
-    name = client.get("name") if isinstance(client, dict) else meta.get(f"{CLIENT_INFO}.name")
+    return client.get("name") if isinstance(client, dict) else meta.get(f"{CLIENT_INFO}.name")
+
+
+def codex_thread(meta: dict[str, Any], user_agent: str | None = None) -> str | None:
+    """The Codex thread id of an interactive Codex turn, or None for any other client or an `exec` run."""
     turn = meta.get(TURN_METADATA)
     if isinstance(turn, str):
         with suppress(ValueError):
             turn = json.loads(turn)
-    if name != CODEX_CLIENT or not isinstance(turn, dict):
+    if not isinstance(turn, dict):
         return None
+    thread = turn.get("thread_id")
+    if not isinstance(thread, str) or not thread.strip():
+        return None
+    from_codex = (user_agent or "").strip().startswith(CODEX_USER_AGENT) or _client_name(meta) == CODEX_CLIENT
     trigger = turn.get("turn_trigger")
-    thread = meta.get("threadId") or turn.get("thread_id")
-    if isinstance(trigger, str) and trigger and trigger != "exec" and isinstance(thread, str) and thread.strip():
-        return thread.strip()
-    return None
+    if not from_codex or not isinstance(trigger, str) or not trigger or trigger in SKIPPED_TRIGGERS:
+        return None
+    return thread.strip()
 
 
 def codex_cli(path: str | None) -> str | None:

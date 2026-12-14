@@ -361,8 +361,12 @@ class Store:
 
     # ---- api keys -----------------------------------------------------------------------------
 
-    def create_api_key(self, *, key_id: str, name: str, principal: str, scopes: str, sha256: str) -> bool:
-        """Insert a key; False when an active key already has that name (checked in the same transaction)."""
+    def create_api_key(self, *, key_id: str, name: str, principal: str, scopes: str, sha256: str,
+                       registration: str | None = None) -> bool:
+        """Insert a key; False when an active key already has that name (checked in the same transaction).
+
+        `registration` is `<client>:<server-name>` for a key that `gw-admin register` created (migration 0004).
+        """
         with self.transaction() as db:
             taken = db.execute("SELECT 1 FROM api_keys WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
             if taken:
@@ -371,7 +375,7 @@ class Store:
                        (principal, self.clock()))
             self._insert(db, "api_keys", {"key_id": key_id, "name": name, "principal": principal, "scopes": scopes,
                                           "sha256": sha256, "created_at": self.clock(), "last_used_at": None,
-                                          "revoked_at": None})
+                                          "revoked_at": None, "registration": registration})
         return True
 
     def api_key(self, key_id: str) -> dict[str, Any] | None:
@@ -387,6 +391,11 @@ class Store:
         key_id = ref[4:] if ref.startswith("gwk_") else ref
         return self._one("SELECT * FROM api_keys WHERE revoked_at IS NULL AND (key_id = ? OR name = ?) "
                          "ORDER BY created_at LIMIT 1", (key_id, ref))
+
+    def registered_keys(self, registration: str) -> list[dict[str, Any]]:
+        """Active keys recorded for one `gw-admin register` entry (`<client>:<server-name>`), oldest first."""
+        return self._q("SELECT * FROM api_keys WHERE revoked_at IS NULL AND registration = ? "
+                       "ORDER BY created_at, key_id", (registration,))
 
     def revoke_api_key(self, key_id: str) -> None:
         with self.transaction() as db:

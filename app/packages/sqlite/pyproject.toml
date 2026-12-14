@@ -1,6 +1,6 @@
 [project]
 name = "gw-store"
-version = "0.2.0"
+version = "0.5.0"
 description = "SQLite state store of the 0705 MCP agent gateway (contract 0301)"
 requires-python = ">=3.13"
 dependencies = []

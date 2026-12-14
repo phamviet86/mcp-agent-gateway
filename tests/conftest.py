@@ -118,7 +118,8 @@ class Gateway:
         self.config_path.write_text(render_config(self.config))
 
     def env(self, **extra: str) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GW_FAKE")}
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GW_FAKE") and k not in ("CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION")}
         env.update({"GW_CONFIG": str(self.config_path), "GW_TEST_CLOCK_FILE": str(self.clock_file),
                     "HOME": str(self.root / "home"), "NO_PROXY": "*", "no_proxy": "*"})
         (self.root / "home").mkdir(exist_ok=True)
@@ -185,8 +186,9 @@ class Gateway:
 
     # ---- helpers ------------------------------------------------------------------------------
 
-    def admin(self, *args: str, timeout: float = 60) -> tuple[int, str, str]:
-        proc = subprocess.run([GW_ADMIN, *args], env=self.env(), capture_output=True, text=True, timeout=timeout)
+    def admin(self, *args: str, timeout: float = 60, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        proc = subprocess.run([GW_ADMIN, *args], env=self.env(**(env or {})), capture_output=True, text=True,
+                              timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr
 
     def key(self, scopes: str = "read run", principal: str = "owner", name: str | None = None) -> str:
