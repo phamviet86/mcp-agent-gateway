@@ -59,7 +59,7 @@ The project review found these issues. The library fixed the blueprint and its m
 | `docker compose run --rm tests pytest -m "live or vps" -rs` | 14 skipped, each `not-tested-for-real` |
 | `docker compose --profile lock run --rm lock` | ran in the test image; `app/uv.lock` unchanged |
 | `release.yml` version check | its shell step passed for tag `v0.4.0` and failed as expected for `v0.4.1` and for a missing `## 0.4.0` heading, run in a container; both workflow files parse as YAML; neither workflow has run on GitHub |
-| Not tested | the macOS boot id and `ExitTimeOut` on a real Mac; the Claude config-file path with a real `claude` CLI (T0607-19 is live) |
+| Live | the Claude config-file path and schema 3 ran on the user's Mac in the blueprint's live run 5; `ExitTimeOut` under launchd is not tested |
 
 ## Inherited live results
 
@@ -69,12 +69,13 @@ The application code is the blueprint's 0.4.0 code, so the blueprint's live runs
 - Live run 2 (2026-12-13, 0.2.0): level-2 workers, cases `X1` to `X5` and native subagents `N1` and `N2`.
 - Live run 3 (2026-12-14, 0.3.0): stock CLI configurations make every write ask for approval, which led to the `approvals` option.
 - Live run 4 (2026-12-14, 0.4.0, `approvals = "auto"` by default): T0607-25 passed on all three runtimes, except the deny-rule sub-check (skipped by the user) and the codex sandbox (not exercised); 23 jobs, all `done` with no question.
+- Live run 5 (2026-12-14, 0.4.0 with decision 14 and the project-review fixes): 12 jobs on all three runtimes, all `done`; codex ran with `danger-full-access` on start and resume; every runtime wrote outside `cwd` with no authorization; the codex accept replies and the Antigravity `allow_always` fallback were not exercised because no request needed them.
 
 ## Open items
 
 1. Gate 3 (owner approval of the preview in `project.yaml` and this report) has not happened.
-2. The GitHub workflows `test.yml` and `release.yml` have not run, because the standalone repository does not exist yet (`project.yaml` `repository: null`).
-3. Live runs of this project's own checkout on the user's Mac: not done; the decision 14 mode (codex `danger-full-access`, accepted approvals, Antigravity `allow_always` fallback) has not run live in the blueprint either.
+2. The `test` workflow passed on GitHub for the standalone repository. The `release` workflow has not run: release `v0.4.0` waits for the owner to create the tag (see `deployment/README.md`, section Release).
+3. Live runs of this project's own checkout on the user's Mac: not done; the blueprint's live run 5 ran the same code. The codex accept replies and the Antigravity `allow_always` fallback have not run live.
 4. Real deployment: launchd and systemd (T0903-09, T0903-10), the VPS tunnel (T0805-05 to 09, T0401-17), checks C1 to C4, and real clients (T0602-50) are not-tested-for-real.
 5. The wheel route resolves third-party packages anew; the versions it installs can differ from `app/uv.lock`.
 6. The unverified points and the gaps of the blueprint report (its sections "Gaps and deviations" and "Unverified points") still apply; blueprint gap 6 (install folder) now reads: the install folder is `app/` of a checkout of this repository.
