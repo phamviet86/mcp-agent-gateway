@@ -14,6 +14,7 @@ The facts below come from the stack documents of the library repository `phamvie
 - [VPS with Cloudflare Tunnel](#vps-with-cloudflare-tunnel)
 - [Register clients](#register-clients)
 - [Upgrade and rollback](#upgrade-and-rollback)
+- [Release](#release)
 - [Done when](#done-when)
 - [If it fails](#if-it-fails)
 
@@ -213,6 +214,14 @@ Put the table in `~/.codex/config.toml` or a trusted project's `.codex/config.to
 
 - Roll back by checking out the previous tag and repeating steps 3 to 5. <https://docs.astral.sh/uv/concepts/projects/sync/>
 - Upgrade the runtime CLIs with their own commands (`claude update`, `agy update`, the Codex package manager), then run `mcp-gateway check`.
+
+## Release
+
+1. Bump `version` in `app/pyproject.toml` and `__version__` in `app/src/mcp_gateway/__init__.py`, and add a `## <version> - <date>` section to `CHANGELOG.md`; push to `main` and wait for the `test` workflow to pass.
+2. Create the tag `v<version>` in one of two ways, from an account that may push tags:
+   - Run `git tag -a v<version> -m "mcp-gateway <version>"`, then `git push origin v<version>`.
+   - Or on the repository page, open Releases, choose "Draft a new release", type the new tag `v<version>` on `main`, and publish.
+3. The `release` workflow checks the versions, runs the tests, builds the sdists and wheels, and attaches them to the release (creating it for a pushed tag). Expect 16 files on the release page.
 
 ## Done when
 

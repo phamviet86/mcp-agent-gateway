@@ -10,4 +10,4 @@ preview: >-                 # command the user runs at gate 3, from the project 
   connect Claude Code to http://127.0.0.1:8765/mcp with a key from .venv/bin/gw-admin key create --name preview
 deployment: see deployment/ # the project chooses the platform
 repository: https://github.com/phamviet86/mcp-agent-gateway   # private; mirrors this folder
-release: v0.4.0              # latest GitHub release tag
+release: null               # v0.4.0 pending: this session may not push tags or create releases; the user creates it (deployment/README.md "Release")
