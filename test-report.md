@@ -42,7 +42,7 @@ The type check (T0607-01, `mypy --strict` against the `AgentRuntime` Protocol) a
 
 ## Fixes from the project review (2026-12-14)
 
-The project review found these issues. The library fixed the blueprint and its modules first ([blueprint report](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default/test-report.md), same section); this project took the same files as described in [architecture.md](architecture.md#taking-blueprint-fixes). [CHANGELOG.md](CHANGELOG.md), section Unreleased, lists them.
+The project review found these issues. The library fixed the blueprint and its modules first ([blueprint report](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default/test-report.md), same section); this project took the same files as described in [architecture.md](architecture.md#taking-blueprint-fixes). [CHANGELOG.md](CHANGELOG.md), section 0.4.0 "Fixes from the project review", lists them.
 
 - Claude workers: the capability token is written to a `0600` file in the launcher's `0700` temporary folder and passed as a path, so it no longer appears in the `claude` command line.
 - Recorded process groups carry the host boot id (`jobs.pgid_boot`, migration `0003-job-pgid-boot.sql`); restart recovery, `prune`, and `gw-admin pause` skip a `pgid` from another or an unknown boot and clear it once the group is gone. New case `T0301-16`; `T0602-17` checks the cleared `pgid`.

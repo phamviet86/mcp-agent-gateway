@@ -1,7 +1,7 @@
 id: mcp-agent-gateway
 status: design              # consulting | design | deployment
 description: One person's MCP gateway that assigns, steers, and collects coding jobs on the claude, codex, and agy CLIs of one host, with two-level lead and worker delegation
-based_on: 0705-mcp-agent-gateway-py@0.4.0/bp-01-default   # approved blueprint the project copied; blueprint fixes of 2026-12-14 (project review) taken, see CHANGELOG.md Unreleased
+based_on: 0705-mcp-agent-gateway-py@0.4.0/bp-01-default   # approved blueprint the project copied; blueprint fixes of 2026-12-14 (project review) taken, included in release 0.4.0
 brief: brief.md             # full feature list and acceptance criteria
 test_report: test-report.md
 preview: >-                 # command the user runs at gate 3, from the project root on the gateway host
@@ -9,5 +9,5 @@ preview: >-                 # command the user runs at gate 3, from the project 
   (fill in allowed_roots and the CLI paths; enabled = false for a CLI not installed), then .venv/bin/mcp-gateway check and .venv/bin/mcp-gateway serve;
   connect Claude Code to http://127.0.0.1:8765/mcp with a key from .venv/bin/gw-admin key create --name preview
 deployment: see deployment/ # the project chooses the platform
-repository: null            # standalone GitHub repository of this folder, filled when it is created
-release: null               # latest GitHub release tag, filled at the first release
+repository: https://github.com/phamviet86/mcp-agent-gateway   # private; mirrors this folder
+release: v0.4.0              # latest GitHub release tag
