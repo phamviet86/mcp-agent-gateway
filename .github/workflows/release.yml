@@ -1,12 +1,14 @@
-# Release workflow: on a pushed tag v*, checks that the tag matches the app version in app/pyproject.toml,
+# Release workflow: on a pushed tag v*, or when a release for a tag v* is published from the GitHub web page
+# or API (which also creates the tag), checks that the tag matches the app version in app/pyproject.toml,
 # app/src/mcp_gateway/__init__.py, and a "## <version>" heading in CHANGELOG.md, runs the test workflow
 # (test.yml through on.workflow_call), then builds the sdist and wheel of mcp-gateway (app/) and of each vendored
-# package (app/packages/*) with uv, and attaches them to the GitHub release created for the tag.
+# package (app/packages/*) with uv, and attaches them to the release of the tag, creating it when absent.
+# On the release event GITHUB_REF_NAME is the release's tag name.
 # Events (tags filter): https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
 # Reusable workflows (jobs.<job_id>.uses with a local path) and needs:
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 # GITHUB_TOKEN and GH_TOKEN for the GitHub CLI: https://docs.github.com/en/actions/tutorials/authenticate-with-github_token
-# gh release create: https://cli.github.com/manual/gh_release_create
+# gh release create and upload: https://cli.github.com/manual/gh_release_create, https://cli.github.com/manual/gh_release_upload
 # setup-uv pinned by commit as uv's guide shows: https://docs.astral.sh/uv/guides/integration/github/
 name: release
 
@@ -14,12 +16,15 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 jobs:
   check-version:
+    if: startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -59,7 +64,12 @@ jobs:
           for p in app/packages/*/; do uv build "$p" --out-dir "$PWD/dist"; done
           ls -l dist
 
-      - name: Create the release and attach the files
+      - name: Attach the files to the release, creating it when absent
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --title "${GITHUB_REF_NAME}" --generate-notes
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --title "${GITHUB_REF_NAME}" --generate-notes
+          fi
