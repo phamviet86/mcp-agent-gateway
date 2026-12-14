@@ -1,0 +1,14 @@
+# Virtual environments, build output, and test output; none of them belongs in the repository.
+.venv/
+**/.venv/
+out/
+dist/
+**/dist/
+build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+data/
+secrets/
+key.env

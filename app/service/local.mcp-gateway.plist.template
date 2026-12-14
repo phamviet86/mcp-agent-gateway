@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd agent of contract 0903. Replace {{HOME}} (for example /Users/me) and {{PROJECT_DIR}} (the app/
+     folder of the mcp-agent-gateway checkout, where `uv sync` created .venv, for example
+     /Users/me/mcp-agent-gateway/app), then save as ~/Library/LaunchAgents/local.mcp-gateway.plist. Add the folder that holds node to PATH
+     when a runtime CLI is a Node script. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>local.mcp-gateway</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>{{PROJECT_DIR}}/.venv/bin/mcp-gateway</string>
+      <string>serve</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>{{PROJECT_DIR}}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>HOME</key>
+      <string>{{HOME}}</string>
+      <key>PATH</key>
+      <string>{{HOME}}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <!-- SIGTERM to SIGKILL wait on stop: above the gateway's 30-second shutdown (launchd.plist(5)). -->
+    <key>ExitTimeOut</key>
+    <integer>40</integer>
+    <key>StandardOutPath</key>
+    <string>{{HOME}}/Library/Logs/mcp-gateway.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{HOME}}/Library/Logs/mcp-gateway.err.log</string>
+  </dict>
+</plist>

@@ -1,0 +1,11 @@
+**/.venv
+**/out
+**/data
+**/secrets
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+.git
+.github
+deployment

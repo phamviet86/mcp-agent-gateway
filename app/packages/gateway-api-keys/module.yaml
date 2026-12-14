@@ -1,0 +1,16 @@
+id: gateway-api-keys
+type: "0401"
+version: 0.2.0
+status: tested            # contract-tests 0401 passed in 0705 bp-01-default on 2026-12-13 (T0401-17 vps not run)
+radar_ring: trial
+subtopics: ["1101", "1104"]  # 1102 for key hashing; library gap G3 in stack 0705 skeleton
+connection: M1
+replacement_level: B
+fits: [0705-mcp-agent-gateway-py/0401@1]
+variant_of: null
+# Gateway-issued client API keys: gw-admin key create --name <client>, list, revoke;
+# only a hash stored in SQLite; rate limit on failed attempts. Required on every HTTP
+# request, on 127.0.0.1 and through the public tunnel alike. Proposed in skeleton 0.2.0 of 0705.
+official_docs: https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp  # client side: claude.ai API key sign-in; no vendor owns the server side
+run_local: null             # no service of its own; runs inside the gateway process (test harness: blueprint compose.yaml)
+tests: tests/

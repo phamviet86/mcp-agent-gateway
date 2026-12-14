@@ -1,0 +1,34 @@
+# Contract tests for position 0401: authentication
+
+> Copy of `stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contract-tests/0401/README.md` from the library repository `phamviet86/viets-programming` at stack 0.4.0. `tests/check_case_ids.py` (T0701-02) reads the table below. In this project the tests live in `tests/contract/test_0401_authentication.py`, every `blueprints/bp-01-default/` path below maps to the project root, and `~/Dev/0705-mcp-agent-gateway-py-bp-01` maps to the test folder `~/Dev/mcp-agent-gateway`. Change a case in the library first, then copy the table again.
+
+Every module of position `0401` passes these cases before it `fits` this stack. The contract is [0401-authentication.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0401-authentication.md). Write the code later in `blueprints/bp-01-default/tests/contract/test_0401_authentication.py`.
+
+## Levels
+
+- `real-local`: runs in Docker in this container with the real `gw-admin`, the real verifier, real SQLite, and real HTTP to the gateway.
+- `simulated`: the same, with a request carrying the tunnel's headers standing in for `cloudflared`.
+- `not-tested-for-real`: needs the claude.ai connector and the VPS deployment.
+
+## Cases
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0401-01 | `gw-admin key create --name t1` | Exit 0; one stdout line matching `^gwk_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$`; the `api_keys` row holds the key id, `read run`, `owner`, and the SHA-256 of the secret; no table contains the secret or the full key | real-local |
+| T0401-02 | Call `catalog` with the key twice within a minute, then once more after the clock moves 61 s | Normal answers; `last_used_at` set on the first call, unchanged on the second, updated on the third | real-local |
+| T0401-03 | Wrong secret with a known id; unknown id; malformed value `gwk_x`; wrong prefix `abc_1a2b3c4d_x`; scheme `Basic` | Every case: 401 with `WWW-Authenticate: Bearer realm="mcp", error="invalid_token"` and an identical body | real-local |
+| T0401-04 | `gw-admin key revoke t1`, then the next request with that key | 401 `invalid_token` on the very next request; the row keeps `revoked_at` | real-local |
+| T0401-05 | Unit test with a spy on `hmac.compare_digest` for a known id and an unknown id | `compare_digest` is called once on equal-length hex digests in both paths | real-local |
+| T0401-06 | A key with `--scopes read` calls `tools/list` and `assign` | `tools/list` lacks the 7 `run` tools; `assign` answers `insufficient_scope` with `scope: run` | real-local |
+| T0401-07 | `list all: true` with a `read run` key; with a key that adds `admin` | `insufficient_scope` with `scope: admin`; then sessions of every principal | real-local |
+| T0401-08 | Two keys of `owner` and one of `--principal other`; assign with one owner key, read with the other owner key and with the `other` key | The second owner key sees the session and its result; the `other` key gets `not_found` | real-local |
+| T0401-09 | Six wrong secrets in 60 s for a known key id, then a seventh, then the correct secret | Failures 1 to 5: 401; failures 6 and 7: 429 with `Retry-After` 1 then 2; the correct secret passes and resets the bucket | real-local |
+| T0401-10 | 31 requests in 60 s with unknown key ids, then a request with a valid key | Request 31 gets 429 with `Retry-After: 60`; the valid key passes | real-local |
+| T0401-11 | Failures for key id A and key id B, all sent from `127.0.0.1` with `Host: gw.example.test` and differing `CF-Connecting-IP` and `X-Forwarded-For` values | A's bucket fills without affecting B; the forwarded addresses change no bucket; `cf_connecting_ip` appears only in the audit `detail` | simulated |
+| T0401-12 | After cases 01 to 11, scan the gateway's log output and every database table | No full key, secret, or `Authorization` value appears; key ids do | real-local |
+| T0401-13 | `gw-admin key create` with a name already active; with `--name Bad_Name`; with `--scopes write` | Exit 1; exit 2; exit 2; no row written in any case | real-local |
+| T0401-14 | `gw-admin key list`; `--json`; `--all` after a revoke | Text table and JSON array with the contract's fields and no secret; `--all` adds the revoked key with `revoked_at` | real-local |
+| T0401-15 | `gw-admin key revoke <key_id>`; `revoke <name>`; `revoke nosuch` | Exit 0 with `revoked gwk_<key_id> (<name>)` twice; exit 3 | real-local |
+| T0401-16 | Run 20 `gw-admin key create` commands while the gateway serves 50 concurrent `catalog` calls | Every command exits 0; every call answers; no `database busy` error | real-local |
+| T0401-17 | claude.ai custom connector on the VPS with a fixed request header `Authorization: Bearer <key>`; then revoke its key | Tools listed and `catalog` answers; after revoke the connector's next call fails | not-tested-for-real |
+| T0401-18 | Capability token checks: valid token of a running job; the same after the job ends; a token past `expires_at` (clock moved); a token of a disabled principal | Accepted; then 401 for each of the three | real-local |

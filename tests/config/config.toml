@@ -1,0 +1,21 @@
+# Configuration of the shared `gateway` service in compose.yaml (contract 0701 gateway_config).
+port = 8765
+public_hostname = "gw.example.test"
+allowed_origins = []
+allowed_roots = ["/work"]
+data_dir = "/tmp/gw-data"
+keepalive_s = 15
+
+[limits]
+calls_per_min = 100000
+assign_per_min = 100000
+
+# approvals (decisions 12 and 13): "auto", the default, lets the fake CLI's permission requests through;
+# fake-bare sets "cli", where a permission request ends the job needs_input.
+[runtimes.fake]
+cli = "/opt/venv/bin/fake-agent"
+approvals = "auto"
+
+[runtimes.fake-bare]
+cli = "/opt/venv/bin/fake-agent"
+approvals = "cli"

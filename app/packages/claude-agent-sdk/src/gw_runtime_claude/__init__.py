@@ -1,0 +1,507 @@
+"""`ClaudeRuntime`: contract 0607 adapter for Claude Code through the Claude Agent SDK for Python.
+
+Native launch: the SDK starts the configured `claude` CLI as a subprocess of the gateway, in `spec.cwd`, with
+the host user's own login. The SDK spawns the CLI without a new process group, so `cli_path` points at a
+small launcher script that records its pid, calls `os.setsid()`, strips the gateway's own `GW_*` variables,
+and `exec`s the real CLI. The pid it records is then the process group id the job core kills.
+
+Capability token off the command line: the SDK serialises a `mcp_servers` dict into the `--mcp-config`
+argument, which any local user can read with `ps`. The adapter writes `{"mcpServers": {...}}` to a `0600`
+file in the launcher's `0700` temporary folder instead and passes its path; the SDK forwards a `str` or
+`Path` to `--mcp-config` as-is (https://code.claude.com/docs/en/agent-sdk/python, `ClaudeAgentOptions`
+`mcp_servers: dict[str, McpServerConfig] | str | Path`, "MCP server configurations or path to config file").
+The folder and the file are removed when the run ends.
+
+Runtime-owned safety (stack decision 11, 2026-12-13): the adapter sets no `sandbox`, no `permission_mode`,
+and no `setting_sources`, so Claude Code loads the user's own settings (user, project, and local) with
+their sandbox, permission rules, and `permissions.defaultMode`
+(https://code.claude.com/docs/en/agent-sdk/python, `setting_sources` default). `can_use_tool` runs only
+when that flow falls through to a prompt (https://code.claude.com/docs/en/agent-sdk/permissions); the
+adapter then denies with `interrupt=True`, records a `permission` event, and adds a lead question, so the
+job ends `needs_input`.
+
+Optional auto approval (stack decision 12, 2026-12-14): with `approvals = "auto"` in `[runtimes.claude]`, the
+callback answers `PermissionResultAllow` instead, records a `permission` event with `decision: allow`, and the
+tool runs. Still no `permission_mode`: hooks, deny rules, and the user's Claude Code sandbox are evaluated
+before the callback, so a deny rule still blocks a call without reaching it
+(https://code.claude.com/docs/en/agent-sdk/permissions, "How permissions are evaluated"). Everything that
+reaches the callback is allowed, including calls that match the user's `ask` rules and the critical-path
+removals that Claude Code routes to the callback (documented in ADR 0012). Stack decision 14 (ADR 0013) sets
+no gateway limit on workers under `auto`; this adapter already allows every call that reaches it, so it still
+passes no `bypassPermissions`, and the user's own deny rules and hooks stay the only stop.
+
+Not run against a real Claude login here (contract-tests 0607, T0607-19 is live): only option building,
+the launcher, models parsing, and event mapping are unit-tested.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shlex
+import stat
+import sys
+import tempfile
+from collections.abc import AsyncIterator, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from gw_tooling.runtime_api import (
+    CONFIRM_TIMEOUT_S,
+    INTERRUPT_LIMIT_S,
+    AdapterError,
+    Capability,
+    EventQueue,
+    JobSpec,
+    ModelSpec,
+    RunResult,
+    RuntimeAuthError,
+    RuntimeConfig,
+    RuntimeEvent,
+    RuntimeFailed,
+    RuntimeStatus,
+    RuntimeUnavailable,
+    check_cli,
+    child_env,
+    kill_group,
+    permission_allowed,
+    permission_request,
+    require,
+    run_status_command,
+    with_questions,
+)
+
+FILE_TOOLS = {"Write": "add", "Edit": "modify", "MultiEdit": "modify", "NotebookEdit": "modify"}
+ABORTED = {"aborted_streaming", "aborted_tools"}
+AUTH_PATTERNS = ("invalid api key", "not logged in", "please run /login", "authentication_error", "oauth token",
+                 "failed to authenticate", "oauth session expired")  # last two seen live on 2026-12-13
+FALLBACK_MODELS: dict[str, ModelSpec] = {
+    "default": {"efforts": ["low", "medium", "high", "xhigh", "max"], "default": True, "default_effort": None},
+}
+MCP_CONFIG_NAME = "mcp.json"
+LAUNCHER_CODE = (
+    "import os,sys\n"
+    "os.setsid()\n"
+    "keep={'GW_INSIDE','GW_CAP_TOKEN','GW_MCP_URL'}\n"
+    "env={k:v for k,v in os.environ.items() if not k.startswith('GW_') or k in keep}\n"
+    "os.execve(sys.argv[1],sys.argv[1:],env)\n"
+)
+
+
+# ---- launcher and options -----------------------------------------------------------------------------
+
+
+def launcher_script(cli: str, pid_file: str, python: str = sys.executable) -> str:
+    """Shell script the SDK runs as its CLI: record the pid, start a new session, exec the real CLI."""
+    return ("#!/bin/sh\n"
+            f"echo $$ > {shlex.quote(pid_file)}\n"
+            f"exec {shlex.quote(python)} -I -c {shlex.quote(LAUNCHER_CODE)} {shlex.quote(cli)} \"$@\"\n")
+
+
+def write_launcher(cli: str) -> tuple[Path, Path]:
+    folder = Path(tempfile.mkdtemp(prefix="gw-claude-"))
+    os.chmod(folder, stat.S_IRWXU)
+    pid_file = folder / "pid"
+    script = folder / "claude"
+    script.write_text(launcher_script(cli, str(pid_file)), encoding="utf-8")
+    os.chmod(script, stat.S_IRWXU)
+    return script, pid_file
+
+
+def mcp_servers(spec: JobSpec) -> dict[str, Any]:
+    """The gateway entry of contract 0607: HTTP with `Authorization: Bearer <capability token>`."""
+    if spec.mcp is None:
+        return {}
+    token = spec.env.get(spec.mcp.token_env)
+    if not token:
+        return {}
+    return {spec.mcp.name: {"type": "http", "url": spec.mcp.url, "headers": {"Authorization": f"Bearer {token}"}}}
+
+
+def write_mcp_config(spec: JobSpec, folder: Path) -> Path | None:
+    """Write `{"mcpServers": ...}` to a new `0600` file in `folder` (the launcher's `0700` folder).
+
+    The path, not the token, then goes on the CLI's command line. None when the job has no gateway entry.
+    """
+    servers = mcp_servers(spec)
+    if not servers:
+        return None
+    path = folder / MCP_CONFIG_NAME
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"mcpServers": servers}, handle)
+    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    return path
+
+
+def build_options(spec: JobSpec, cli_path: Path | str, can_use_tool: Any = None,
+                  mcp_config: Path | None = None) -> Any:
+    """`ClaudeAgentOptions` of contract 0607 "Per-runtime mapping"; no sandbox or approval option (decision 11).
+
+    `mcp_config` is the file from `write_mcp_config()`; without it the job gets no gateway MCP server, so the
+    capability token never reaches `--mcp-config` as inline JSON.
+    """
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    resume = spec.vendor_session_id
+    env = {k: v for k, v in child_env(spec, {}).items()}
+    return ClaudeAgentOptions(
+        cli_path=cli_path,
+        cwd=spec.cwd,
+        model=None if spec.model in ("", "default") else spec.model,
+        effort=spec.effort,  # type: ignore[arg-type]
+        can_use_tool=can_use_tool,
+        mcp_servers=mcp_config if mcp_config is not None else {},
+        # the capability token already scopes the gateway's tools, as the codex override does (live run 3:
+        # without this a default Claude config asks for mcp__gateway__assign and delegation stops)
+        allowed_tools=[f"mcp__{spec.mcp.name}"] if spec.mcp is not None else [],
+        strict_mcp_config=True,
+        system_prompt={"type": "preset", "preset": "claude_code", "append": spec.instructions},
+        resume=resume,
+        session_id=None if resume else str(uuid4()),
+        env=env,
+    )
+
+
+# ---- event mapping ------------------------------------------------------------------------------------
+
+
+def exit_code(tool_input: Mapping[str, Any], is_error: bool | None, content: Any, metadata: Any) -> int | None:
+    if isinstance(metadata, dict):
+        code = metadata.get("exitCode", metadata.get("exit_code"))
+        if type(code) is int:
+            return code
+    if is_error:
+        for value in (metadata, content):
+            if isinstance(value, str) and (match := re.match(r"^(?:Error: )?Exit code (-?\d+)\b", value)):
+                return int(match[1])
+    if is_error is False and not tool_input.get("run_in_background"):
+        return 0
+    return None
+
+
+def transcript(message: object, tools: dict[str, Any]) -> list[RuntimeEvent]:
+    """Map one SDK message to contract events; `tools` keeps pending tool uses between messages."""
+    from claude_agent_sdk.types import (
+        AssistantMessage,
+        ResultMessage,
+        TextBlock,
+        ToolResultBlock,
+        ToolUseBlock,
+        UserMessage,
+    )
+
+    events: list[RuntimeEvent] = []
+    if isinstance(message, AssistantMessage):
+        parts = []
+        for block in message.content:
+            if isinstance(block, TextBlock):
+                parts.append(block.text)
+            elif isinstance(block, ToolUseBlock):
+                if block.name in FILE_TOOLS or block.name == "Bash":
+                    tools[block.id] = block
+                else:
+                    events.append({"kind": "tool_call", "tool": block.name, "data": {"id": block.id}})
+        if parts:
+            events.append({"kind": "agent_message", "text": "\n".join(parts)})
+    elif isinstance(message, UserMessage) and isinstance(message.content, list):
+        for block in message.content:
+            if not isinstance(block, ToolResultBlock) or not (tool := tools.pop(block.tool_use_id, None)):
+                continue
+            if tool.name == "Bash":
+                code = exit_code(tool.input, block.is_error, block.content, message.tool_use_result)
+                if code is not None:  # a declined or never-started command did not finish (contract 0607 Events)
+                    events.append({"kind": "command", "command": str(tool.input.get("command", "")),
+                                   "exit_code": code})
+            elif not block.is_error and (path := tool.input.get("file_path") or tool.input.get("notebook_path")):
+                events.append({"kind": "file_change", "path": str(path),
+                               "change": FILE_TOOLS[tool.name]})  # type: ignore[typeddict-item]
+    elif isinstance(message, ResultMessage) and message.usage:
+        usage = {k: v for k, v in message.usage.items() if isinstance(v, (int, float))}
+        if message.total_cost_usd is not None:
+            usage["total_cost_usd"] = message.total_cost_usd
+        events.append({"kind": "usage", "usage": usage})
+    return events
+
+
+def classify(text: str) -> AdapterError:
+    lowered = text.lower()
+    if any(p in lowered for p in AUTH_PATTERNS):
+        return RuntimeAuthError(text)
+    return RuntimeFailed(text)
+
+
+def parse_models(info: Mapping[str, Any] | None) -> dict[str, ModelSpec]:
+    """Models from the SDK initialization response (`get_server_info()`)."""
+    models: dict[str, ModelSpec] = {}
+    for row in (info or {}).get("models", []) or []:
+        if not isinstance(row, dict) or not row.get("value") or row.get("disabled"):
+            continue
+        efforts = [str(e) for e in row.get("supportedEffortLevels", []) or []]
+        models[str(row["value"])] = {"efforts": efforts, "default": row["value"] == "default",
+                                     "default_effort": None}
+    if not models:
+        return {k: {"efforts": list(v["efforts"]), "default": v["default"], "default_effort": v["default_effort"]}
+                for k, v in FALLBACK_MODELS.items()}
+    if not any(m["default"] for m in models.values()):
+        models[next(iter(models))]["default"] = True
+    return models
+
+
+def permission_args(tool_name: str, tool_input: Mapping[str, Any]) -> dict[str, str]:
+    if tool_name == "Bash":
+        return {"command": str(tool_input.get("command", ""))}
+    path = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path")
+    if path and tool_name in FILE_TOOLS:
+        return {"path": str(path), "tool": tool_name}
+    return {"tool": tool_name}
+
+
+def parse_auth_status(code: int, output: str) -> tuple[bool | None, str | None]:
+    """`claude auth status`: exit 0 when logged in, 1 when not; JSON `authMethod` (contract 0607 Probe)."""
+    import json
+
+    method = None
+    try:
+        data = json.loads(output)
+        if isinstance(data, dict):
+            method = data.get("authMethod")
+    except ValueError:
+        pass
+    if code == 0:
+        return True, method
+    if code == 1:
+        return False, method
+    return None, method
+
+
+# ---- run ----------------------------------------------------------------------------------------------
+
+
+class ClaudeRun:
+    def __init__(self, runtime: ClaudeRuntime, spec: JobSpec) -> None:
+        self.runtime = runtime
+        self.spec = spec
+        self.vendor_session_id = spec.vendor_session_id or ""
+        self.pgid = 0
+        self.queue = EventQueue()
+        self.client: Any = None
+        self.questions: list[str] = []
+        self.interrupted = False
+        self.launcher: Path | None = None
+        self.done: asyncio.Future[RunResult] = asyncio.get_running_loop().create_future()
+        self.done.add_done_callback(lambda f: f.cancelled() or f.exception())
+        self.reader: asyncio.Task[None] | None = None
+
+    def events(self) -> AsyncIterator[RuntimeEvent]:
+        return self.queue
+
+    async def can_use_tool(self, tool_name: str, tool_input: dict[str, Any], context: Any) -> Any:
+        """Claude Code asks only when the user's own settings resolve to a prompt.
+
+        `approvals = "cli"`: deny with `interrupt=True` and ask the lead (decision 11). `approvals = "auto"`:
+        allow, so the worker goes on (decisions 12 and 14).
+        """
+        from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
+
+        args = permission_args(tool_name, tool_input)
+        if self.runtime.config.approvals == "auto":
+            self.queue.put(permission_allowed(command=args.get("command"), path=args.get("path"), tool=tool_name))
+            return PermissionResultAllow()
+        event, question = permission_request("claude", command=args.get("command"), path=args.get("path"),
+                                             tool=tool_name)
+        self.queue.put(event)
+        self.questions.append(question)
+        return PermissionResultDeny(message="Not approved: the gateway grants no approval. Stop; the lead will "
+                                            "answer.", interrupt=True)
+
+    async def _prompt(self, text: str) -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
+
+    async def open(self) -> None:
+        from claude_agent_sdk import ClaudeSDKClient
+
+        self.launcher, pid_file = write_launcher(self.runtime.config.cli)
+        mcp_config = write_mcp_config(self.spec, self.launcher.parent)
+        options = build_options(self.spec, self.launcher, self.can_use_tool, mcp_config)
+        if not self.spec.vendor_session_id:
+            self.vendor_session_id = str(options.session_id)
+        self.client = ClaudeSDKClient(options)
+        try:
+            await self.client.connect()
+        except Exception as exc:  # noqa: BLE001 - the CLI failed to start
+            self._cleanup_launcher()
+            error = classify(str(exc))
+            if isinstance(error, RuntimeFailed):
+                raise RuntimeUnavailable(str(exc)) from exc
+            raise error from exc
+        try:
+            self.pgid = int(pid_file.read_text().strip())
+        except (OSError, ValueError):
+            self.pgid = 0
+        await self.client.query(self._prompt(self.spec.text))
+        self.reader = asyncio.get_running_loop().create_task(self._read())
+
+    async def _read(self) -> None:
+        from claude_agent_sdk.types import ResultMessage
+
+        tools: dict[str, Any] = {}
+        last = ""
+        try:
+            async for message in self.client.receive_messages():
+                events = transcript(message, tools)
+                if not events:
+                    self.queue.put({"kind": "activity"})
+                for event in events:
+                    self.queue.put(event)
+                    if event["kind"] == "agent_message":
+                        last = event.get("text", "")
+                if not isinstance(message, ResultMessage):
+                    continue
+                self.vendor_session_id = message.session_id or self.vendor_session_id
+                if self.interrupted or (message.terminal_reason in ABORTED and not self.questions):
+                    self._finish(RunResult("interrupted", message.result or last, self.vendor_session_id))
+                    return
+                if message.is_error and not self.questions:
+                    self._fail(classify(message.result or "\n".join(message.errors or []) or message.subtype))
+                    return
+                answer = with_questions(message.result or last, self.questions)
+                usage = {k: v for k, v in (message.usage or {}).items() if isinstance(v, (int, float))}
+                self._finish(RunResult("completed", answer, self.vendor_session_id, usage=usage))
+                return
+            self._fail(RuntimeFailed("Claude stopped before returning a result"))
+        except AdapterError as exc:
+            self._fail(exc)
+        except Exception as exc:  # noqa: BLE001
+            self._fail(classify(str(exc)))
+        finally:
+            await self._close()
+
+    def _finish(self, result: RunResult) -> None:
+        if not self.done.done():
+            self.done.set_result(result)
+        self.queue.close()
+
+    def _fail(self, error: AdapterError) -> None:
+        if not self.done.done():
+            self.done.set_exception(error)
+        self.queue.close()
+
+    def _cleanup_launcher(self) -> None:
+        """Remove the launcher folder: the launcher, its pid file, and the `0600` MCP config with the token."""
+        if self.launcher is not None:
+            (self.launcher.parent / MCP_CONFIG_NAME).unlink(missing_ok=True)
+            for path in self.launcher.parent.iterdir():
+                path.unlink(missing_ok=True)
+            self.launcher.parent.rmdir()
+            self.launcher = None
+
+    async def _close(self) -> None:
+        if self.client is not None:
+            try:
+                await asyncio.wait_for(self.client.disconnect(), 10)
+            except Exception:  # noqa: BLE001
+                pass
+        self._cleanup_launcher()
+
+    async def steer(self, text: str) -> None:
+        require(self.runtime, "steer")
+        if self.client is None or self.done.done():
+            raise RuntimeFailed("no running turn")
+        await self.client.query(self._prompt(text))
+
+    async def interrupt(self) -> None:
+        async def run() -> None:
+            self.interrupted = True
+            if self.client is not None and not self.done.done():
+                try:
+                    await self.client.interrupt()
+                    await asyncio.wait_for(asyncio.shield(self.done), CONFIRM_TIMEOUT_S)
+                except Exception:  # noqa: BLE001
+                    pass
+            if self.pgid:
+                await kill_group(self.pgid)
+            self._finish(RunResult("interrupted", "", self.vendor_session_id))
+            if self.reader is not None and not self.reader.done():
+                self.reader.cancel()
+
+        try:
+            await asyncio.wait_for(run(), INTERRUPT_LIMIT_S)
+        except TimeoutError:
+            self._finish(RunResult("interrupted", "", self.vendor_session_id))
+
+    async def result(self) -> RunResult:
+        return await asyncio.shield(self.done)
+
+
+class ClaudeRuntime:
+    """Claude Code launched natively by `claude-agent-sdk`."""
+
+    name = "claude"
+    capabilities: frozenset[Capability] = frozenset({"steer", "interrupt", "delete", "resume", "delegate"})
+
+    def __init__(self, config: RuntimeConfig) -> None:
+        self.config = config
+        self.runs: set[ClaudeRun] = set()
+
+    async def probe(self) -> RuntimeStatus:
+        missing = check_cli(self.config.cli)
+        if missing:
+            return RuntimeStatus(self.config.cli, None, False, None, missing)
+        code, output = await run_status_command([self.config.cli, "--version"])
+        version = output.strip().split()[0] if code == 0 and output.strip() else None
+        code, output = await run_status_command([self.config.cli, "auth", "status"])
+        logged_in, method = parse_auth_status(code, output)
+        detail = "ok" if logged_in else ("not logged in" if logged_in is False else "login status unknown")
+        return RuntimeStatus(self.config.cli, version, logged_in, method, detail)
+
+    async def models(self) -> dict[str, ModelSpec]:
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+
+        launcher, _pid = write_launcher(self.config.cli)
+        try:
+            options = ClaudeAgentOptions(cli_path=launcher, setting_sources=[], env=child_env(None, {}))
+            async with ClaudeSDKClient(options) as client:
+                info = await client.get_server_info()
+            return parse_models(info)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeUnavailable(f"cannot read the Claude model list: {exc}") from exc
+        finally:
+            for path in launcher.parent.iterdir():
+                path.unlink(missing_ok=True)
+            launcher.parent.rmdir()
+
+    async def start(self, spec: JobSpec) -> ClaudeRun:
+        missing = check_cli(self.config.cli)
+        if missing:
+            raise RuntimeUnavailable(missing)
+        run = ClaudeRun(self, spec)
+        await run.open()
+        self.runs.add(run)
+        run.done.add_done_callback(lambda _f: self.runs.discard(run))
+        return run
+
+    async def archive(self, vendor_session_id: str) -> None:
+        require(self, "archive")
+
+    async def unarchive(self, vendor_session_id: str) -> None:
+        require(self, "archive")
+
+    async def delete(self, vendor_session_id: str) -> None:
+        """Remove the session transcript under `~/.claude/projects/` (kept from 0.1.0, unverified)."""
+        require(self, "delete")
+        if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", vendor_session_id):
+            raise RuntimeFailed("invalid Claude session id")
+        root = Path.home() / ".claude" / "projects"
+        for path in root.glob(f"*/{vendor_session_id}.jsonl"):
+            path.unlink(missing_ok=True)
+
+    async def close(self) -> None:
+        await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)
+
+
+__all__: Sequence[str] = ("ClaudeRun", "ClaudeRuntime", "build_options", "launcher_script", "mcp_servers",
+                          "parse_auth_status", "parse_models", "permission_args", "transcript", "write_mcp_config")

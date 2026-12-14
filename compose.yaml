@@ -1,0 +1,97 @@
+# Test harness of mcp-agent-gateway (contract 0701). Docker runs only the tests; the real gateway runs
+# natively under launchd or systemd (see deployment/README.md). Run from the project root:
+#
+#   docker compose build
+#   docker compose up -d --wait gateway
+#   docker compose run --rm tests                                  # unit and integration cases
+#   docker compose run --rm tests pytest -m "live or vps" -rs      # skipped: not-tested-for-real
+#   docker compose run --rm packages                               # unit tests of each app/packages/* package
+#   docker compose --profile build run --rm build                  # sdist and wheel of every package into out/dist
+#   docker compose down -v
+#   docker compose --profile lock run --rm lock                    # regenerate app/uv.lock (after build)
+#
+# Behind a TLS-inspecting proxy, set GW_EXTRA_CA_DIR to a folder with its *.crt and GW_BUILD_NETWORK=host.
+name: mcp-agent-gateway
+x-build: &build
+  context: .
+  additional_contexts:
+    extra-ca: ${GW_EXTRA_CA_DIR:-./tests/config}
+  network: ${GW_BUILD_NETWORK:-default}
+  args:
+    HTTPS_PROXY: ${HTTPS_PROXY:-}
+    NO_PROXY: ${NO_PROXY:-}
+services:
+  gateway:
+    build: *build
+    image: mcp-agent-gateway-tests
+    init: true
+    command: ["/opt/venv/bin/mcp-gateway", "serve"]
+    environment:
+      GW_CONFIG: /config/config.toml
+    volumes:
+      - ./tests/config:/config:ro
+      - work:/work
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8765/healthz', headers={'Host': '127.0.0.1:8765'}), timeout=2)"]
+      interval: 2s
+      retries: 30
+  tests:
+    image: mcp-agent-gateway-tests
+    profiles: ["test"]
+    init: true
+    network_mode: "service:gateway"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      GW_SHARED_GATEWAY: http://127.0.0.1:8765
+      GW_TEST_OUT: /out
+    command: ["/opt/venv/bin/pytest", "-m", "unit or integration", "--junitxml=/out/junit.xml", "-rs"]
+    volumes:
+      - ./tests:/project/tests:ro
+      - ./out:/out
+      - work:/work
+  packages:
+    image: mcp-agent-gateway-tests
+    profiles: ["test"]
+    init: true
+    network_mode: none
+    # One pytest run per package folder; each package's pyproject.toml sets its options.
+    command:
+      - sh
+      - -c
+      - >-
+        rc=0; for p in sqlite gateway-api-keys fastmcp claude-agent-sdk codex-app-server antigravity-acp pytest;
+        do echo "== $$p"; (cd /project/app/packages/$$p && pytest -q -rs) || rc=1; done; exit $$rc
+  build:
+    image: mcp-agent-gateway-tests
+    profiles: ["build"]
+    network_mode: ${GW_BUILD_NETWORK:-bridge}
+    user: root
+    environment:
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+    # Builds into a scratch copy so the image's /project stays clean, then writes out/dist on the host.
+    command:
+      - sh
+      - -c
+      - >-
+        rm -rf /tmp/build && mkdir /tmp/build && cp -a /project/app /tmp/build/app && cd /tmp/build &&
+        uv build app --out-dir /out/dist && for p in app/packages/*/; do uv build "$$p" --out-dir /out/dist; done &&
+        ls -l /out/dist
+    volumes:
+      - ./out:/out
+  lock:
+    # Runs in the test image (uv, Python, and any extra CA from GW_EXTRA_CA_DIR are already in it), so no host
+    # file such as a CA bundle path is mounted; works on macOS and Linux. Run `docker compose build` first.
+    image: mcp-agent-gateway-tests
+    profiles: ["lock"]
+    network_mode: ${GW_BUILD_NETWORK:-bridge}
+    user: root
+    working_dir: /project/app
+    environment:
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+    volumes:
+      - ./app:/project/app
+    command: ["uv", "lock"]
+volumes:
+  work: {}

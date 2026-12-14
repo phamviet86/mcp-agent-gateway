@@ -1,0 +1,51 @@
+[project]
+name = "mcp-gateway"
+version = "0.4.0"
+description = "MCP agent gateway: assign, steer, and collect coding jobs on the claude, codex, and agy CLIs of one host"
+requires-python = ">=3.13"
+dependencies = [
+    "gw-store",
+    "gw-auth",
+    "gw-tooling",
+    "gw-runtime-claude",
+    "gw-runtime-codex",
+    "gw-runtime-antigravity",
+    "starlette==1.10.0",
+    "uvicorn==0.56.0",
+    "claude-agent-sdk==0.2.193",
+    "agent-client-protocol==1.1.0",
+]
+
+[project.scripts]
+mcp-gateway = "mcp_gateway.server:main"
+gw-admin = "mcp_gateway.admin:main"
+
+[dependency-groups]
+dev = [
+    "gw-testkit",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-timeout==2.4.0",
+    "mypy==2.4.1",
+    "pglast==8.9",
+    "httpx==0.29.0",
+    "fastmcp==4.2.9",
+]
+
+[tool.uv.sources]
+gw-store = { path = "packages/sqlite" }
+gw-auth = { path = "packages/gateway-api-keys" }
+gw-tooling = { path = "packages/fastmcp" }
+gw-runtime-claude = { path = "packages/claude-agent-sdk" }
+gw-runtime-codex = { path = "packages/codex-app-server" }
+gw-runtime-antigravity = { path = "packages/antigravity-acp" }
+gw-testkit = { path = "packages/pytest" }
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"
+
+[tool.mypy]
+python_version = "3.13"
+strict = false
+ignore_missing_imports = true

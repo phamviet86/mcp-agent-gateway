@@ -1,0 +1,57 @@
+# Test workflow: builds the test image and runs the vendored package tests and the contract suite
+# (unit and integration cases only; live and vps cases need the owner's CLI logins or a VPS).
+# Events: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+# checkout: https://github.com/actions/checkout  upload-artifact: https://github.com/actions/upload-artifact
+# Runs on pushes to main and on pull requests (a branch push with an open pull request runs once, as the pull
+# request), and as a reusable workflow from release.yml (on.workflow_call). A newer run of the same ref cancels
+# the older one. on.workflow_call, concurrency, and on.push.branches:
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the test image
+        run: docker compose build
+
+      - name: packages
+        run: docker compose run --rm packages
+
+      - name: Start the shared gateway
+        run: docker compose up -d --wait gateway
+
+      - name: Contract suite
+        # The tests container runs as uid 1000 and writes out/junit.xml.
+        run: |
+          mkdir -p out && chmod 777 out
+          docker compose run --rm tests
+
+      - name: Upload the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit
+          path: out/junit.xml
+          if-no-files-found: warn
+
+      - name: Stop the harness
+        if: always()
+        run: docker compose down -v

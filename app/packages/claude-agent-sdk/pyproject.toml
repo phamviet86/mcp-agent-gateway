@@ -1,0 +1,24 @@
+[project]
+name = "gw-runtime-claude"
+version = "0.4.0"
+description = "Contract 0607 adapter: Claude Code through the Claude Agent SDK, launched natively"
+requires-python = ">=3.13"
+dependencies = ["gw-tooling", "claude-agent-sdk==0.2.193"]
+
+[tool.uv.sources]
+gw-tooling = { path = "../fastmcp" }
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "gw_runtime_claude"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+addopts = "-p no:cacheprovider"
+markers = ["unit: in-process test of this module"]

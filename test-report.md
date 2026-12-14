@@ -1,0 +1,97 @@
+# Test report: mcp-agent-gateway
+
+Run date: 2026-12-14, project 0.4.0 based on `0705-mcp-agent-gateway-py@0.4.0/bp-01-default`. Result: pass. Every `real-local` and `simulated` contract case passed in Docker from the project folder alone; every `live` and `vps` case is `not-tested-for-real` in Docker, and the live results below are inherited from the blueprint, whose application code this project does not change. ISO/IEC 25010:2023 characteristics tested: functional suitability, security, reliability, compatibility, maintainability, flexibility (installability).
+
+## Results per position
+
+| Position | Package in `app/packages/` | Cases | Result | Test level |
+| --- | --- | --- | --- | --- |
+| 0301 relational DB | `sqlite` (`gw-store` 0.2.0) | T0301-01 to 16 | 16 pass | real-local |
+| 0401 authentication | `gateway-api-keys` (`gw-auth` 0.2.0) | T0401-01 to 18 | 17 pass, 1 skipped | real-local and simulated; T0401-17 not-tested-for-real |
+| 0602 agent tooling | `fastmcp` (`gw-tooling` 0.4.0) | T0602-01 to 61 | 60 cases pass as 100 tests, 1 skipped | real-local and simulated; T0602-50 not-tested-for-real |
+| 0607 agent runtime | `fake` and `fake-bare` (`gw-testkit`), job core | T0607-01 to 11, 14 to 18, 23, 24, 26 | 19 pass | real-local; T0607-14 simulated |
+| 0607 agent runtime | `claude-agent-sdk`, `codex-app-server`, `antigravity-acp` | T0607-19 to 22, 25 | 5 skipped in Docker | not-tested-for-real here; see [Inherited live results](#inherited-live-results) |
+| 0701 test harness | `pytest` (`gw-testkit` 0.4.0) | T0701-01 to 08 | 8 pass | real-local |
+| 0805 reverse proxy and CDN | none (Cloudflare Tunnel, optional) | T0805-01 to 09 | 4 pass, 5 skipped | T0805-01 to 04 simulated; 05 to 09 not-tested-for-real |
+| 0903 package manager | uv | T0903-01 to 12 | 10 cases pass as 22 tests, 2 skipped | real-local; T0903-09 (Mac) and T0903-10 (VPS) not-tested-for-real |
+
+## Counts
+
+| Run | Command (project root, `~/Dev/mcp-agent-gateway`) | Result |
+| --- | --- | --- |
+| Image build | `docker compose build` | pass: `uv sync --locked --no-dev --no-editable` into `/opt/prod-venv` and `uv sync --locked --no-editable --group dev` into `/opt/venv`, context = project folder only |
+| Contract suite | `docker compose up -d --wait gateway`, `docker compose run --rm tests` | 186 passed, 14 deselected, 0 failed, 402.0 s (after the [fixes from the project review](#fixes-from-the-project-review-2026-12-14)); JUnit in `out/junit.xml` of the test folder |
+| Live and VPS cases | `docker compose run --rm tests pytest -m "live or vps" -rs` | 14 skipped, each `not-tested-for-real` |
+| Package unit tests | `docker compose run --rm packages` | 64 passed, 0 failed: `sqlite` 11, `gateway-api-keys` 5, `fastmcp` 8, `claude-agent-sdk` 9, `codex-app-server` 14, `antigravity-acp` 12, `pytest` 5 |
+| Release build | `docker compose --profile build run --rm build` | pass: 16 files in `out/dist`, the sdist and wheel of `mcp-gateway` 0.4.0, `gw-store` 0.2.0, `gw-auth` 0.2.0, `gw-tooling` 0.4.0, `gw-runtime-claude` 0.4.0, `gw-runtime-codex` 0.4.0, `gw-runtime-antigravity` 0.4.0, `gw-testkit` 0.4.0 |
+| Wheel install | `uv tool install --find-links <dist> mcp-gateway==0.4.0` in a fresh `python:3.13-slim` container with uv 0.13.15 | pass: `mcp-gateway --version` printed `mcp-gateway 0.4.0`; `gw-admin` and `mcp-gateway` installed; third-party packages resolved from PyPI, not from `uv.lock` |
+| Lockfile | `docker compose --profile lock run --rm lock` | `app/uv.lock` rewritten: only the directory paths of the seven local packages changed (from `../../../../../modules/...` to `packages/...`); no version or hash changed. T0903-01 (`uv lock --check --offline`) passes |
+
+The type check (T0607-01, `mypy --strict` against the `AgentRuntime` Protocol) and the case-id check (T0701-02, against the tables in `tests/cases/`) ran inside the contract suite. The blueprint defines no linter, so no lint ran.
+
+## Acceptance criteria
+
+| Criterion in [brief.md](brief.md) | Result |
+| --- | --- |
+| 1 to 7, 9 to 11 | pass: every listed `T` case passed in the contract suite |
+| 8 | pass for `T0301-10`, `T0602-42`, `T0903-06`, `T0903-08`; `T0903-09` and `T0903-10` not-tested-for-real |
+| 10, 11 (live parts) | inherited from the blueprint's live runs 2 and 4 |
+| 12 | pass: image build with `--locked`, `T0903-01`, `T0903-02`, `T0701-01`, `T0701-02` |
+| 13 | pass: 64 package tests |
+| 14 | local half pass (release build and wheel install); the GitHub workflow has not run yet |
+
+## Fixes from the project review (2026-12-14)
+
+The project review found these issues. The library fixed the blueprint and its modules first ([blueprint report](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default/test-report.md), same section); this project took the same files as described in [architecture.md](architecture.md#taking-blueprint-fixes). [CHANGELOG.md](CHANGELOG.md), section Unreleased, lists them.
+
+- Claude workers: the capability token is written to a `0600` file in the launcher's `0700` temporary folder and passed as a path, so it no longer appears in the `claude` command line.
+- Recorded process groups carry the host boot id (`jobs.pgid_boot`, migration `0003-job-pgid-boot.sql`); restart recovery, `prune`, and `gw-admin pause` skip a `pgid` from another or an unknown boot and clear it once the group is gone. New case `T0301-16`; `T0602-17` checks the cleared `pgid`.
+- The `assign` default skips a runtime whose CLI file is missing. New case `T0602-61`.
+- launchd `ExitTimeOut` 40 (checked by `T0903-05`); systemd `Wants=network-online.target`.
+- The `lock` service runs in the test image, so it works on macOS; `test.yml` runs on pushes to `main` and pull requests with a `concurrency` group; `release.yml` checks `__version__` and the `CHANGELOG.md` heading and runs `test.yml` before it releases.
+- Documents: quick start (`enabled = false` for a CLI not installed, `serve` in its own terminal), the `/healthz` body, the release-wheel package count, and the contract links in the vendored docstrings.
+
+| Check | Result |
+| --- | --- |
+| `docker compose build` | pass |
+| `docker compose run --rm packages` | 64 passed |
+| `docker compose run --rm tests` | 186 passed, 14 deselected, 402.0 s |
+| `docker compose run --rm tests pytest -m "live or vps" -rs` | 14 skipped, each `not-tested-for-real` |
+| `docker compose --profile lock run --rm lock` | ran in the test image; `app/uv.lock` unchanged |
+| `release.yml` version check | its shell step passed for tag `v0.4.0` and failed as expected for `v0.4.1` and for a missing `## 0.4.0` heading, run in a container; both workflow files parse as YAML; neither workflow has run on GitHub |
+| Not tested | the macOS boot id and `ExitTimeOut` on a real Mac; the Claude config-file path with a real `claude` CLI (T0607-19 is live) |
+
+## Inherited live results
+
+The application code is the blueprint's 0.4.0 code, so the blueprint's live runs on the user's Mac stand for this project. Details are in `stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default/test-report.md` of the library repository `phamviet86/viets-programming`:
+
+- Live run 1 (2026-12-13, 0.2.0): assign, resume, steer, interrupt, transcript, and delete on all three vendor CLIs, and claude delegating to codex (T0607-22). The sandbox rows were made obsolete by 0.3.0.
+- Live run 2 (2026-12-13, 0.2.0): level-2 workers, cases `X1` to `X5` and native subagents `N1` and `N2`.
+- Live run 3 (2026-12-14, 0.3.0): stock CLI configurations make every write ask for approval, which led to the `approvals` option.
+- Live run 4 (2026-12-14, 0.4.0, `approvals = "auto"` by default): T0607-25 passed on all three runtimes, except the deny-rule sub-check (skipped by the user) and the codex sandbox (not exercised); 23 jobs, all `done` with no question.
+
+## Open items
+
+1. Gate 3 (owner approval of the preview in `project.yaml` and this report) has not happened.
+2. The GitHub workflows `test.yml` and `release.yml` have not run, because the standalone repository does not exist yet (`project.yaml` `repository: null`).
+3. Live runs of this project's own checkout on the user's Mac: not done; the decision 14 mode (codex `danger-full-access`, accepted approvals, Antigravity `allow_always` fallback) has not run live in the blueprint either.
+4. Real deployment: launchd and systemd (T0903-09, T0903-10), the VPS tunnel (T0805-05 to 09, T0401-17), checks C1 to C4, and real clients (T0602-50) are not-tested-for-real.
+5. The wheel route resolves third-party packages anew; the versions it installs can differ from `app/uv.lock`.
+6. The unverified points and the gaps of the blueprint report (its sections "Gaps and deviations" and "Unverified points") still apply; blueprint gap 6 (install folder) now reads: the install folder is `app/` of a checkout of this repository.
+
+## Rerun
+
+Test folder: `~/Dev/mcp-agent-gateway` (outside the library repository). Copy this project folder there, then run from that folder:
+
+```bash
+mkdir -p out && chmod 777 out
+docker compose build                 # behind a TLS proxy: GW_BUILD_NETWORK=host GW_EXTRA_CA_DIR=<folder with the proxy *.crt>
+docker compose run --rm packages
+docker compose up -d --wait gateway
+docker compose run --rm tests
+docker compose run --rm tests pytest -m "live or vps" -rs
+docker compose --profile build run --rm build
+docker compose down -v
+```
+
+Live cases on the user's computer: run `uv sync --locked --no-editable --group dev` in `app/`, then from the project root `LIVE_RUNTIME=<claude|codex|antigravity> app/.venv/bin/pytest -m live -rs`.

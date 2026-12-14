@@ -1,0 +1,24 @@
+[project]
+name = "gw-testkit"
+version = "0.4.0"
+description = "Test kit of the 0705 MCP agent gateway: fake runtimes, fake-agent, MCP test client, case-id checker"
+requires-python = ">=3.13"
+dependencies = ["gw-tooling", "httpx==0.29.0"]
+
+[project.scripts]
+fake-agent = "gw_testkit.fake_agent:main"
+
+[tool.uv.sources]
+gw-tooling = { path = "../fastmcp" }
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+addopts = "-p no:cacheprovider"
+markers = ["unit: in-process test of this module"]

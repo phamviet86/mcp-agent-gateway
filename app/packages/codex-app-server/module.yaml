@@ -1,0 +1,13 @@
+id: codex-app-server
+type: "0607"
+version: 0.4.0
+status: written            # unit tests pass (both approvals modes, 2026-12-14); live cases T0607-20 and T0607-25 need a real Codex login (not-tested-for-real)
+radar_ring: trial
+subtopics: ["0903"]
+connection: M5
+replacement_level: B
+fits: []
+variant_of: null
+official_docs: https://developers.openai.com/codex/app-server  # experimental upstream interface; pin the Codex CLI version
+run_local: null             # no service of its own; runs inside the gateway process (test harness: blueprint compose.yaml)
+tests: tests/

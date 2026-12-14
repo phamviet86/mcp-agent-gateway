@@ -1,0 +1,65 @@
+# Release workflow: on a pushed tag v*, checks that the tag matches the app version in app/pyproject.toml,
+# app/src/mcp_gateway/__init__.py, and a "## <version>" heading in CHANGELOG.md, runs the test workflow
+# (test.yml through on.workflow_call), then builds the sdist and wheel of mcp-gateway (app/) and of each vendored
+# package (app/packages/*) with uv, and attaches them to the GitHub release created for the tag.
+# Events (tags filter): https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+# Reusable workflows (jobs.<job_id>.uses with a local path) and needs:
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+# GITHUB_TOKEN and GH_TOKEN for the GitHub CLI: https://docs.github.com/en/actions/tutorials/authenticate-with-github_token
+# gh release create: https://cli.github.com/manual/gh_release_create
+# setup-uv pinned by commit as uv's guide shows: https://docs.astral.sh/uv/guides/integration/github/
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the app version, __version__, and the changelog
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' app/pyproject.toml | head -n 1)
+          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v${version}"; exit 1; }
+          init=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' app/src/mcp_gateway/__init__.py | head -n 1)
+          test "${init}" = "${version}" || { echo "__version__ ${init} != ${version}"; exit 1; }
+          grep -Eq "^## ${version//./\\.}( |$)" CHANGELOG.md || { echo "no '## ${version}' heading in CHANGELOG.md"; exit 1; }
+
+  test:
+    needs: check-version
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.15"
+
+      - name: Build sdists and wheels
+        run: |
+          uv build app --out-dir "$PWD/dist"
+          for p in app/packages/*/; do uv build "$p" --out-dir "$PWD/dist"; done
+          ls -l dist
+
+      - name: Create the release and attach the files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/* --verify-tag --title "${GITHUB_REF_NAME}" --generate-notes

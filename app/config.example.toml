@@ -1,0 +1,51 @@
+# mcp-gateway configuration (contract 0903). Copy to $GW_CONFIG, $XDG_CONFIG_HOME/mcp-gateway/config.toml,
+# or ~/.config/mcp-gateway/config.toml and fill in the paths. This file holds no secret.
+port = 8765                          # listener is always 127.0.0.1:<port>
+public_hostname = ""                 # "<domain>" on the VPS deployment; empty on a local host
+allowed_origins = []                 # a present Origin must be listed; absent Origin passes
+allowed_roots = ["/Users/me/code"]   # cwd must lie under one of these; keep this file's folder and data_dir outside them
+data_dir = ""                        # empty: $XDG_DATA_HOME/mcp-gateway or ~/.local/share/mcp-gateway
+keepalive_s = 15                     # SSE comment interval; 0 only for check C1
+
+[limits]
+depth = 2
+fanout = 4
+concurrent_per_root = 8
+job_timeout_s = 3600
+root_budget_s = 7200
+max_running = 4
+calls_per_min = 60
+assign_per_min = 10
+
+[results]
+ttl_s = 604800
+poll_interval_ms = 10000
+audit_retention_days = 90
+
+# Sandbox and network access are not set here (decision 11): set them in each CLI's own configuration -
+# ~/.claude/settings.json, ~/.codex/config.toml, ~/.gemini/antigravity-cli/settings.json.
+#
+# approvals (decisions 12 to 14), one per runtime; "auto" when the key is absent:
+#   "cli"  - the CLI's own configuration decides; a permission request it still sends is declined and the
+#            job ends needs_input with a question. Workers can write only what your CLI settings allow.
+#   "auto" - the gateway starts the CLI in its unattended mode and sets no limit on the worker (decision 14):
+#            workers start in their cwd and may write and run commands anywhere the task needs. claude
+#            answers each permission prompt with allow, codex runs with approvalPolicy "never" and sandbox
+#            "danger-full-access" and accepts every approval request, antigravity selects "allow once" or
+#            else "allow always". Only your own CLI deny rules can still stop an action.
+
+# The table order sets the default runtime for assign.
+[runtimes.claude]
+enabled = true
+cli = "/Users/me/.local/bin/claude"  # absolute path, from `command -v claude`
+approvals = "auto"
+
+[runtimes.codex]
+enabled = true
+cli = "/opt/homebrew/bin/codex"
+approvals = "auto"
+
+[runtimes.antigravity]
+enabled = true
+cli = "/usr/local/bin/agy"
+approvals = "auto"

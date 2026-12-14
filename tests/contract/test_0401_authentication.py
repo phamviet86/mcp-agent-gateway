@@ -1,0 +1,301 @@
+"""Contract tests for position 0401 (gateway API keys): tests/cases/0401/README.md."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import httpx
+import pytest
+from conftest import PUBLIC, Gateway, assign, wait_for, wait_running
+from gw_auth import ApiKeyVerifier, AuthFailure, Principal
+from gw_store import Store
+from gw_testkit.mcp import REV_NEW, McpClient
+
+KEY_RE = re.compile(r"^gwk_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$")
+PING = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "catalog", "arguments": {},
+                   "_meta": {"io.modelcontextprotocol/protocolVersion": REV_NEW}}}
+
+
+def post(gateway: Gateway, auth: str | None, host: str | None = None, **headers: str) -> httpx.Response:
+    hdrs = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **headers}
+    if auth is not None:
+        hdrs["Authorization"] = auth
+    if host:
+        hdrs["Host"] = host
+    with httpx.Client(timeout=30, trust_env=False) as http:
+        return http.post(gateway.url, json=PING, headers=hdrs)
+
+
+@pytest.mark.integration
+def test_t0401_01_create_key(gateway: Gateway) -> None:
+    code, out, err = gateway.admin("key", "create", "--name", "t1")
+    assert code == 0 and err.strip()
+    lines = out.strip().splitlines()
+    assert len(lines) == 1 and KEY_RE.match(lines[0])
+    key = lines[0]
+    _, key_id, secret = key.split("_", 2)
+    (row,) = gateway.query("SELECT * FROM api_keys WHERE key_id = ?", (key_id,))
+    assert row["scopes"] == "read run" and row["principal"] == "owner"
+    assert row["sha256"] == hashlib.sha256(secret.encode()).hexdigest()
+    dump = gateway.store().dump_all_text()
+    assert secret not in dump and key not in dump
+
+
+@pytest.mark.integration
+def test_t0401_02_last_used(gateway: Gateway) -> None:
+    key = gateway.key()
+    key_id = key.split("_")[1]
+
+    def last() -> float | None:
+        return gateway.query("SELECT last_used_at FROM api_keys WHERE key_id = ?", (key_id,))[0]["last_used_at"]
+
+    assert post(gateway, f"Bearer {key}").status_code == 200
+    first = last()
+    assert first is not None
+    assert post(gateway, f"Bearer {key}").status_code == 200
+    assert last() == first
+    gateway.advance(61)
+    assert post(gateway, f"Bearer {key}").status_code == 200
+    assert last() > first
+
+
+@pytest.mark.integration
+def test_t0401_03_invalid_values(gateway: Gateway) -> None:
+    key = gateway.key()
+    key_id = key.split("_")[1]
+    values = [f"Bearer gwk_{key_id}_{'A' * 43}", f"Bearer gwk_{secrets.token_hex(4)}_{'A' * 43}", "Bearer gwk_x",
+              "Bearer abc_1a2b3c4d_x", "Basic dXNlcjpwYXNz"]
+    bodies = set()
+    for value in values:
+        resp = post(gateway, value)
+        assert resp.status_code == 401, value
+        assert resp.headers["www-authenticate"] == 'Bearer realm="mcp", error="invalid_token"', value
+        bodies.add(resp.text)
+    assert len(bodies) == 1
+
+
+@pytest.mark.integration
+def test_t0401_04_revoke(gateway: Gateway) -> None:
+    key = gateway.key(name="t1")
+    assert post(gateway, f"Bearer {key}").status_code == 200
+    assert gateway.admin("key", "revoke", "t1")[0] == 0
+    resp = post(gateway, f"Bearer {key}")
+    assert resp.status_code == 401 and 'error="invalid_token"' in resp.headers["www-authenticate"]
+    assert gateway.query("SELECT revoked_at FROM api_keys WHERE key_id = ?", (key.split("_")[1],))[0]["revoked_at"]
+
+
+@pytest.mark.unit
+def test_t0401_05_compare_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(tmp_path / "data")
+    from gw_auth import generate
+    from gw_auth import verifier as verifier_module
+
+    new = generate("gwk")
+    store.create_api_key(key_id=new.key_id, name="k", principal="owner", scopes="read run", sha256=new.sha256)
+    calls: list[tuple[str, str]] = []
+    real = hmac.compare_digest
+
+    def spy(a, b):  # type: ignore[no-untyped-def]
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(verifier_module.hmac, "compare_digest", spy)
+    verifier = ApiKeyVerifier(store)
+    wrong = f"gwk_{new.key_id}_{'B' * 43}"
+    unknown = f"gwk_{secrets.token_hex(4)}_{'B' * 43}"
+    for value in (wrong, unknown):
+        calls.clear()
+        result = verifier.verify_sync(f"Bearer {value}", True)
+        assert isinstance(result, AuthFailure)
+        assert len(calls) == 1
+        a, b = calls[0]
+        assert len(a) == len(b) == 64 and re.fullmatch(r"[0-9a-f]{64}", a) and re.fullmatch(r"[0-9a-f]{64}", b)
+    store.close()
+
+
+@pytest.mark.integration
+def test_t0401_06_read_scope(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key("read")) as client:
+        names = [t["name"] for t in client.list_tools()]
+        assert not set(names) & {"assign", "steer", "interrupt", "archive", "unarchive", "delete", "prune"}
+        res = assign(client, workdir, "echo x")["error"]
+        assert res["code"] == "insufficient_scope" and res["scope"] == "run"
+
+
+@pytest.mark.integration
+def test_t0401_07_admin_scope(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key(principal="other")) as other:
+        other.wait_job(assign(other, workdir, "echo o")["job"])
+    with gateway.client(gateway.key()) as client:
+        res = client.call("list", {"all": True})["error"]
+        assert res["code"] == "insufficient_scope" and res["scope"] == "admin"
+        client.wait_job(assign(client, workdir, "echo m")["job"])
+    with gateway.client(gateway.key("read run admin")) as admin:
+        principals = {s["principal"] for s in admin.call("list", {"all": True})["sessions"]}
+        assert principals == {"owner", "other"}
+
+
+@pytest.mark.integration
+def test_t0401_08_principal_isolation(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key()) as a:
+        job = assign(a, workdir, "echo shared", name="shared")
+        a.wait_job(job["job"])
+    with gateway.client(gateway.key()) as b:
+        assert b.call("result", {"session": "shared"})["answer"] == "echo: shared"
+    with gateway.client(gateway.key(principal="other")) as c:
+        assert c.call("result", {"job": job["job"]})["error"]["code"] == "not_found"
+        assert c.call("result", {"session": "shared"})["error"]["code"] == "not_found"
+
+
+@pytest.mark.integration
+def test_t0401_09_known_key_limit(gateway: Gateway) -> None:
+    key = gateway.key()
+    key_id = key.split("_")[1]
+    wrong = f"Bearer gwk_{key_id}_{'C' * 43}"
+    statuses = [post(gateway, wrong) for _ in range(7)]
+    assert [r.status_code for r in statuses[:5]] == [401] * 5
+    assert [r.status_code for r in statuses[5:]] == [429, 429]
+    assert [r.headers["retry-after"] for r in statuses[5:]] == ["1", "2"]
+    assert post(gateway, f"Bearer {key}").status_code == 200
+    assert post(gateway, wrong).status_code == 401
+
+
+@pytest.mark.integration
+def test_t0401_10_unknown_limit(gateway: Gateway) -> None:
+    key = gateway.key()
+    responses = [post(gateway, f"Bearer gwk_{secrets.token_hex(4)}_{'D' * 43}") for _ in range(31)]
+    assert all(r.status_code == 401 for r in responses[:30])
+    assert responses[30].status_code == 429 and responses[30].headers["retry-after"] == "60"
+    assert post(gateway, f"Bearer {key}").status_code == 200
+
+
+@pytest.mark.integration
+def test_t0401_11_forwarded_headers(gateway: Gateway) -> None:
+    key_a, key_b = gateway.key(), gateway.key()
+    id_a, id_b = key_a.split("_")[1], key_b.split("_")[1]
+    for n in range(6):
+        resp = post(gateway, f"Bearer gwk_{id_a}_{'E' * 43}", PUBLIC,
+                    **{"CF-Connecting-IP": f"198.51.100.{n}", "X-Forwarded-For": f"203.0.113.{n}"})
+    assert resp.status_code == 429
+    resp = post(gateway, f"Bearer gwk_{id_b}_{'E' * 43}", PUBLIC, **{"CF-Connecting-IP": "198.51.100.200"})
+    assert resp.status_code == 401
+    assert post(gateway, f"Bearer {key_b}", PUBLIC, **{"CF-Connecting-IP": "198.51.100.9"}).status_code == 200
+    rows = gateway.query("SELECT detail FROM audit WHERE key_id = ?", (id_a,))
+    assert rows and all(r["detail"].get("cf_connecting_ip", "").startswith("198.51.100.") for r in rows)
+    assert all("cf_connecting_ip" not in json.dumps(r) for r in gateway.query("SELECT * FROM api_keys"))
+
+
+@pytest.mark.integration
+def test_t0401_12_no_secret_anywhere(gateway: Gateway, workdir: Path) -> None:
+    key = gateway.key()
+    secret = key.split("_", 2)[2]
+    with gateway.client(key) as client:
+        client.wait_job(assign(client, workdir, "echo hello")["job"])
+    post(gateway, f"Bearer gwk_{key.split('_')[1]}_{'F' * 43}")
+    post(gateway, "Basic dXNlcjpwYXNz")
+    text = gateway.logs() + gateway.store().dump_all_text()
+    assert secret not in text and key not in text and "dXNlcjpwYXNz" not in text
+    assert key.split("_")[1] in text
+
+
+@pytest.mark.integration
+def test_t0401_13_create_errors(gateway: Gateway) -> None:
+    gateway.key(name="dup")
+    count = len(gateway.query("SELECT key_id FROM api_keys"))
+    assert gateway.admin("key", "create", "--name", "dup")[0] == 1
+    assert gateway.admin("key", "create", "--name", "Bad_Name")[0] == 2
+    assert gateway.admin("key", "create", "--name", "ok-name", "--scopes", "write")[0] == 2
+    assert len(gateway.query("SELECT key_id FROM api_keys")) == count
+
+
+@pytest.mark.integration
+def test_t0401_14_list(gateway: Gateway) -> None:
+    key = gateway.key(name="listed")
+    gateway.key(name="gone")
+    gateway.admin("key", "revoke", "gone")
+    code, text, _ = gateway.admin("key", "list")
+    assert code == 0 and "listed" in text and "gone" not in text and key.split("_", 2)[2] not in text
+    code, out, _ = gateway.admin("key", "list", "--json")
+    rows = json.loads(out)
+    assert [r["name"] for r in rows] == ["listed"]
+    assert set(rows[0]) == {"key_id", "name", "principal", "scopes", "created_at", "last_used_at", "revoked_at"}
+    rows = json.loads(gateway.admin("key", "list", "--all", "--json")[1])
+    gone = next(r for r in rows if r["name"] == "gone")
+    assert gone["revoked_at"]
+
+
+@pytest.mark.integration
+def test_t0401_15_revoke_refs(gateway: Gateway) -> None:
+    by_id = gateway.key(name="by-id").split("_")[1]
+    gateway.key(name="by-name")
+    by_name_id = gateway.query("SELECT key_id FROM api_keys WHERE name = 'by-name'")[0]["key_id"]
+    code, out, _ = gateway.admin("key", "revoke", by_id)
+    assert code == 0 and out.strip() == f"revoked gwk_{by_id} (by-id)"
+    code, out, _ = gateway.admin("key", "revoke", "by-name")
+    assert code == 0 and out.strip() == f"revoked gwk_{by_name_id} (by-name)"
+    assert gateway.admin("key", "revoke", "nosuch")[0] == 3
+
+
+@pytest.mark.integration
+def test_t0401_16_concurrent_admin(gateway: Gateway) -> None:
+    key = gateway.key()
+    errors: list[str] = []
+
+    def call() -> int:
+        return post(gateway, f"Bearer {key}").status_code
+
+    with ThreadPoolExecutor(max_workers=25) as pool:
+        calls = [pool.submit(call) for _ in range(50)]
+        creates = [pool.submit(gateway.admin, "key", "create", "--name", f"bulk-{n}") for n in range(20)]
+        codes = [c.result() for c in calls]
+        results = [c.result() for c in creates]
+    assert codes == [200] * 50
+    for code, _out, err in results:
+        if code != 0:
+            errors.append(err)
+    assert errors == []
+    assert "database busy" not in gateway.logs()
+
+
+@pytest.mark.vps
+def test_t0401_17_claude_ai_connector() -> None:
+    """claude.ai custom connector with API key sign-in on the VPS: needs claude.ai and a VPS."""
+
+
+@pytest.mark.integration
+def test_t0401_18_capability_checks(gateway: Gateway, workdir: Path) -> None:
+    key = gateway.key()
+    with gateway.client(key) as client:
+        job = assign(client, workdir, "token-file a.json\nwait", name="cap-a")
+        wait_for(lambda: (workdir / "a.json").exists())
+        token = json.loads((workdir / "a.json").read_text())["token"]
+        assert post(gateway, f"Bearer {token}").status_code == 200
+        client.call("interrupt", {"session": "cap-a"})
+        client.wait_job(job["job"])
+        assert post(gateway, f"Bearer {token}").status_code == 401
+        job2 = assign(client, workdir, "token-file b.json\nwait", name="cap-b", timeout_s=120)
+        wait_for(lambda: (workdir / "b.json").exists())
+        token2 = json.loads((workdir / "b.json").read_text())["token"]
+        assert post(gateway, f"Bearer {token2}").status_code == 200
+        # Past expires_at: move the clock beyond the deadline, but check before the deadline watcher reacts.
+        job_row = gateway.query("SELECT deadline_at FROM jobs WHERE id = ?", (job2["job"],))[0]
+        gateway.advance(job_row["deadline_at"] - __import__("time").time() + 5)
+        assert post(gateway, f"Bearer {token2}").status_code == 401
+        client.wait_job(job2["job"], timeout=30)
+        job3 = assign(client, workdir, "token-file c.json\nwait", name="cap-c")
+        wait_for(lambda: (workdir / "c.json").exists())
+        token3 = json.loads((workdir / "c.json").read_text())["token"]
+        assert post(gateway, f"Bearer {token3}").status_code == 200
+        assert gateway.admin("principal", "disable", "owner")[0] == 0
+        assert post(gateway, f"Bearer {token3}").status_code == 401
+        assert wait_for(lambda: gateway.query("SELECT state FROM jobs WHERE id = ?", (job3["job"],))[0]["state"]
+                        == "interrupted", 30)
+        assert gateway.admin("principal", "enable", "owner")[0] == 0
