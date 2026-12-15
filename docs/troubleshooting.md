@@ -92,6 +92,7 @@ The gateway serves `127.0.0.1` only; a tunnel or reverse proxy in front is the h
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Every request through the front proxy gets 421 | `public_hostname` is empty or differs from the `Host` the proxy sends | Set `public_hostname` to that host name and restart |
+| The front proxy's path gets 404 | The proxy forwards a path other than `/mcp`, and `public_path` is empty or differs | Set `public_path` to that path, such as `/agents`, and restart |
 | A browser-based client gets 403 | Its `Origin` is not in `allowed_origins` | Add `https://<host>` of that client to `allowed_origins` |
 | 403 or 429 that the gateway did not log | The front proxy or its provider blocked the request | Check the proxy's own logs and bot or firewall settings |
 | A long `wait` breaks off | The front proxy closes responses held open for up to 110 seconds | Raise the proxy's read timeout |

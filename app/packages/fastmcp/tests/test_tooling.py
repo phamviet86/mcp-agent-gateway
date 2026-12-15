@@ -69,6 +69,37 @@ def test_guard_hosts() -> None:
     assert GuardConfig(port=8765).allowed_hosts == config.local_hosts
 
 
+async def test_public_path_is_served_beside_mcp() -> None:
+    # both the guard and the inner routes accept /mcp and public_path, and nothing else
+    import httpx
+    from gw_auth import Principal
+    from gw_tooling.guard import build_app
+    from starlette.responses import PlainTextResponse
+
+    class Verifier:
+        async def verify(self, authorization, local_host):  # noqa: ANN001, ANN201
+            return object.__new__(Principal)
+
+    class Front:
+        async def post_mcp(self, request):  # noqa: ANN001, ANN201
+            return PlainTextResponse("served")
+
+    async def health() -> bool:
+        return True
+
+    async def status(config: GuardConfig, method: str, path: str) -> int:
+        app = build_app(Front(), config, Verifier(), health)  # type: ignore[arg-type]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765") as http:
+            return (await http.request(method, path)).status_code
+
+    extra = GuardConfig(port=8765, public_path="/agents")
+    assert [await status(extra, "POST", p) for p in ("/mcp", "/agents", "/agents/", "/agents/x", "/other")] == [
+        200, 200, 404, 404, 404]
+    assert await status(extra, "GET", "/agents") == 405 and await status(extra, "GET", "/healthz") == 200
+    assert await status(GuardConfig(port=8765), "POST", "/agents") == 404
+    assert GuardConfig(port=8765, public_path="/mcp").mcp_paths == ("/mcp",)
+
+
 async def test_guard_refuses_a_key_in_the_query_string() -> None:
     # contract 0602 version 5, step 5: 400 before the key check, with no WWW-Authenticate
     from gw_tooling.guard import GatewayGuard

@@ -2,6 +2,12 @@
 
 Each release of `mcp-gateway` and the packages in `app/packages/`. Record changes under `## Unreleased`, and rename it to `## <version> - <date>` before pushing the tag `v<version>`.
 
+## Unreleased
+
+### Features
+
+- `public_path` in the configuration file: a second endpoint path beside `/mcp`, such as `/agents`, for a tunnel or reverse proxy that shares one host name between services by path. Default empty: only `/mcp` is served, as before. This is a change of this repository; blueprint 1.0.0 does not have it.
+
 ## 1.0.0 - 2026-12-15
 
 Taken from blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` at library commit `aa9ac0d` (stack ADRs 0017 to 0024). Version 1.0.0 is a new, separate install: it runs beside a 0.5.0 gateway and never reads or changes it. Upgrade notes are in [deployment/README.md](deployment/README.md#move-from-050).

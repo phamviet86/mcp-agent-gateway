@@ -65,6 +65,7 @@ def create_app(settings: Settings, runtimes: dict[str, AgentRuntime], clock: Clo
             store.close()
 
     guard = GuardConfig(port=settings.port, public_hostname=settings.public_hostname,
+                        public_path=settings.public_path,
                         allowed_origins=frozenset(settings.allowed_origins))
     app = build_app(front, guard, verifier, tools.health, tools.audit_auth_failure, lifespan=lifespan)
     return app, engine

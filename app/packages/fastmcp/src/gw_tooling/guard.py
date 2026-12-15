@@ -29,6 +29,7 @@ log = logging.getLogger("gw_tooling.guard")
 AuditFailure = Callable[[AuthFailure, str, str | None], Awaitable[None]]
 Health = Callable[[], Awaitable[bool]]
 QUERY_KEYS = frozenset({"key", "token", "api_key", "access_token"})
+MCP_PATH = "/mcp"
 INVALID_BODY = {"error": "invalid_token", "error_description": "the credentials are missing, invalid, or revoked"}
 
 
@@ -36,11 +37,16 @@ INVALID_BODY = {"error": "invalid_token", "error_description": "the credentials 
 class GuardConfig:
     port: int
     public_hostname: str = ""
+    public_path: str = ""   # a second endpoint path beside /mcp, for a front proxy that routes by path
     allowed_origins: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def local_hosts(self) -> frozenset[str]:
         return frozenset({f"127.0.0.1:{self.port}", f"localhost:{self.port}"})
+
+    @property
+    def mcp_paths(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(p for p in (MCP_PATH, self.public_path) if p))
 
     @property
     def allowed_hosts(self) -> frozenset[str]:
@@ -89,7 +95,7 @@ class GatewayGuard:
             if method not in ("GET", "HEAD"):
                 return PlainTextResponse("method not allowed", status_code=405, headers={"Allow": "GET"})
             return await self.healthz()
-        if path != "/mcp":
+        if path not in self.config.mcp_paths:
             return PlainTextResponse("not found", status_code=404)
         if method != "POST":
             return PlainTextResponse("method not allowed: this server has no standalone SSE stream",
@@ -137,6 +143,7 @@ class GatewayGuard:
 
 def build_app(front: McpFront, config: GuardConfig, verifier: KeyVerifier, health: Health,
               audit_failure: AuditFailure | None = None, lifespan: Any = None) -> GatewayGuard:
-    """The ASGI app: `GatewayGuard` around a Starlette app with the single `/mcp` route."""
-    inner = Starlette(routes=[Route("/mcp", front.post_mcp, methods=["POST"])], lifespan=lifespan)
+    """The ASGI app: `GatewayGuard` around a Starlette app with one route per endpoint path (`/mcp`, `public_path`)."""
+    routes = [Route(path, front.post_mcp, methods=["POST"]) for path in config.mcp_paths]
+    inner = Starlette(routes=routes, lifespan=lifespan)
     return GatewayGuard(inner, config, verifier, health, audit_failure)

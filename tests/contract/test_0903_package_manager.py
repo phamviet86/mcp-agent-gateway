@@ -406,6 +406,7 @@ INVALID_V4 = [
     ({"peers": {"enabled": "yes"}}, "peers.enabled"),
     ({"public": {"url": "https://gw.example.test/mcp"}}, "public"),
     ({"limits": {"peer_jobs_per_hour": 0}}, "limits.peer_jobs_per_hour"),
+    *[({"public_path": value}, "public_path") for value in ("agents", "/", "/agents/", "/a b", "/a?b", "/healthz", 1)],
 ]
 
 
@@ -422,6 +423,9 @@ def test_t0903_18_config_version_4(gateway_factory) -> None:  # type: ignore[no-
                       ("concurrent_per_root", "concurrent_per_team"), ("root_budget_s", "chain_budget_s")):
         warnings = [line for line in logs.splitlines() if f"limits.{name} is no longer used" in line]
         assert len(warnings) == 1 and new in warnings[0], (name, logs[-2000:])
+    gw = gateway_factory(config={"public_path": "/agents"})   # served beside /mcp, with the same key check
+    for path, status in (("/agents", 401), ("/mcp", 401), ("/other", 404)):
+        assert httpx.post(f"{gw.base}{path}", json={}, trust_env=False).status_code == status, path
 
 
 @pytest.mark.live

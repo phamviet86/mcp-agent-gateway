@@ -47,6 +47,7 @@ The folder that holds the file is the configuration folder. `gw-admin connect co
 | --- | --- | --- | --- |
 | `port` | integer | `8766` | 1024 to 65535. The listener is always `127.0.0.1:<port>`; the MCP endpoint is `http://127.0.0.1:<port>/mcp`. A 0.5.0 gateway uses 8765 |
 | `public_hostname` | string | `""` | Empty, or a DNS name with no scheme, port, or path. Set it to the host name that a tunnel or reverse proxy in front of the gateway sends; the `Host` check then also accepts it |
+| `public_path` | string | `""` | Empty, or a path such as `/agents`: a leading `/`, then letters, digits, `_`, or `-`, with no trailing `/`, and not `/healthz`. The gateway then serves the same MCP endpoint at this path as well as at `/mcp`. Set it when a tunnel or reverse proxy shares one host name between services by path and forwards the path unchanged |
 | `allowed_origins` | list of strings | `[]` | Each entry `https://<host>` or `http://<host>[:port]`. A request with an `Origin` header must match one entry, else 403; a request without `Origin` passes |
 | `allowed_roots` | list of strings | none, required | At least one entry. Each must be absolute, an existing directory, and neither `/` nor the home directory. A job's `cwd` must equal or lie under one of them |
 | `data_dir` | string | `""` | Empty or an absolute path. Empty means `$XDG_DATA_HOME/agent-gateway`, else `~/.local/share/agent-gateway` |

@@ -221,9 +221,10 @@ The gateway serves `127.0.0.1` only. Exposing it to other machines or to the cla
 
 - Put a tunnel or reverse proxy in front that terminates HTTPS, sends `Host: <public_hostname>`, and forwards `Authorization` unchanged.
 - Set `public_hostname` in the configuration file to that host name, then restart the service.
+- To share one host name between services by path, set `public_path` to the path the proxy forwards, such as `/agents`, and publish only that path. The endpoint is then `https://<public host>/agents`; local clients and workers keep using `/mcp`.
 - Keep inbound traffic on the port blocked in the host firewall; the front proxy reaches the gateway on `127.0.0.1`.
 - Allow responses held open for up to 110 seconds, with an SSE comment every `keepalive_s` seconds, for `wait` and task results.
-- Check from another machine: `curl -s -o /dev/null -w '%{http_code}' -X POST https://<public host>/mcp` prints `401`.
+- Check from another machine: `curl -s -o /dev/null -w '%{http_code}' -X POST https://<public host>/mcp` prints `401`; with `public_path`, use that path instead of `/mcp`.
 
 ## Release
 

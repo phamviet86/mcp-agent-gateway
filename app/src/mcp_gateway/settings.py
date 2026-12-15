@@ -18,8 +18,8 @@ REGISTRY = {
     "fake": "gw_testkit.fake_runtime:FakeRuntime",
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
-TOP_KEYS = {"port", "public_hostname", "allowed_origins", "allowed_roots", "data_dir", "keepalive_s", "limits",
-            "results", "runtimes", "notify_codex", "peers"}
+TOP_KEYS = {"port", "public_hostname", "public_path", "allowed_origins", "allowed_roots", "data_dir",
+            "keepalive_s", "limits", "results", "runtimes", "notify_codex", "peers"}
 # Contract 0903 version 6 (stack 1.0.0): the team limits of contract 0203 replace the 0.5.0 delegation limits.
 LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeout_s": 3600, "chain_budget_s": 7200,
                   "max_running": 4, "calls_per_min": 60, "assign_per_min": 10}
@@ -39,6 +39,7 @@ DEFAULT_APPROVALS = "auto"   # decision 13 (2026-12-14): workers run unattended 
 INSTALL_NAME = "agent-gateway"
 DEFAULT_PORT = 8766
 DNS_NAME = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
+PUBLIC_PATH = re.compile(r"^(/[A-Za-z0-9_-]+)+$")
 ORIGIN = re.compile(r"^(https://[a-z0-9.-]+|http://[a-z0-9.-]+(:\d{1,5})?)$")
 
 
@@ -74,6 +75,7 @@ class Settings:
     warnings: tuple[str, ...] = ()
     notify_codex: bool = True   # decision 16 (2026-12-14): message a local Codex main session when its job ends
     peers_enabled: bool = True  # [peers].enabled: false gives no worker a capability token (version 4)
+    public_path: str = ""       # a second endpoint path beside /mcp, for a front proxy that routes by path
     daily_check: bool = False   # [runtimes].daily_check: one contract check per runtime a day (ADR 0024)
 
     @property
@@ -166,6 +168,12 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     public_hostname = raw.get("public_hostname", "")
     if not isinstance(public_hostname, str) or (public_hostname and not DNS_NAME.match(public_hostname.lower())):
         raise ConfigError("public_hostname", "must be empty or a DNS name with no scheme, port, or path")
+    public_path = raw.get("public_path", "")
+    if not isinstance(public_path, str) or (public_path and not PUBLIC_PATH.fullmatch(public_path)):
+        raise ConfigError("public_path", "must be empty or a path such as /agents: a leading /, then letters, digits, "
+                                         "'_' or '-', with no trailing /")
+    if public_path == "/healthz":
+        raise ConfigError("public_path", "may not be /healthz, the health check path")
     origins = _strings(raw.get("allowed_origins", []), "allowed_origins")
     for origin in origins:
         if not ORIGIN.match(origin):
@@ -229,7 +237,7 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     return Settings(path=path, port=port, public_hostname=public_hostname.lower(), allowed_origins=tuple(origins),
                     allowed_roots=tuple(resolved), data_dir=data_dir, keepalive_s=keepalive, limits=limits,
                     results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex,
-                    peers_enabled=peers_enabled, daily_check=daily_check)
+                    peers_enabled=peers_enabled, public_path=public_path, daily_check=daily_check)
 
 
 def public_url_ok(url: str) -> bool:
