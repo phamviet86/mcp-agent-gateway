@@ -1,10 +1,11 @@
 # Architecture: mcp-agent-gateway
 
-What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.5.0/bp-01-default`, and the reason for each choice. The gateway's own design (12 tools, job core, runtime adapters, store, keys, delegation limits, approvals, background work, the Codex completion message, `gw-admin register`) is the blueprint's, unchanged; the stack documents linked under [Stack decisions](#stack-decisions) own it.
+What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default`, and the reason for each choice. The gateway's own design is the blueprint's, unchanged: teams, workers, and peers; the `simple` and `full` tool sets; the job and team engine; the runtime adapters; the store; keys and capability tokens; `approvals`; background work; the Codex completion message; `gw-admin setup`, `service`, `connect`, and `runtimes`. The stack documents linked under [Stack decisions](#stack-decisions) own it.
 
 ## Contents
 
 - [Starting point](#starting-point)
+- [What 1.0.0 is](#what-100-is)
 - [Layout](#layout)
 - [Changes from the blueprint](#changes-from-the-blueprint)
 - [Continuous integration](#continuous-integration)
@@ -15,9 +16,27 @@ What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.5.0/
 
 ## Starting point
 
-- The library repository is `phamviet86/viets-programming` (private). The blueprint lives there at `stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default`, and its seven module packages at `modules/<xx>-<slug>/<xxyy>-<type>/<module-id>/`.
+- The library repository is `phamviet86/viets-programming` (private). The blueprint lives there at `stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default`, and its eight module packages at `modules/<xx>-<slug>/<xxyy>-<type>/<module-id>/`.
 - This folder is pushed as-is to its own GitHub repository, whose root is this folder. So it must build, test, and release with no path outside itself.
-- The source code of `mcp-gateway` and of every package is the blueprint's 0.5.0 code. The project adds no feature of its own; the project's feature list equals the blueprint's brief (see [brief.md](brief.md)).
+- The source code of `mcp-gateway` and of every package is the blueprint's 1.0.0 code at library commit `aa9ac0d`, which includes the F8 fix (`runtime_checks` shipped as migration `0002-runtime-checks.sql`). The project adds no feature of its own; the feature list in [brief.md](brief.md) is the blueprint's.
+
+## What 1.0.0 is
+
+Stack 1.0.0 rebuilt the gateway in place (stack ADR 0023). The parts a reader of this project needs:
+
+| Part | 1.0.0 | Owner in the library |
+| --- | --- | --- |
+| Teams | One API key is one client, one client session is one team (`1.2`), one runtime CLI session is one worker; jobs are labelled `1.2/3` | Contract 0203, ADR 0019 |
+| Peers | A worker starts a peer of another runtime in its team through the gateway, at level 1, within `peer_jobs_per_hour`, `concurrent_per_team`, `job_timeout_s`, and `chain_budget_s`; native subagents are level 2 | Contract 0203, ADR 0019 |
+| Tool sets | `simple` (default): 8 tools for a client key with three runtimes (`claude`, `codex`, `antigravity`, `wait`, `status`, `stop`, `reply`, `runtimes`), 7 for a worker (no `runtimes`); `full`: the 12 tools of 0.5.0 | Contract 0602, ADRs 0020 and 0024 |
+| Background jobs | Every job runs in the background; `wait` blocks up to 110 seconds | Contract 0203, ADR 0021 |
+| Job engine | Its own module `gateway-team-jobs` (`gw_jobs`); the gateway's `tool_layer.py` is the MCP face over it | Contract 0203, ADR 0022 |
+| Runtime management | The `runtimes` tool; `gw-admin runtimes check` and `update`; a contract check before the first job on a new CLI version; optional `[runtimes].daily_check` | Contracts 0203, 0607, 0903, ADR 0024 |
+| Host setup | `gw-admin setup --root <folder>` writes the configuration after a contract check per runtime; `gw-admin service install` writes and loads the service | Contract 0903, ADR 0017 |
+| Clients | `gw-admin connect claude-code`, `connect codex`, `connect claude-ai --url <https URL>`; `gw-admin register` is removed | Contract 0401, ADR 0018 |
+| Install identity | `~/agent-gateway`, `~/.config/agent-gateway/`, `~/.local/share/agent-gateway/`, port 8766, `local.agent-gateway`, `agent-gateway.service`, server name `agent-gateway`, key variable `AGENT_GATEWAY_API_KEY`; a 0.5.0 install stays untouched beside it | Contract 0903, "Install identity" |
+| Exposure | `127.0.0.1` only; a tunnel or reverse proxy in front is the host's job; no Cloudflare runbook and no `[public]` table | ADR 0023 |
+| Database | One `0001-initial-schema.sql` plus `0002-runtime-checks.sql`; a 0.x database is refused before any write | Contract 0301 |
 
 ## Layout
 
@@ -25,10 +44,10 @@ What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@0.5.0/
 project.yaml  brief.md  architecture.md  README.md  CHANGELOG.md  test-report.md
 SECURITY.md  CONTRIBUTING.md
 Dockerfile  compose.yaml  pytest.ini  .dockerignore  .gitignore
-app/                  uv project "mcp-gateway" 0.5.0
+app/                  uv project "mcp-gateway" 1.0.0
   pyproject.toml  uv.lock  .python-version  config.example.toml
-  src/mcp_gateway/    the gateway: server, admin CLI, job core, settings, registry
-  service/            launchd and systemd templates
+  src/mcp_gateway/    the gateway: server, tool layer, admin CLI (setup, service, connect, runtimes), settings, registry
+  service/            launchd and systemd templates (local.agent-gateway, agent-gateway.service)
   packages/<module-id>/   vendored module packages, each with pyproject.toml, src/, tests/, README.md, module.yaml
 tests/
   conftest.py  check_case_ids.py  config/  contract/  harness_samples/  typecheck/
@@ -42,18 +61,20 @@ docs/                 usage.md (how-to), tools.md and configuration.md (referenc
 
 | Change | Choice | Reason |
 | --- | --- | --- |
-| Module packages | Copy the seven packages into `app/packages/<module-id>/` (`sqlite`, `gateway-api-keys`, `fastmcp`, `claude-agent-sdk`, `codex-app-server`, `antigravity-acp`, `pytest`) with `pyproject.toml`, `src/`, `tests/`, `README.md`, and `module.yaml` | The blueprint reaches them through `../../../../../modules/...`, which does not exist in a standalone repository. `module.yaml` stays unchanged as the record of the library version and status each copy came from. |
+| Module packages | Copy the eight packages into `app/packages/<module-id>/` (`gateway-team-jobs`, `sqlite`, `gateway-api-keys`, `fastmcp`, `claude-agent-sdk`, `codex-app-server`, `antigravity-acp`, `pytest`) with `pyproject.toml`, `src/`, `tests/`, `README.md`, and `module.yaml` | The blueprint reaches them through `../../../../../modules/...`, which does not exist in a standalone repository. `module.yaml` stays unchanged as the record of the library version and status each copy came from; the links in each package `README.md` point into the library and do not resolve here. |
 | Path dependencies | Point `[tool.uv.sources]` of `app/pyproject.toml` at `packages/<module-id>`, and each package's own sources at `../<module-id>` | Keeps the same local, locked install as the blueprint; only the paths move. |
-| `uv.lock` | Regenerated in Docker with `uv lock` | Only the `source` and `requires-dist` directory paths of the seven local packages changed; every version and hash stayed the same. |
-| App folder | Put the uv project in `app/` and the suite in `tests/`, as the library's project layout names them | Separates the installable app from the test suite and the documents. |
-| Pytest configuration | Move `[tool.pytest.ini_options]` from `pyproject.toml` to `pytest.ini` at the project root | The suite runs from the project root (`pytest tests`), which is not an ancestor of `app/pyproject.toml`; pytest finds its configuration only in the arguments' folders and their parents. |
-| Test paths | Replace `BP_DIR` and `STACK_DIR` with `ROOT` (project root), `APP_DIR` (`app/`), and `CASES_DIR` (`tests/cases/`) in `conftest.py`, `check_case_ids.py`, and the 0607, 0701, and 0903 tests | The blueprint read its files relative to the stack folder. |
-| Case-id check (T0701-02) | Copy the stack's `system-design/contract-tests/<xxyy>/README.md` tables to `tests/cases/<xxyy>/README.md`, add a provenance note, and turn their relative links into GitHub links to the library repository | `check_case_ids.py` needs the tables; the case rows are unchanged, so the check is the same check. |
-| Test image | Move `Dockerfile` and `compose.yaml` to the project root; drop the `modules` and `contract-tests` extra build contexts; keep the optional `extra-ca` context for a TLS-inspecting proxy | The build context is the project folder alone. |
+| `uv.lock` | The blueprint's lockfile with only the `source` and `requires-dist` directory paths of the eight local packages rewritten to `packages/<module-id>` | Every version and hash stays the blueprint's; `uv sync --locked` and `uv lock --check` (T0903-01) pass on it. |
+| App folder | Put the uv project in `app/` and the suite in `tests/` | Separates the installable app from the test suite and the documents. |
+| Install | Run `uv sync` in `app/` of a clone with `UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv"`, then copy `service/`, `config.example.toml`, `pyproject.toml`, `uv.lock`, and `.python-version` into `~/agent-gateway` | The contract installs from the blueprint folder of a clone; here `app/` plays that role. The install folder is the contract's `~/agent-gateway`, not the clone. |
+| Pytest configuration | Move `[tool.pytest.ini_options]` from `pyproject.toml` to `pytest.ini` at the project root; the markers are `unit`, `integration`, and `live` | The suite runs from the project root (`pytest tests`), which is not an ancestor of `app/pyproject.toml`; pytest finds its configuration only in the arguments' folders and their parents. |
+| Test paths | Replace `BP_DIR` and `STACK_DIR` with `ROOT` (project root), `APP_DIR` (`app/`), and `CASES_DIR` (`tests/cases/`) in `conftest.py`, `check_case_ids.py`, and the 0203, 0607, 0701, and 0903 tests | The blueprint read its files relative to the stack folder. |
+| Case-id check (T0701-02) | Copy the stack's `system-design/contract-tests/<xxyy>/README.md` tables to `tests/cases/<xxyy>/README.md`, add a provenance note, and turn their links outside `contract-tests/` into GitHub links to the library repository | `check_case_ids.py` needs the tables; the case rows are unchanged, so the check is the same check. |
+| Test image | Put `Dockerfile` and `compose.yaml` at the project root; drop the `modules` and `contract-tests` extra build contexts; keep the optional `extra-ca` context for a TLS-inspecting proxy | The build context is the project folder alone. |
 | Paths in the image | Project at `/project`, dev environment at `/opt/venv`, production environment at `/opt/prod-venv` (were `/app/.venv` and `/app/prod-venv`); `tests/config/config.toml` and T0903-02 follow | Avoids reading `/app` in the image as the project's `app/` folder. |
+| Shared test gateway | Port 8767, as in the blueprint | T0903-20 holds 8765 and 8766 in the same network namespace. |
 | Compose services | Add `packages` (one `pytest` run per vendored package) and `build` (sdist and wheel of every package into `out/dist`) | Gives CI and the release one command each, and lets the release be checked locally. |
-| Service templates | `{{PROJECT_DIR}}` now names the `app/` folder of the checkout; T0903-05 to 07 render it as `/home/tester/mcp-agent-gateway/app` | `uv sync` runs in `app/`, so `.venv` lands in `app/.venv`. |
-| Package description and docstring | `mcp-gateway` describes the app instead of the blueprint | Package metadata is visible in releases. |
+| Service templates | `{{PROJECT_DIR}}` names the install folder that holds `.venv`; T0903-05 to 07 render it as `/home/tester/agent-gateway`; `gw-admin service install` tests pass `GW_INSTALL_DIR` as `app/` | `service install` reads the templates from the install folder; in the image, `app/` holds them. |
+| Package docstring | `mcp_gateway/__init__.py` describes the project instead of the blueprint | Package metadata is visible in releases. |
 
 ## Continuous integration
 
@@ -61,40 +82,38 @@ docs/                 usage.md (how-to), tools.md and configuration.md (referenc
 
 1. Build the test image with `docker compose build`.
 2. Run each vendored package's unit tests: `docker compose run --rm packages`.
-3. Start the shared gateway and run the contract suite: `docker compose up -d --wait gateway`, then `docker compose run --rm tests` (`-m "unit or integration"`). `live` and `vps` cases need the user's CLI logins or a VPS and stay out of CI.
+3. Start the shared gateway and run the contract suite: `docker compose up -d --wait gateway`, then `docker compose run --rm tests` (`-m "unit or integration"`). `live` cases need the user's CLI logins or a Mac and stay out of CI.
 4. Upload `out/junit.xml` as an artifact.
 
 Reason: the same commands run locally under `~/Dev/mcp-agent-gateway` and in CI, so a green local run predicts a green CI run.
 
 ## Release
 
-`.github/workflows/release.yml` runs on a pushed tag `v*`:
+`.github/workflows/release.yml` runs on a pushed tag `v*`, or when a release for a tag `v*` is published from the GitHub web page:
 
 1. Job `check-version`: the tag equals `v` plus `version` in `app/pyproject.toml`, `__version__` in `app/src/mcp_gateway/__init__.py` equals that version, and `CHANGELOG.md` has a `## <version>` heading.
 2. Job `test` (`needs: check-version`): the whole `test.yml` workflow, reused through `on.workflow_call`.
-3. Job `release` (`needs: test`): install uv with `astral-sh/setup-uv`, run `uv build` for `app/` and for each `app/packages/<module-id>/`, all into `dist/`, then create the GitHub release of the tag with `gh release create` and attach every file in `dist/`, using `GITHUB_TOKEN` with `contents: write` on this job only.
+3. Job `release` (`needs: test`): install uv with `astral-sh/setup-uv`, run `uv build` for `app/` and for each `app/packages/<module-id>/`, all into `dist/`, then attach every file in `dist/` to the release of the tag, creating it when absent, with `GITHUB_TOKEN` and `contents: write` on this job only.
 
-- The packages are not published to PyPI (out of scope in [brief.md](brief.md)); the release wheels are the install source for a host without a checkout ([deployment/README.md](deployment/README.md#install-from-release-wheels)).
-- `gh release create` needs no third-party action beyond checkout and setup-uv.
-- Bump `version` in `app/pyproject.toml` and `app/src/mcp_gateway/__init__.py`, add a `CHANGELOG.md` section, and tag `v<version>`.
+- The packages are not published to PyPI (out of scope in [brief.md](brief.md)). The release files are a record of each version; the install runs from a clone, because the contract installs with the lockfile.
+- With nine packages, a release carries 18 files.
 
 ## Deployment
 
-The platform is the user's own host, as the stack decided: a Mac with launchd, or a Linux VPS with systemd and Cloudflare Tunnel for the claude.ai connector. Install natively with `uv sync --locked --no-dev --no-editable` in `app/` of a checkout. [deployment/README.md](deployment/README.md) is the runbook.
+The platform is the user's own host, as the stack decided: a Mac with a launchd agent, or a Linux host with a systemd user unit, listening on `127.0.0.1:8766` only. Install natively with `uv sync --locked --no-dev --no-editable` from `app/` of a clone into `~/agent-gateway`, beside any 0.5.0 install. [deployment/README.md](deployment/README.md) is the runbook.
 
 ## Taking blueprint fixes
 
-When the blueprint gets a fix, copy the changed files from the library repository into the matching path here (`src/` to `app/src/`, a module to `app/packages/<module-id>/`, a contract-test table to `tests/cases/<xxyy>/`), keep the path changes above, run the suite in Docker, and record the fix in `project.yaml` `based_on` and `CHANGELOG.md`.
+When the blueprint gets a fix, copy the changed files from the library repository into the matching path here (`src/` to `app/src/`, a module to `app/packages/<module-id>/`, a contract-test table to `tests/cases/<xxyy>/`), keep the path changes above, rewrite the local paths in `app/uv.lock` again when the blueprint's lockfile changed, run the suite in Docker, and record the fix in `project.yaml` `based_on` and `CHANGELOG.md`.
 
 ## Stack decisions
 
-Paths in the library repository `phamviet86/viets-programming`, under `stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/`:
+Paths in the library repository `phamviet86/viets-programming`, under `stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/`. ADR 0005 (Cloudflare Tunnel) is superseded by ADR 0023 and ADR 0016 (`gw-admin register`) by ADRs 0018 and 0023, so they are left out. ADR 0009 (delegation limits) is amended by ADR 0019, and ADR 0007 (12 tools) by ADR 0020.
 
 - `0001-python-and-fastmcp.md`
 - `0002-native-runtimes-on-the-gateway-host.md`
 - `0003-http-only-no-stdio.md`
 - `0004-api-keys-always-no-oauth.md`
-- `0005-cloudflare-tunnel-instead-of-caddy.md`
 - `0006-gateway-scope-excludes-git-and-file-transfer.md`
 - `0007-twelve-tools-with-cwd-and-allowed-roots.md`
 - `0008-sqlite-state-store.md`
@@ -105,6 +124,13 @@ Paths in the library repository `phamviet86/viets-programming`, under `stacks/07
 - `0013-unrestricted-workers-under-auto.md`
 - `0014-background-work-tracked-by-the-gateway.md`
 - `0015-codex-completion-message.md`
-- `0016-gw-admin-register.md`
+- `0017-gw-admin-setup-with-smoke-runs.md`
+- `0018-gw-admin-connect-per-client.md`
+- `0019-two-levels-peers-through-the-gateway.md`
+- `0020-simple-tool-set-named-after-the-agents.md`
+- `0021-background-jobs-by-default-with-wait.md`
+- `0022-split-the-job-and-team-engine-into-0203.md`
+- `0023-version-1-0-0-rebuild-and-gate-2-on-localhost.md`
+- `0024-runtime-management.md`
 
-The skeleton (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/skeleton.md`), the contracts (`system-design/contracts/`), and the blueprint's `features.md` hold the rest of the design.
+The skeleton (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/skeleton.md`), the system design overview (`system-design/overview.md`), the contracts (`system-design/contracts/`), and the blueprint's `features.md` hold the rest of the design.

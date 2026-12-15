@@ -1,255 +1,258 @@
 # Deploy mcp-agent-gateway
 
-Install the gateway natively on its host, run it as a service, publish it through Cloudflare Tunnel when the claude.ai connector needs it, and register each client. Use the [local host](#local-host-mac-or-linux-desktop) section for a Mac or a Linux desktop where the clients run on the same machine, and add the [VPS](#vps-with-cloudflare-tunnel) section for an always-on Linux host.
+Install gateway 1.0.0 natively on its host into `~/agent-gateway`, run it as a service on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. The host is a Mac with a launchd agent or a Linux machine with a systemd user unit. Version 1.0.0 installs beside a 0.5.0 gateway and never touches it.
 
-The facts below come from the stack documents of the library repository `phamviet86/viets-programming` (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/`: `skeleton.md` section Deployment, `system-design/flows/deployment-and-client-setup.md`, and the contracts 0401, 0805, and 0903). Steps those documents mark `unverified` keep the mark here. Library documents are named by their path in that repository.
+The facts below come from the stack documents of the library repository `phamviet86/viets-programming` (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/`: `system-design/flows/deployment-and-client-setup.md` and the contracts 0401 and 0903). Steps those documents mark `unverified` keep the mark here. Library documents are named by their path in that repository.
 
 ## Contents
 
 - [Before you start](#before-you-start)
-- [Local host: Mac or Linux desktop](#local-host-mac-or-linux-desktop)
-- [Install from release wheels](#install-from-release-wheels)
-- [Service on macOS: launchd](#service-on-macos-launchd)
-- [Service on Linux: systemd user unit](#service-on-linux-systemd-user-unit)
-- [VPS with Cloudflare Tunnel](#vps-with-cloudflare-tunnel)
-- [Register clients](#register-clients)
+- [Install identity](#install-identity)
+- [Install](#install)
+- [Service](#service)
+- [Connect clients](#connect-clients)
+- [Update the runtime CLIs](#update-the-runtime-clis)
 - [Upgrade and rollback](#upgrade-and-rollback)
+- [Move from 0.5.0](#move-from-050)
+- [Reach beyond the host](#reach-beyond-the-host)
 - [Release](#release)
 - [Done when](#done-when)
 - [If it fails](#if-it-fails)
 
 ## Before you start
 
-- Run every step as the user who owns the runtime CLI logins. All uv paths follow the home directory of the user that runs uv, so install and run the service as the same user. Source: library `13-developer-tools-and-workflow/1304-package-and-tool-management/installing-python-services-with-uv.md`, <https://docs.astral.sh/uv/reference/storage/>.
+- Run every step as the user who owns the runtime CLI logins, never as root. All uv paths follow the home directory of the user that runs uv, so install and run the service as the same user. Source: library `13-developer-tools-and-workflow/1304-package-and-tool-management/installing-python-services-with-uv.md`, <https://docs.astral.sh/uv/reference/storage/>.
 - Expect `uv --version` to print 0.13.15 or newer. Install uv with its standalone installer, pinned: `curl -LsSf https://astral.sh/uv/0.13.15/install.sh | sh`, or `brew install uv` on a Mac that uses Homebrew. <https://docs.astral.sh/uv/getting-started/installation/>
 - Expect `python3 --version` to be 3.13 or newer, or let uv provide Python 3.13 (`app/.python-version` pins it).
-- The gateway always runs natively, never in a container: a Mac login in the macOS Keychain leaves no file to mount (stack decision 2).
+- Install each runtime CLI natively and sign in with its normal login: `claude`, then `/login`; `codex login`; `agy`, then sign in. On a Mac the logins may sit in the Keychain.
+- The gateway always runs natively, never in a container: a Mac login in the macOS Keychain leaves no file to mount (stack ADR 0002).
+- Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
 
-## Local host: Mac or Linux desktop
+## Install identity
 
-1. Install each runtime CLI natively and sign in with its normal login: `claude`, then `/login`; `codex login`; `agy`, then sign in.
-2. Check each login: `claude auth status` exits 0; `codex login status` exits 0.
-3. Record each CLI's absolute path: `command -v claude codex agy`.
-4. Clone this repository into `~/mcp-agent-gateway`. Keep the checkout outside every folder you will list in `allowed_roots`.
-5. Install the production environment:
+Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 0903, "Install identity").
+
+| Item | 1.0.0 | 0.5.0, left untouched |
+| --- | --- | --- |
+| Install folder | `~/agent-gateway` | `~/mcp-gateway` or the 0.5.0 checkout |
+| Configuration file | `~/.config/agent-gateway/config.toml` (or under `$XDG_CONFIG_HOME`) | `~/.config/mcp-gateway/config.toml` |
+| Data folder | `~/.local/share/agent-gateway` (or under `$XDG_DATA_HOME`) | `~/.local/share/mcp-gateway` |
+| Default port | `8766` | `8765` |
+| launchd agent | `local.agent-gateway`, `~/Library/LaunchAgents/local.agent-gateway.plist` | `local.mcp-gateway` |
+| launchd logs | `~/Library/Logs/agent-gateway.out.log`, `~/Library/Logs/agent-gateway.err.log` | `~/Library/Logs/mcp-gateway.*.log` |
+| systemd user unit | `agent-gateway.service` | `mcp-gateway.service` |
+| MCP server name in clients | `agent-gateway` | `gateway` |
+| Codex key variable and file | `AGENT_GATEWAY_API_KEY`, `~/.config/agent-gateway/agent-gateway-codex.env` | `MCP_GATEWAY_API_KEY`, `~/.config/mcp-gateway/gateway-codex.env` |
+
+- Both versions name their commands `mcp-gateway` and `gw-admin`. Call each by its absolute path, such as `~/agent-gateway/.venv/bin/gw-admin`, and link neither into `~/.local/bin` while both installs exist.
+
+## Install
+
+1. Clone this repository, or update a clone, at the commit or tag to install. Keep the clone outside every folder you will list in `allowed_roots`.
 
    ```bash
-   cd ~/mcp-agent-gateway/app
-   uv sync --locked --no-dev --no-editable
+   git clone <repository-url> ~/src/mcp-agent-gateway
    ```
 
-   Expect `~/mcp-agent-gateway/app/.venv/bin/mcp-gateway` and `~/mcp-agent-gateway/app/.venv/bin/gw-admin` to exist. `--locked` fails when `uv.lock` and `pyproject.toml` disagree; `--no-dev` skips the test packages; `--no-editable` keeps the environment independent of the source tree. <https://docs.astral.sh/uv/concepts/projects/sync/>
-6. Write the configuration file. Run `mkdir -p ~/.config/mcp-gateway`, then copy `app/config.example.toml` to `~/.config/mcp-gateway/config.toml` (or `$XDG_CONFIG_HOME/mcp-gateway/config.toml`, or the path in `GW_CONFIG`). Set:
-   - `public_hostname = ""`.
-   - `allowed_roots` to the folders where clients may send work. Each entry is absolute, exists, and is neither `/` nor your home directory.
-   - Each `[runtimes.<name>]` `cli` to the absolute path from step 3. For a CLI that is not installed, set `enabled = false` in its table instead. Leave `approvals` out or set `"auto"` for unattended workers with your full user access; set `"cli"` to let each CLI's own configuration decide ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)).
-   - Every other key, with its default and validation, is in [docs/configuration.md](../docs/configuration.md).
-   - Keep the configuration folder and `data_dir` outside every allowed root; a `cwd` under them is refused with `cwd_not_allowed`.
-7. Check the installation:
+2. Install the production environment into `~/agent-gateway` from `app/` of the clone:
 
    ```bash
-   ~/mcp-agent-gateway/app/.venv/bin/mcp-gateway check
+   cd ~/src/mcp-agent-gateway/app
+   UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv" uv sync --locked --no-dev --no-editable
    ```
 
-   Expect exit code 0, one `ok` line each for config, database, and `notify_codex`, and one `ok runtime` line per runtime that ends with `approvals <mode>`. Set `notify_codex = false` to stop the completion messages to local Codex sessions.
-8. Install the service: [launchd](#service-on-macos-launchd) on macOS, [systemd](#service-on-linux-systemd-user-unit) on Linux.
-9. Register Claude Code and Codex with `gw-admin register claude` and `gw-admin register codex` ([gw-admin register](#gw-admin-register)). Each creates its own key and adds the gateway to the client; the key is never printed.
-10. For any other client, create a key with `gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once, and register it by hand ([Register clients](#register-clients)). Add `--scopes read` for a read-only client. Run `gw-admin key list` and expect a row per key with no secret. Never commit a key or a file that holds one; treat a key pasted into chat, a ticket, or a log as exposed and revoke it with `gw-admin key revoke <name>`.
+   Expect `~/agent-gateway/.venv/bin/mcp-gateway` and `~/agent-gateway/.venv/bin/gw-admin` to exist. `--locked` fails when `uv.lock` and `pyproject.toml` disagree; `--no-dev` skips the test packages; `--no-editable` installs every package into the environment, so it works without the clone. <https://docs.astral.sh/uv/concepts/projects/sync/>, <https://docs.astral.sh/uv/reference/environment/>
+3. Copy the service templates and the version records into the install folder:
 
-End state: `curl -s http://127.0.0.1:<port>/healthz` returns `{"status":"ok"}`, and `catalog` called from a registered client lists each signed-in runtime with its version, login status, and `approvals` mode.
+   ```bash
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/agent-gateway/
+   ```
 
-- Optionally link `~/mcp-agent-gateway/app/.venv/bin/gw-admin` into `~/.local/bin` for the operator's shell.
+   `gw-admin service install` reads the templates from `service/` of the folder that holds `.venv`.
+4. Set up the host, once per folder where clients may send work:
+
+   ```bash
+   ~/agent-gateway/.venv/bin/gw-admin setup --root ~/code --root ~/work
+   ```
+
+   It finds each CLI (the configured path, then `claude`, `codex`, `agy` on `PATH`), checks its login, runs the contract check per runtime (version, login, models, a smoke run, an interrupt, and the isolation of the gateway entries), records each result, and writes `~/.config/agent-gateway/config.toml` with mode `0600`. Expect exit code 0, one `pass <name> <version> approvals <mode>` line per working runtime, and a note on the vendors' terms. Fix each `fail <name> <reason>` line and run `setup` again. `--check` runs the checks and writes nothing. Each check spends a little model usage.
+5. Review the file: `approvals` is `"auto"` for every runtime by default, which runs each CLI unattended with your full user access ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)). Keep the configuration folder and the data folder outside every allowed root.
+6. Check the installation:
+
+   ```bash
+   ~/agent-gateway/.venv/bin/mcp-gateway check
+   ```
+
+   Expect exit code 0, one `ok` line each for `config`, `database`, and `notify_codex`, and one line per runtime that ends with `approvals <mode>`.
+7. Install the service ([Service](#service)), then connect the clients ([Connect clients](#connect-clients)).
+
+End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 8 tools of `agent-gateway`.
+
+- Running `uv sync` in `~/agent-gateway` instead of `app/` of the clone fails: the vendored packages under `app/packages/` resolve only inside the clone.
 - Keep the Mac logged in: whether a launchd agent reads Keychain logins with no console login is unverified (stack gap G4).
 
-## Install from release wheels
+## Service
 
-Use this route on a host without a checkout. Each GitHub release of this repository carries the sdist and wheel of `mcp-gateway` and of the seven vendored `gw-*` packages, which are not on PyPI. `mcp-gateway` depends on six of them at run time; `gw-testkit` is dev-only.
+Install, replace, or remove the service with one command each, as the user who runs the gateway:
 
-1. Download every `.whl` file of the release into one folder, for example `~/mcp-gateway-wheels/`.
-2. Install: `uv tool install --find-links ~/mcp-gateway-wheels mcp-gateway==<version>`.
-3. Expect `mcp-gateway --version` to print `mcp-gateway <version>`, then continue with step 6 of [Local host](#local-host-mac-or-linux-desktop), and use the tool's executable path (`command -v mcp-gateway`) in the service file.
+```bash
+~/agent-gateway/.venv/bin/gw-admin service install
+~/agent-gateway/.venv/bin/gw-admin service uninstall
+```
 
-- `uv tool install` resolves third-party dependencies anew from the version bounds in the packages; whether it honors a project's `uv.lock` is unverified. Use the checkout route when the lockfile must decide every version. Source: library `installing-python-services-with-uv.md`, <https://docs.astral.sh/uv/concepts/tools/>.
-- Installing from local wheels with `--find-links` is not shown on the uv pages the library read (unverified there). It worked in Docker with uv 0.13.15 on 2026-12-14 ([test-report.md](../test-report.md#counts)); it has not run on a Mac or a VPS.
+- `service install` renders `service/local.agent-gateway.plist.template` (macOS) or `service/agent-gateway.service.template` (Linux) with your home folder, the install folder, and a `PATH` that holds each configured CLI's folder; writes it to `~/Library/LaunchAgents/local.agent-gateway.plist` or `~/.config/systemd/user/agent-gateway.service`; loads it; and waits up to 15 seconds for `/healthz`. Exit 0 means the service answers. An existing 1.0.0 service file is unloaded and replaced; a 0.5.0 service file has another name and is never touched.
+- On Linux, `service install` prints `loginctl enable-linger <user>` when linger is off. Run it once, so the user manager starts at boot and stays after logout. <https://www.freedesktop.org/software/systemd/man/latest/loginctl.html>
+- `service uninstall` unloads and removes the service file and keeps the configuration file and the data folder.
+- Restart after a configuration change: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux.
+- Status: `launchctl print gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user status agent-gateway` on Linux.
+- Logs: `~/Library/Logs/agent-gateway.out.log` and `~/Library/Logs/agent-gateway.err.log` on macOS, which launchd does not rotate (unverified); `journalctl --user -u agent-gateway` on Linux (unverified).
+- The launchd agent sets `ExitTimeOut` to 40 seconds and the systemd unit `TimeoutStopSec=40` with `KillMode=control-group`, above the gateway's 30-second shutdown, so running jobs are interrupted and their process groups killed before the service manager kills the gateway. launchd's own default is "system-defined" per the launchd.plist(5) man page (unverified on a current Apple page). <https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html>
+- A service runs no login shell. When a runtime CLI is a Node script, the folder of `node` must be on the service `PATH`; edit the service file by hand when `service install` did not add it.
+- Fallback when user units are unavailable on Linux: a system unit with `User=<user>`; the CLIs must then be logged in under that user.
 
-## Service on macOS: launchd
+## Connect clients
 
-A per-user launch agent, because the user's login keychain unlocks with that user's login.
+Every client sends `Authorization: Bearer <key>`. Each connection is a new client with its own key, the `simple` tool set unless `--tools full`, and peers on unless `--no-peers`. One key reaches every enabled runtime.
 
-1. Copy `app/service/local.mcp-gateway.plist.template` to `~/Library/LaunchAgents/local.mcp-gateway.plist`.
-2. Replace `{{HOME}}` with your home folder (for example `/Users/me`) and `{{PROJECT_DIR}}` with the `app/` folder of the checkout (for example `/Users/me/mcp-agent-gateway/app`). Add the folder that holds `node` to `PATH` when a runtime CLI is a Node script, because a service runs no login shell.
-3. Load the agent: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mcp-gateway.plist`.
-4. Restart it after a change: `launchctl kickstart -k gui/$(id -u)/local.mcp-gateway`. After editing the plist, run `launchctl bootout gui/$(id -u)/local.mcp-gateway`, then `bootstrap` again.
-5. Read logs in `~/Library/Logs/mcp-gateway.out.log` and `~/Library/Logs/mcp-gateway.err.log`; launchd does not rotate them (unverified).
+### gw-admin connect
 
-- The template sets `ExitTimeOut` to 40 seconds: on stop, launchd waits that long between SIGTERM and SIGKILL, longer than the gateway's 30-second shutdown, so running jobs are interrupted and their process groups killed before launchd kills the gateway. The launchd.plist(5) man page calls launchd's own default "system-defined"; the often-quoted 20 seconds appears on no current Apple page found. Source: an unofficial mirror of that man page, <https://keith.github.io/xcode-man-pages/launchd.plist.5.html> (unverified against a current Apple page).
-- The `launchctl` forms come from `man 1 launchctl` on macOS (unverified: no Apple-hosted page was reachable). Source: library `01-computing-foundations/0103-operating-systems-and-computer-architecture/running-a-native-background-service-as-the-user.md`; launchd jobs: <https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html>.
-- Whether launchd kills the rest of a job's process group after the main process exits is unverified; the gateway's own SIGTERM handler kills each job group.
+On the gateway host, in a terminal of your own, not inside a Claude Code session:
 
-## Service on Linux: systemd user unit
+```bash
+~/agent-gateway/.venv/bin/gw-admin connect claude-code --dry-run   # print the steps, key redacted
+~/agent-gateway/.venv/bin/gw-admin connect claude-code             # key "claude-code", server "agent-gateway", user scope
+~/agent-gateway/.venv/bin/gw-admin connect codex                   # key "codex", env file + codex mcp add
+```
 
-A systemd user unit with linger, so the service runs as the user who owns the CLI logins and survives logout.
+- Claude Code: the command runs `claude mcp get agent-gateway` first and stops on an existing entry, then `claude mcp add-json --scope user agent-gateway -` with the JSON on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
+- Codex: the command writes `~/.config/agent-gateway/agent-gateway-codex.env` (mode `0600`) with `export AGENT_GATEWAY_API_KEY=<key>` and runs `codex mcp add agent-gateway --url http://127.0.0.1:8766/mcp --bearer-token-env-var AGENT_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell. A Codex started from a desktop app reads no shell profile, so it does not get the key this way. <https://learn.chatgpt.com/docs/extend/mcp>
+- Inside a Claude Code session (`CLAUDECODE=1`), `connect claude-code` exits 2 with a hint and creates no key, because `claude mcp add-json ... -` refuses stdin there. `--dry-run` works anywhere.
+- Options: `--name`, `--principal`, `--scopes`, `--tools simple|full`, `--no-peers`, `--url`, `--server-name`, `--cli`, `--env-var`, `--replace`, `--dry-run`.
+- To connect again, pass a new `--name`: `connect codex --name codex-2` replaces the Codex entry, and `connect claude-code --name claude-2 --replace` removes and re-adds the Claude Code entry. Once the client accepts the new key, `gw-admin` revokes the earlier key of the same client and server name and prints its key id. A failed client command revokes the new key and restores the earlier env file.
+- Both commands act only on `agent-gateway`. The 0.5.0 entry `gateway`, its env file, and its keys stay as they are.
+- Check: `claude mcp get agent-gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `agent-gateway` (and, unchanged, `gateway`); each client lists the 8 tools of `agent-gateway` and answers `runtimes`.
 
-1. Copy `app/service/mcp-gateway.service.template` to `~/.config/systemd/user/mcp-gateway.service`.
-2. Replace `{{HOME}}` (for example `/home/me`) and `{{PROJECT_DIR}}` (for example `/home/me/mcp-agent-gateway/app`).
-3. Run `loginctl enable-linger <user>` once, so the user manager starts at boot and stays after logout. <https://www.freedesktop.org/software/systemd/man/latest/loginctl.html>
-4. Run `systemctl --user daemon-reload`, then `systemctl --user enable --now mcp-gateway` (the `systemctl --user` forms and `WantedBy=default.target` are unverified in the library).
-5. Read logs with `journalctl --user -u mcp-gateway` (unverified).
+### claude.ai connector
 
-- `Restart=on-failure` restarts the gateway after a crash. <https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html>
-- `KillMode=control-group` kills every remaining process of the unit on stop, and `TimeoutStopSec=40` stays above the gateway's 30-second shutdown. <https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html>
-- Fallback when user units are unavailable: a system unit with `User=<user>`; the CLIs must then be logged in under that user.
+claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that the host's own front proxy serves ([Reach beyond the host](#reach-beyond-the-host)).
 
-## VPS with Cloudflare Tunnel
+1. On the gateway host, in a terminal, run `~/agent-gateway/.venv/bin/gw-admin connect claude-ai --url https://<public host>/mcp`. It refuses a missing URL, `http://`, `127.0.0.1`, and `localhost`, and prints the form values: name `agent-gateway`, the URL, authentication "Static headers", header `Authorization`, value `Bearer <key>`.
+2. In claude.ai, add a custom connector with those values, then clear the key from the terminal scrollback.
+3. Open a chat, enable the connector, and ask it to list its tools. Expect the 8 tools.
 
-A Linux VPS that serves the claude.ai connector and clients on any machine. Claude connects to a remote MCP server from Anthropic's cloud, not from your device, so the connector needs public HTTPS. <https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp>
+- claude.ai cannot edit connector authentication: to change the key, run `connect claude-ai` again, remove the connector, and add it again; the new key revokes the earlier one. <https://claude.com/docs/connectors/building/authentication>
+- On Team and Enterprise plans every member shares that key; add `--principal team` when members must not see the owner's sessions.
+- The connector path is untested live until case `T0401-32` runs.
 
-1. Do steps 1 to 7 of [Local host](#local-host-mac-or-linux-desktop) on the VPS as the service user, with `public_hostname = "<domain>"`. Over SSH, use the CLIs' headless logins, such as `codex login --device-auth`.
-2. Install the [systemd user unit](#service-on-linux-systemd-user-unit).
-3. Block inbound traffic on `<port>` in the host firewall; outbound stays open.
-4. Install `cloudflared` (the library covers 2026.12.0; record the installed version and its autoupdate policy in this file when you deploy). <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/>
-5. Create a locally-managed named tunnel and route the hostname. <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/>
+### Manual entries
+
+For other clients, other scopes, and other machines. Create a key with `~/agent-gateway/.venv/bin/gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once; add `--scopes read` for a read-only client or `--tools full` for the 12 tools. Supply the key in the variable `GW_API_KEY`, never as a literal value in a committed file.
+
+- Claude Code: `claude mcp add --transport http --scope user agent-gateway http://127.0.0.1:8766/mcp --header 'Authorization: Bearer ${GW_API_KEY}'`, or an entry with `"type": "http"`, the URL, and `"headers": {"Authorization": "Bearer ${GW_API_KEY}"}` in a project's `.mcp.json`. Whether `claude mcp add --header` expands `${VAR}` at add time is unverified; confirm with `claude mcp get agent-gateway`.
+- Codex: a table `[mcp_servers.agent-gateway]` with `url = "http://127.0.0.1:8766/mcp"` and `bearer_token_env_var = "GW_API_KEY"` in `~/.codex/config.toml`. Name the entry `agent-gateway` and keep it out of project `.codex/config.toml` files, so Codex workers turn it off and never hold its key.
+- Antigravity: `agy mcp add --type http -H "Authorization: Bearer $GW_API_KEY" gw-local http://127.0.0.1:8766/mcp`. This stores the expanded key in `~/.gemini/config/mcp_config.json`; keep that file out of every repository. Whether `agy acp` workers load these entries is unverified, and the gateway cannot turn them off, so prefer no gateway entry in Antigravity's own configuration on the gateway host.
+- VS Code: register an HTTP MCP server with the URL and an `Authorization: Bearer` header; the exact entry format is unverified, so read VS Code's official MCP configuration page first.
+- Run `gw-admin key list` and expect a row per key with no secret. Treat a key pasted into chat, a ticket, or a log as exposed and revoke it with `gw-admin key revoke <name>`.
+
+## Update the runtime CLIs
+
+Claude Code and the Antigravity CLI update themselves by default, and a new CLI version can break an adapter. The gateway checks each new version before its first job; this procedure updates a CLI on purpose.
+
+1. See each CLI's version and contract state: call the `runtimes` tool from a client, or run:
 
    ```bash
-   cloudflared tunnel login
-   cloudflared tunnel create mcp-gateway
-   cloudflared tunnel route dns mcp-gateway <domain>
+   ~/agent-gateway/.venv/bin/gw-admin runtimes check all
    ```
 
-6. Write `/home/<user>/.cloudflared/config.yml`, set the credentials file to mode `0600`, and remove `cert.pem` from the VPS (keep it only where tunnels are administered). Set `httpHostHeader` explicitly, because which `Host` the origin gets when it is empty is unverified; end with the catch-all rule. <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/>
+2. Update one runtime or all, as the user who owns the gateway, never as root:
 
-   ```yaml
-   tunnel: <tunnel-uuid>
-   credentials-file: /home/<user>/.cloudflared/<tunnel-uuid>.json
-   ingress:
-     - hostname: <domain>
-       service: http://127.0.0.1:<port>
-       originRequest:
-         httpHostHeader: <domain>
-     - service: http_status:404
+   ```bash
+   ~/agent-gateway/.venv/bin/gw-admin runtimes update all
    ```
 
-7. Validate it with `cloudflared tunnel ingress validate`, then install the service with `sudo cloudflared --config /home/<user>/.cloudflared/config.yml service install` (under `sudo`, `$HOME` is `/root`) and start it. <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/linux/>
-8. Turn Bot Fight Mode off for the zone, or use Super Bot Fight Mode with a WAF Skip rule scoped to host `<domain>` and paths that start with `/mcp`; Bot Fight Mode cannot be bypassed by a Skip rule. <https://developers.cloudflare.com/bots/get-started/bot-fight-mode/>, <https://developers.cloudflare.com/waf/custom-rules/skip/>
-9. From another machine, run `curl -s -o /dev/null -w '%{http_code}' -X POST https://<domain>/mcp`. Expect `401`.
-10. Create the connector key: `gw-admin key create --name claude-ai`. On Team and Enterprise plans every member shares it; add `--principal team` when members must not see the owner's sessions.
-11. Add the account connector and register remote clients ([Register clients](#register-clients)).
-12. Run checks C1 to C4 and record each result in [test-report.md](../test-report.md):
-    - C1, streaming timeouts: behind Cloudflare's proxy the default read timeout is 125 seconds, then error 524; whether this applies to tunnel traffic and long SSE responses is unverified. Long jobs already return a receipt and are polled with `result`. <https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/>
-    - C2, bot protection: a request the edge blocks shows a 403 or 429 that the gateway never logged; compare the zone's Security events with the gateway's audit log (unverified whether default bot settings block Anthropic).
-    - C3, headers: whether `cloudflared` passes `Authorization` unchanged and which `Host` it sends is unverified.
-    - C4, address check: whether a tunnel hostname passes Claude's public IPv4 check is inferred, not stated by either vendor (unverified).
+   For each runtime it refuses new jobs (`runtime_updating`), waits up to `--timeout` seconds (default 600) for running jobs (`--force` stops them), prints and runs the vendor's update command for the detected install method, and runs the contract check. When the install method is unknown, it prints the vendor's commands and runs nothing: run the one that fits your install, or pass `--method <method>`.
+3. Expect exit code 0, a `<runtime>: version <before> -> <after>` line, and `contract ok` per runtime. On `contract failed at <step>`, the gateway refuses that runtime's jobs: roll the CLI back with the vendor's method, or wait for a fixed adapter, then run `gw-admin runtimes check <runtime>`.
 
-End state: `https://<domain>/healthz` returns 200, the claude.ai connector lists the 12 tools, and checks C1 to C4 are recorded.
+End state: `gw-admin runtimes check all` exits 0, and `runtimes` shows `contract_state: "ok"` on the new version of each runtime.
 
-- Never commit the tunnel credentials file or `cert.pem`. The credentials file does not expire and works as a token for its tunnel.
-
-## Register clients
-
-Every entry sends `Authorization: Bearer <key>`, with the key supplied by the user in the variable `GW_API_KEY` (never the literal key in a committed file). Use `http://127.0.0.1:<port>/mcp` on the gateway's own host and `https://<domain>/mcp` from any other machine. Name the local entry `gw-local` and the VPS entry `gw-vps`, and issue a separate key per registration.
-
-### gw-admin register
-
-Recommended for Claude Code and Codex on the gateway host. Run as the user who runs the clients:
-
-```bash
-~/mcp-agent-gateway/app/.venv/bin/gw-admin register claude --dry-run   # print the steps, key redacted
-~/mcp-agent-gateway/app/.venv/bin/gw-admin register claude
-~/mcp-agent-gateway/app/.venv/bin/gw-admin register codex
-```
-
-- Claude Code: creates key `claude` and runs `claude mcp add-json --scope user gateway -` with `{"type": "http", "url": "http://127.0.0.1:<port>/mcp", "headers": {"Authorization": "Bearer <key>"}}` on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
-- Codex: creates key `codex`, writes `~/.config/mcp-gateway/gateway-codex.env` with mode `0600` and the line `export MCP_GATEWAY_API_KEY=<key>`, and runs `codex mcp add gateway --url http://127.0.0.1:<port>/mcp --bearer-token-env-var MCP_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell; Codex started from a desktop app reads no shell profile, so it does not get the key this way. <https://learn.chatgpt.com/docs/cli/reference>
-- Options: `--name`, `--principal`, `--scopes`, `--url` (for example `https://<domain>/mcp`), `--server-name`, `--cli`, `--env-var`, `--replace`, `--dry-run`.
-- A failed client command revokes the new key and exits 1. A failed Codex registration restores the earlier env file (it is removed only when none existed). An active key with the same name stops the command; pass `--name` or revoke the old key.
-- Claude Code: before it creates a key, the command runs `claude mcp get <server-name>` and stops on an existing entry unless you pass `--replace`, which runs `claude mcp remove --scope user <server-name>` first. Codex replaces an existing entry of the same name.
-- Re-registration: each key records its entry (`<client>:<server-name>`). Registering the same client and server name again revokes the earlier key once the client accepts the new key, so no key stays active without a client.
-- Claude Code session: `gw-admin register claude` exits 2 before it creates a key when `CLAUDECODE=1`, because `claude mcp add-json ... -` refuses stdin there. Run it in your own terminal; `--dry-run` works anywhere.
-- Check: `claude mcp get gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `gateway`; `catalog` answers from each client.
-
-### Claude Code
-
-```bash
-claude mcp add --transport http --scope user gw-local http://127.0.0.1:<port>/mcp \
-  --header 'Authorization: Bearer ${GW_API_KEY}'
-```
-
-Or, in a project's `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "gw-vps": {
-      "type": "http",
-      "url": "https://<domain>/mcp",
-      "headers": {"Authorization": "Bearer ${GW_API_KEY}"}
-    }
-  }
-}
-```
-
-- `--scope user` writes `~/.claude.json`; `--scope project` writes `.mcp.json` at the repository root; `${VAR}` expands in `url` and `headers` of `.mcp.json`. The Code tab of Claude Desktop uses the same files.
-- Whether `claude mcp add --header` expands `${VAR}` at add time is unverified; confirm with `claude mcp get gw-local`.
-
-### Codex
-
-```toml
-[mcp_servers.gw-local]
-url = "http://127.0.0.1:<port>/mcp"
-bearer_token_env_var = "GW_API_KEY"
-```
-
-Put the table in `~/.codex/config.toml` or a trusted project's `.codex/config.toml`.
-
-### claude.ai account connector (VPS only)
-
-1. In claude.ai, open Customize, Connectors, Add custom connector.
-2. Set the URL to `https://<domain>/mcp`, Sign-in method to "API key", paste the `claude-ai` key, and choose "Authorization: Bearer" under Send as.
-3. Open a chat, enable the connector, and ask for `catalog`. Expect the runtime list.
-
-- The form's wording changed between 2026-12-12 and 2026-12-13; re-read the live form before following these steps. <https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp>
-- Claude rejects hostnames that resolve to loopback or private addresses and drops `Authorization` on redirects, so register the final URL.
-- The connector serves claude.ai web, the phone app, and Claude Desktop through the account.
-
-### Antigravity and VS Code
-
-- Antigravity: `agy mcp add --type http -H "Authorization: Bearer $GW_API_KEY" gw-local http://127.0.0.1:<port>/mcp`. This stores the expanded key in `~/.gemini/config/mcp_config.json`; keep that file out of every repository.
-- VS Code: register an HTTP MCP server with the URL and an `Authorization: Bearer` header; the exact entry format is unverified, so read VS Code's official MCP configuration page first.
+- To keep a CLI from changing between checks, turn its auto-update off with the vendor's setting; otherwise the check before the next job catches the change. Source: library `09-artificial-intelligence/0903-ai-agents-and-tool-protocols/driving-coding-agent-runtimes.md`, section "Update commands and auto-update".
+- Set `[runtimes].daily_check = true` to add one check per runtime a day.
 
 ## Upgrade and rollback
 
-1. Pause and wait for running jobs when they matter: `gw-admin pause`, then `gw-admin status`. A restart fails every running job with `gateway_restart`.
-2. Run `git pull` (or check out the release tag) in `~/mcp-agent-gateway`.
-3. Run `uv sync --locked --no-dev --no-editable` in `~/mcp-agent-gateway/app`.
-4. Run `.venv/bin/mcp-gateway check`; expect exit code 0.
-5. Restart: `launchctl kickstart -k gui/$(id -u)/local.mcp-gateway` on macOS, `systemctl --user restart mcp-gateway` on Linux.
+Upgrade a 1.0.x install to a later 1.x version. A 0.x install is never upgraded; see [Move from 0.5.0](#move-from-050).
+
+1. Pause and wait for running jobs when they matter: `~/agent-gateway/.venv/bin/gw-admin pause`, then `gw-admin status`. A restart fails every running job with `gateway_restart`.
+2. Update the clone: `git -C ~/src/mcp-agent-gateway pull`, or check out the release tag.
+3. Sync with a reinstall of the 8 local packages, because their version stays the same between builds and a plain sync keeps the installed code:
+
+   ```bash
+   cd ~/src/mcp-agent-gateway/app
+   UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv" uv sync --locked --no-dev --no-editable \
+     --reinstall-package mcp-gateway --reinstall-package gw-jobs --reinstall-package gw-store \
+     --reinstall-package gw-auth --reinstall-package gw-tooling --reinstall-package gw-runtime-claude \
+     --reinstall-package gw-runtime-codex --reinstall-package gw-runtime-antigravity
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/agent-gateway/
+   ```
+
+4. Run `~/agent-gateway/.venv/bin/mcp-gateway check`; expect exit code 0.
+5. Restart: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux. A new migration runs at start, after a `gateway-pre-migrate-*.db` backup in the data folder.
 6. Run `gw-admin resume` if you paused in step 1.
 
-- Roll back by checking out the previous tag and repeating steps 3 to 5. <https://docs.astral.sh/uv/concepts/projects/sync/>
-- Upgrade the runtime CLIs with their own commands (`claude update`, `agy update`, the Codex package manager), then run `mcp-gateway check`.
+- Roll back by checking out the previous tag in the clone and repeating steps 3 to 5. A database already migrated forward stays at its version; when the older code cannot open it, stop the service and restore the `gateway-pre-migrate-*.db` backup (unverified: no test covers a rollback across a migration). <https://docs.astral.sh/uv/concepts/projects/sync/>
+
+## Move from 0.5.0
+
+1.0.0 is a new install with its own names (see [Install identity](#install-identity)); nothing carries over from 0.5.0.
+
+1. Leave the 0.5.0 gateway running. Do [Install](#install), [Service](#service), and [Connect clients](#connect-clients) for 1.0.0. Expect both gateways to answer: 0.5.0 on 8765, 1.0.0 on 8766.
+2. Note the changes a 0.5.0 user meets:
+   - The client tools come from `agent-gateway` (Claude Code: `mcp__agent-gateway__<tool>`), next to the 0.5.0 `gateway` tools.
+   - New keys get the simple tools; create a key with `--tools full` for the 12 tools of 0.5.0.
+   - `gw-admin register` is gone; use `gw-admin connect`.
+   - Codex reads `AGENT_GATEWAY_API_KEY`; add the new profile line from `connect codex` and keep or drop the 0.5.0 line.
+   - Delegation by depth is gone: workers start peers in their team, within the team limits.
+   - 0.5.0 sessions, jobs, and keys stay in the 0.5.0 database; 1.0.0 starts empty.
+3. Retiring 0.5.0 is a separate decision. When you make it, remove its service, client entries (`gateway`), env file, and folders with the 0.5.0 commands; 1.0.0 never does.
+
+## Reach beyond the host
+
+The gateway serves `127.0.0.1` only. Exposing it to other machines or to the claude.ai connector is the host's job, outside this project.
+
+- Put a tunnel or reverse proxy in front that terminates HTTPS, sends `Host: <public_hostname>`, and forwards `Authorization` unchanged.
+- Set `public_hostname` in the configuration file to that host name, then restart the service.
+- Keep inbound traffic on the port blocked in the host firewall; the front proxy reaches the gateway on `127.0.0.1`.
+- Allow responses held open for up to 110 seconds, with an SSE comment every `keepalive_s` seconds, for `wait` and task results.
+- Check from another machine: `curl -s -o /dev/null -w '%{http_code}' -X POST https://<public host>/mcp` prints `401`.
 
 ## Release
 
-1. Bump `version` in `app/pyproject.toml` and `__version__` in `app/src/mcp_gateway/__init__.py`, and rename `## Unreleased` in `CHANGELOG.md` to `## <version> - <date>`; push to `main` and wait for the `test` workflow to pass.
-2. Create the tag `v<version>` in one of two ways, from an account that may push tags:
+The user creates each release; agents do not push tags.
+
+1. Bump `version` in `app/pyproject.toml` and `__version__` in `app/src/mcp_gateway/__init__.py`, and give `CHANGELOG.md` a `## <version> - <date>` section; push to `main` and wait for the `test` workflow to pass. For 1.0.0 these are already in place.
+2. Run "Checklist before publishing" of the library document `13-developer-tools-and-workflow/1305-technical-documentation/github-repository-documentation.md`.
+3. Create the tag `v<version>` in one of two ways, from an account that may push tags:
    - Run `git tag -a v<version> -m "mcp-gateway <version>"`, then `git push origin v<version>`.
    - Or on the repository page, open Releases, choose "Draft a new release", type the new tag `v<version>` on `main`, and publish.
-3. The `release` workflow checks the versions, runs the tests, builds the sdists and wheels, and attaches them to the release (creating it for a pushed tag). Expect 16 files on the release page.
+4. The `release` workflow checks the versions, runs the tests, builds the sdists and wheels, and attaches them to the release (creating it for a pushed tag). Expect 18 files on the release page: an sdist and a wheel each for `mcp-gateway` and the 8 vendored packages.
 
 - The workflow creates the release with `gh release create --generate-notes`. Generated notes list merged pull requests, so with direct pushes to `main` they hold little more than the full-changelog link; `CHANGELOG.md` is the record of changes. <https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes>
+- The release files record the version. Install from a clone, as above, so `uv.lock` decides every version.
 
 ## Done when
 
-- Local host: `mcp-gateway check` exits 0, `/healthz` returns `{"status":"ok"}`, and Claude Code and Codex each call `catalog`, `assign` a small job, and read it with `result` (case `T0602-50`, not yet run with real clients).
-- VPS: also cases `T0805-05` to `T0805-09`, `T0401-17`, and checks C1 to C4 pass and are recorded in [test-report.md](../test-report.md).
+- `mcp-gateway check` exits 0, `/healthz` returns `{"status":"ok"}` on port 8766, and the 0.5.0 gateway, when present, still answers on its own port (case `T0903-21`).
+- `gw-admin setup` passed each signed-in runtime (case `T0903-19`), and `gw-admin runtimes check all` exits 0.
+- Claude Code and Codex, each connected with `gw-admin connect`, list the 8 tools, start a job with a runtime tool, and collect it with `wait` (case `T0602-50`).
+- With a front proxy that the host provides, the claude.ai connector lists the 8 tools (cases `T0401-17` and `T0401-32`).
 
 ## If it fails
 
-The common install and service failures are below; [docs/troubleshooting.md](../docs/troubleshooting.md) lists every symptom, including client registration and job errors.
+The common install and service failures are below; [docs/troubleshooting.md](../docs/troubleshooting.md) lists every symptom, including client connection, runtime, and job errors.
 
-- `mcp-gateway check` exits 2: a configuration key is wrong; the message names the key. Fix it in the configuration file.
-- A runtime line is missing or fails: the `cli` path does not exist or the CLI is not logged in; rerun steps 2 and 3 of [Local host](#local-host-mac-or-linux-desktop).
-- `assign` answers `cwd_not_allowed`: the folder is outside `allowed_roots`, or under the configuration or data folder.
-- Every job ends `needs_input` under `approvals = "cli"`: allow writes and commands in each CLI's own configuration, or switch that runtime to `"auto"`.
-- The connector gets 403 or 429 that the gateway did not log: the Cloudflare edge blocked it; see step 8 of the VPS section.
-- A key leaked: run `gw-admin key revoke <name>` and create a new one.
+- `uv sync` cannot find a `gw-*` package: the sync ran outside `app/` of the clone.
+- `gw-admin setup` prints `fail <name> <reason>`: install or sign in to that CLI as the service user, then run `setup` again.
+- `mcp-gateway check` exits 2: a configuration key is wrong; the message names it.
+- `gw-admin service install` times out: read the log path it prints; a port in use means another program holds `port`.
+- A runtime works in a terminal but not in the service: the service `PATH` lacks a folder the CLI needs.
+- A key leaked: run `gw-admin key revoke <name>` and connect the client again.

@@ -1,25 +1,36 @@
-# mcp-gateway configuration (contract 0903). Copy to $GW_CONFIG, $XDG_CONFIG_HOME/mcp-gateway/config.toml,
-# or ~/.config/mcp-gateway/config.toml and fill in the paths. This file holds no secret.
-port = 8765                          # listener is always 127.0.0.1:<port>
-public_hostname = ""                 # "<domain>" on the VPS deployment; empty on a local host
+# agent-gateway 1.0.0 configuration (contract 0903, Install identity). Copy to $GW_CONFIG,
+# $XDG_CONFIG_HOME/agent-gateway/config.toml, or ~/.config/agent-gateway/config.toml and fill in the paths.
+# This file holds no secret. A 0.5.0 install keeps its own ~/.config/mcp-gateway/config.toml and port 8765.
+port = 8766                          # listener is always 127.0.0.1:<port>
+public_hostname = ""                 # Host that a front proxy on the host sends; empty when none
 allowed_origins = []                 # a present Origin must be listed; absent Origin passes
 allowed_roots = ["/Users/me/code"]   # cwd must lie under one of these; keep this file's folder and data_dir outside them
-data_dir = ""                        # empty: $XDG_DATA_HOME/mcp-gateway or ~/.local/share/mcp-gateway
+data_dir = ""                        # empty: $XDG_DATA_HOME/agent-gateway or ~/.local/share/agent-gateway
 keepalive_s = 15                     # SSE comment interval; 0 only for check C1
 # notify_codex (decision 16): when an interactive Codex session assigns a top-level job over 127.0.0.1,
 # run "<[runtimes.codex].cli> queue --thread <id> --message ..." once after the job is done, needs_input, or
 # failed. Needs [runtimes.codex].cli to be an executable file, even with enabled = false. Default true.
 notify_codex = true
 
+
+# gw-admin setup --root <folder> writes allowed_roots and the [runtimes.*] tables after a smoke run of each
+# runtime, keeping every other value. There is no [public] table: `gw-admin connect claude-ai --url <https URL>`
+# takes the public address that the host's own tunnel or reverse proxy provides.
+
+[peers]
+enabled = true                       # false: no worker gets a capability token or gateway tools
+
+# Team limits (contract 0203, Team limits). A team is one client session; peers are jobs that its workers
+# start through the gateway, one level deep. The 0.5.0 keys depth, fanout, concurrent_per_root, and
+# root_budget_s are ignored with a warning.
 [limits]
-depth = 2
-fanout = 4
-concurrent_per_root = 8
+peer_jobs_per_hour = 12              # peer jobs per team in a rolling hour; client jobs do not count
+concurrent_per_team = 8              # queued and running jobs per team, client jobs included
 job_timeout_s = 3600
-root_budget_s = 7200
+chain_budget_s = 7200                # wall-clock budget of a client job and the peers its worker starts
 max_running = 4
 calls_per_min = 60
-assign_per_min = 10
+assign_per_min = 10                  # assign and the runtime tools together
 
 [results]
 ttl_s = 604800
@@ -37,6 +48,12 @@ audit_retention_days = 90
 #            answers each permission prompt with allow, codex runs with approvalPolicy "never" and sandbox
 #            "danger-full-access" and accepts every approval request, antigravity selects "allow once" or
 #            else "allow always". Only your own CLI deny rules can still stop an action.
+
+# Contract checks (ADR 0024): before the first job on a new CLI version the gateway checks that runtime once and
+# refuses its jobs while the check fails; `gw-admin runtimes check` and `gw-admin runtimes update` run it by hand.
+# daily_check = true also checks each enabled runtime once a day. Default false.
+[runtimes]
+daily_check = false
 
 # The table order sets the default runtime for assign.
 [runtimes.claude]

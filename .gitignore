@@ -12,3 +12,7 @@ __pycache__/
 data/
 secrets/
 key.env
+extra-ca/
+*.db
+*.db-wal
+*.db-shm

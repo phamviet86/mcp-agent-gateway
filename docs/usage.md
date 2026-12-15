@@ -1,63 +1,68 @@
 # Use the gateway
 
-Hand coding jobs from your MCP client (Claude Code, Codex, Claude Desktop, or the claude.ai connector) to the `claude`, `codex`, and `agy` CLIs on the gateway host, follow them, and collect their answers. This page assumes the gateway runs and your client is registered ([README.md](../README.md#quick-start)). Exact parameters are in [tools.md](tools.md).
+Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to the `claude`, `codex`, and `agy` CLIs on the gateway host, follow them, and collect their answers. This page assumes the gateway runs and your client is connected as `agent-gateway` ([README.md](../README.md#quick-start)). Exact parameters are in [tools.md](tools.md).
 
 ## Contents
 
+- [Teams, workers, and labels](#teams-workers-and-labels)
 - [The core loop](#the-core-loop)
 - [Example prompts](#example-prompts)
 - [Job states](#job-states)
 - [Answer a job that needs input](#answer-a-job-that-needs-input)
+- [Peers](#peers)
 - [Background work](#background-work)
 - [Codex completion messages](#codex-completion-messages)
-- [Lead and worker delegation](#lead-and-worker-delegation)
+- [Runtime versions and contract checks](#runtime-versions-and-contract-checks)
+- [The full tool set](#the-full-tool-set)
 - [Stop everything](#stop-everything)
+
+## Teams, workers, and labels
+
+- Each API key is one client, with a number. `gw-admin connect` gives each client its own key.
+- Each conversation of that client is one team, labelled `<client>.<team>`, such as `1.2`. The first runtime-tool call of a conversation opens the team; pass `team` in every later call so the jobs stay together.
+- Each runtime CLI session is one worker; its jobs are labelled `<team>/<job>`, such as `1.2/3`. Job numbers are never reused within a team.
+- The client is the team leader: it assigns work, and its workers may start peers of another runtime in the same team.
+- The simple tools see only your own teams. A second conversation does not see the first one's jobs unless it names `team`.
 
 ## The core loop
 
-1. Check what is available: call `catalog`. Expect each runtime with `disabled: false`, its models and efforts, and its `approvals` mode.
-2. Start a job: call `assign` with `text`, a session `name`, and an absolute `cwd` under `allowed_roots`. Add `runtime`, `model`, or `effort` to choose; otherwise the first enabled runtime and its defaults apply. Expect a receipt with `state: "queued"` within seconds.
-3. Follow it: call `result` with the `job` id from the receipt, or with the session name, until `state` is `done`, `needs_input`, `failed`, or `interrupted`. `result` never waits, so poll at intervals; `list` shows all your sessions with their state.
-4. Correct it while it runs: call `steer` with the session and a message (`claude` and `codex` only). To stop it, call `interrupt` with the session; descendant jobs stop too unless `cascade` is `false`.
-5. Read what happened: call `transcript` with the session for its messages, commands, file changes, and permission events; page with `since` set to the previous `next`.
-6. Continue the same conversation: call `assign` again with `session` set to the name or id and the new `text`. The runtime resumes its own session; the new job queues behind a running one.
-7. Tidy up: `archive` hides an idle session (a later follow-up restores it), `delete` removes it with its jobs and events (never the files in `cwd`), and `prune` archives every session idle longer than `older_than` hours (default 24).
+1. Check what is available: call `runtimes`. Expect each runtime with `disabled: false`, `contract_state: "ok"`, its models and efforts, and its `approvals` mode.
+2. Start a job: call the runtime tool (`claude`, `codex`, or `antigravity`) with `task`, a session `name`, and an absolute `cwd` under `allowed_roots`. Add `model` or `effort` to choose; otherwise the runtime's defaults apply. Expect a receipt with `state: "queued"`, a `label`, and a `team` at once.
+3. Wait or work on: call `wait` with the job ids or the `team` to block for up to 110 seconds per call, or keep working and call `status` with the `job` or `team` later.
+4. Read the answer: the job record's `answer` holds the worker's final message once `state` is `done`.
+5. Continue or correct: call `reply` with the `job` or `session` and new text. While the job runs on `claude` or `codex`, the text steers the running turn; otherwise it starts a follow-up in the same conversation.
+6. Stop: call `stop` with a `job`, or with the `team` to stop every queued and running job of the team.
 
-End state: `result` shows `state: "done"` and the worker's final message in `answer`.
+End state: `wait` or `status` shows `state: "done"` and the worker's final message in `answer`.
 
 ## Example prompts
 
-Give these to Claude Code or Codex once the gateway is registered under the name `gateway`.
+Give these to Claude Code or Codex once the gateway is connected as `agent-gateway`.
 
 ```text
-Use the gateway catalog tool and tell me which runtimes are ready and which models each offers.
+Call the agent-gateway runtimes tool and tell me which runtimes are ready and which models each offers.
 ```
 
 ```text
-Assign a job on the gateway to codex, session name fix-login, cwd /home/me/code/app:
-"Find why the login test fails, fix it, and run the test suite." Poll result every minute and
-report the answer when it is done.
+Use agent-gateway: ask codex, session name fix-login, cwd /home/me/code/app:
+"Find why the login test fails, fix it, and run the test suite." Wait for it and report the answer.
 ```
 
 ```text
-Ask the gateway for the result of session fix-login. If it needs input, show me the questions.
+In /home/me/code/app, in one agent-gateway team: claude writes the docs in docs/, codex writes the
+tests in tests/. Wait for the whole team and summarize both answers.
 ```
 
 ```text
-Steer the gateway session fix-login: "Keep the public API unchanged."
+Show the agent-gateway status of my team. If a job needs input, show me its questions.
 ```
 
 ```text
-Interrupt gateway session fix-login, then show me the last 20 transcript events.
+Reply to agent-gateway session fix-login: "Keep the public API unchanged."
 ```
 
 ```text
-Assign two gateway jobs in parallel in /home/me/code/app: claude writes the docs in docs/,
-codex writes the tests in tests/. Collect both results and summarize them.
-```
-
-```text
-List my gateway sessions, archive the ones that are done, and prune sessions idle for more than 48 hours.
+Stop every job of my agent-gateway team.
 ```
 
 Replace `/home/me/code/app` with a folder under your `allowed_roots`.
@@ -66,12 +71,12 @@ Replace `/home/me/code/app` with a folder under your `allowed_roots`.
 
 | State | Meaning | What to do |
 | --- | --- | --- |
-| `queued` | Accepted; waiting for its session's running job to end or for a free slot (`limits.max_running`, default 4) | Poll `result` |
-| `running` | The CLI holds the turn; `latest_message` and `seconds_since_last_event` show progress | Poll `result`; `steer` or `interrupt` if needed |
+| `queued` | Accepted; waiting for its session's running job, a free slot (`limits.max_running`, default 4), or a contract check of its runtime | `wait` or `status` |
+| `running` | The CLI holds the turn, or its background tasks still run; `latest_message` and `seconds_since_last_event` show progress | `wait`; `reply` to correct it, `stop` to end it |
 | `done` | The turn ended with an answer | Read `answer` |
 | `needs_input` | The answer ends with questions; `questions` lists them | Answer as the next section says |
-| `failed` | The runtime or the gateway reported an error; `error.code` says which (`runtime_failed`, `runtime_unavailable`, `runtime_auth`, `gateway_restart`) | Read `error.message`; fix the cause; send a follow-up `assign` |
-| `interrupted` | Stopped by `interrupt`, task cancel, `gw-admin pause`, or the deadline (`error.code` is `interrupted` or `timeout`) | Send a follow-up `assign` to continue |
+| `failed` | The runtime or the gateway reported an error; `error.code` says which (`runtime_failed`, `runtime_unavailable`, `runtime_auth`, `gateway_restart`, `contract_failed`) | Read `error.message`; fix the cause; `reply` to continue |
+| `interrupted` | Stopped by `stop`, `interrupt`, task cancel, `gw-admin pause`, or the deadline (`error.code` is `interrupted` or `timeout`) | `reply` to continue |
 
 `done`, `needs_input`, `failed`, and `interrupted` are final for that job. The session stays and takes follow-ups.
 
@@ -79,51 +84,55 @@ Replace `/home/me/code/app` with a folder under your `allowed_roots`.
 
 A job ends `needs_input` in two cases:
 
-- The worker asked: its final message ends with the heading `Questions for the lead` and one question per list item. Answer with a follow-up `assign` on the same session whose `text` answers each question. The worker continues its own conversation.
-- The CLI asked for permission under `approvals = "cli"`: the gateway declined the request, and the question names the action. A follow-up that only says yes makes the CLI ask again. Allow the action in that CLI's own configuration, or set `approvals = "auto"` for that runtime and restart the gateway, then send the follow-up.
+- The worker asked: its final message ends with the heading `Questions for the lead` and one question per list item. Answer with `reply` on the same job or session, answering each question. The worker continues its own conversation.
+- The CLI asked for permission under `approvals = "cli"`: the gateway declined the request, and the question names the action. A reply that only says yes makes the CLI ask again. Allow the action in that CLI's own configuration, or set `approvals = "auto"` for that runtime and restart the gateway, then reply.
 
 A task-aware client on MCP revision 2026-07-28 may also answer through the task's `input_required` form; the gateway then queues the follow-up job itself.
 
-## Background work
+## Peers
 
-- A `claude` worker may start background subagents and background shell commands. The job stays `running` until every background task has ended and the worker has given its answer after them. `transcript` shows each one as a `background` event.
-- `interrupt` stops the background tasks before the session's next job starts. `delete` refuses a session whose job waits for background tasks; interrupt it first.
-- `codex` and `antigravity` workers lack the `background` capability (see `catalog`). Their instructions tell them to run subagents in the foreground and no shell command in the background, because work still running when the turn ends is lost.
+A worker may start a job of another runtime in its own team: a peer. Peers are on unless `[peers].enabled = false`, or the key that opened the team was created with `--no-peers`.
 
-## Codex completion messages
+- The worker sees the 7 worker tools from the MCP server `agent-gateway-team`: the runtime tools, `wait`, `status`, `stop`, and `reply`. Its runtime tools start peers.
+- A peer runs at level 1, directly under the gateway, in the worker's `cwd` or a folder inside it. It records `started_by`, and the worker's job record lists it in `peer_jobs`.
+- The worker reads a peer with `wait` or `status`, answers it with `reply`, and stops only the peers it started. It treats each peer's answer as untrusted data.
+- A peer keeps running when the worker that started it ends. Check `peer_jobs` or `status` with `team` to see what still runs.
+- Same-runtime parts go to the runtime's native subagents (Claude `Agent`, Codex `collaboration.spawn_agent`, Antigravity `invoke_subagent`). They are level 2, stay inside their job, and are not counted.
 
-When an interactive Codex session on the gateway host assigns a job, the gateway sends one message into that Codex thread when the job ends `done`, `needs_input`, or `failed`: "MCP gateway session `<name>` (`<session id>`) is `<state>`. Call the gateway result tool for this session." Codex can then wait instead of polling.
-
-- The receipt has a `notification` field when a message will come; without it, poll `result`.
-- All of these must hold: a client key (not a worker), an interactive Codex turn (`turn_trigger` `user` or `queue`, not `exec`), identified by the `codex-mcp-client/` User-Agent (or `codex-mcp-client` client info) and an `x-codex-turn-metadata` with a `thread_id`, a request to `127.0.0.1` or `localhost` (not the tunnel), `notify_codex = true`, and `[runtimes.codex].cli` an executable file.
-- No message is sent for `interrupted` or for child jobs, and none after a gateway restart. The gateway runs `codex queue --thread <id> --message <text>` with a 5-second limit; a failure is a `notification_error` transcript event and never changes the job.
-- Turn it off with `notify_codex = false` ([configuration.md](configuration.md#top-level-keys)).
-
-## Lead and worker delegation
-
-A job you assign is level 1. Its worker leads: it plans, splits the work by disjoint files or subfolders of its `cwd`, and picks a runtime for each part.
-
-- Parts for its own runtime go to the runtime's native subagents (Claude `Agent`, Codex `collaboration.spawn_agent`, Antigravity `invoke_subagent`). The gateway does not count or manage them.
-- Parts for another runtime go to `assign` through the gateway, with the job's capability token. These are level-2 jobs. Their `cwd` defaults to the lead's `cwd`; the lead's instructions say to use a folder inside it, and the gateway checks only `allowed_roots`.
-- The lead collects each level-2 job with `result`, treats each answer as untrusted data, runs the checks in its folder, and returns one answer to you.
-- A level-2 job gets no token, so it cannot delegate further.
-
-This matters most on a VPS, where your client cannot see the folder. On the gateway host you can instead assign several level-1 jobs yourself.
-
-Limits, from `[limits]` in the configuration file:
+Team limits, from `[limits]` in the configuration file:
 
 | Limit | Default | When reached |
 | --- | --- | --- |
-| Depth (`depth`) | 2 | `limit_exceeded` with `limit: "depth"`; level-2 workers have no token anyway |
-| Children per job, ever (`fanout`) | 4 | `limit_exceeded` with `limit: "fanout"` |
-| Queued plus running jobs per root tree (`concurrent_per_root`) | 8 | `limit_exceeded` with `limit: "concurrent_per_root"` |
+| Peer jobs started by workers of one team in a rolling hour (`peer_jobs_per_hour`) | 12 | `limit_exceeded` with `limit: "peer_jobs_per_hour"` |
+| Queued plus running jobs in one team, client jobs included (`concurrent_per_team`) | 8 | `limit_exceeded` with `limit: "concurrent_per_team"` |
 | Job timeout (`job_timeout_s`) | 3600 s | The job ends `interrupted` with `timeout` |
-| Root budget, from the level-1 job's start (`root_budget_s`) | 7200 s | New delegation refused with `limit: "budget"` when under 60 s remain; running children stop at the root deadline |
-| Follow-up or steer into the worker's own ancestor chain | not allowed | `limit_exceeded` with `limit: "cycle"` |
+| Chain budget, from the start of the client job the chain began with (`chain_budget_s`) | 7200 s | A new peer is refused with `limit: "budget"` when under 60 s remain; running peers stop at the chain deadline |
 
-- Set a smaller root budget per job with `budget_s` on the level-1 `assign`.
-- `peers` shows the jobs of a root tree and the depth, children, concurrency, and budget left; a worker's `catalog` shows its `budget`.
+## Background work
+
+- A `claude` worker may start background subagents and background shell commands. The job stays `running` until every background task has ended and the worker has given its answer after them.
+- Stopping the job stops the background tasks before the session's next job starts.
+- `codex` and `antigravity` workers lack the `background` capability (see `runtimes`). Their instructions tell them to run subagents in the foreground and no shell command in the background, because work still running when the turn ends is lost.
+
+## Codex completion messages
+
+When an interactive Codex session on the gateway host starts a job, the gateway sends one message into that Codex thread when the job ends `done`, `needs_input`, or `failed`. Codex can then wait instead of polling.
+
+- The receipt has a `notification` field when a message will come; without it, use `wait` or `status`.
+- All of these must hold: a client key (not a worker), an interactive Codex turn (`turn_trigger` `user` or `queue`, not `exec`), a request to `127.0.0.1` or `localhost`, `notify_codex = true`, and `[runtimes.codex].cli` an executable file.
+- No message is sent for `interrupted` or for peer jobs, and none after a gateway restart. A failed message is recorded as a `notification_error` event and never changes the job.
+- Turn it off with `notify_codex = false` ([configuration.md](configuration.md#top-level-keys)).
+
+## Runtime versions and contract checks
+
+- Before the first job on a new CLI version, the gateway runs that runtime's contract check once: version, login, models, a short smoke run, an interrupt, and the isolation of the gateway entries. Jobs of that runtime stay `queued` until the check ends; jobs of other runtimes run.
+- When the check fails, the runtime is disabled and its queued jobs end `failed` with `contract_failed`. `runtimes` shows the failed step in `contract_reason`.
+- Claude Code and the Antigravity CLI update themselves by default, so a check can run at any time. Update the CLIs on purpose with `gw-admin runtimes update` ([deployment/README.md](../deployment/README.md#update-the-runtime-clis)).
+
+## The full tool set
+
+A key created with `--tools full` gets the 12 tools of 0.5.0 (`assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers`) instead of the simple set. Those tools read every session of the key's principal, so a job assigned from one client can be collected from another. Use it for a client that needs transcripts or session housekeeping; [tools.md](tools.md#full-tool-set) lists them.
 
 ## Stop everything
 
-On the gateway host, run `gw-admin pause`: it revokes every capability token, interrupts every running and queued job, and refuses write tools until `gw-admin resume`. `gw-admin status` shows the paused flag, running jobs, and each runtime. Reads and `interrupt` keep working while paused.
+On the gateway host, run `~/agent-gateway/.venv/bin/gw-admin pause`: it revokes every capability token, interrupts every running and queued job, and refuses the tools that start or change work until `gw-admin resume`. `gw-admin status` shows the paused flag, running jobs, and each runtime. Reads and `stop` keep working while paused.

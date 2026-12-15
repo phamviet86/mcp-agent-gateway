@@ -1,5 +1,5 @@
 # Configuration of the shared `gateway` service in compose.yaml (contract 0701 gateway_config).
-port = 8765
+port = 8767   # not 8765 or 8766: T0903-20 needs both free in this network namespace
 public_hostname = "gw.example.test"
 allowed_origins = []
 allowed_roots = ["/work"]

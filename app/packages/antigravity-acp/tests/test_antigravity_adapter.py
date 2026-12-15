@@ -53,7 +53,7 @@ def test_argv_and_prompt() -> None:
 
 
 def test_mcp_entries() -> None:
-    mcp = McpServerEntry("gateway", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
+    mcp = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
     (entry,) = mcp_entries(spec(mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"}))
     assert entry.url == mcp.url and entry.headers[0].value == "Bearer gwc_00000000_x"
     assert mcp_entries(spec(mcp=mcp)) == [] and mcp_entries(spec()) == []
@@ -222,3 +222,14 @@ async def test_auto_approvals_without_any_allow_option_decline() -> None:
                                                                           kind="reject_always")])
     assert response.outcome.outcome == "cancelled"
     assert "beyond its unattended mode" in run.questions[0]
+
+
+def test_login_status_and_update_plan() -> None:
+    """Contract 0607 version 7: `agy login --status` and `agy update`."""
+    from gw_runtime_antigravity import INSTALLER, login_status_argv, model_lines, parse_login_status, update_plan
+
+    assert login_status_argv("/u/agy") == ["/u/agy", "login", "--status"]
+    assert [parse_login_status(c)[0] for c in (0, 1, 2, -1)] == [True, False, None, None]
+    assert update_plan("/u/agy").argv == ("/u/agy", "update")
+    assert update_plan("/u/agy", "installer").argv == ("bash", "-c", INSTALLER)
+    assert model_lines("gemini-3-pro\tGemini 3 Pro\nnoise\n") == 1 and model_lines("") == 0

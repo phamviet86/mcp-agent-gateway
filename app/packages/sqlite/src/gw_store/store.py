@@ -1,6 +1,6 @@
 """Store layer: the only code that issues SQL against the gateway database.
 
-Contract: https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0301-relational-db.md
+Contract: stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0301-relational-db.md
 
 The class is synchronous and thread-safe (one connection guarded by a lock). The gateway calls it
 through `asyncio.to_thread`, so a busy database blocks a worker thread, never the event loop.
@@ -42,9 +42,11 @@ AUDIT_DELETE_TRIGGER = (
     "CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit "
     "BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END"
 )
-JSON_COLUMNS = {"questions", "usage", "data", "result", "error", "input_requests", "answered_keys", "detail"}
+JSON_COLUMNS = {"questions", "usage", "data", "result", "error", "input_requests", "answered_keys", "detail",
+                "steps"}
 TABLE_KEYS = {"principals": "id", "api_keys": "key_id", "sessions": "id", "jobs": "id", "tasks": "id",
-              "capabilities": "token_id", "control": "key"}
+              "capabilities": "token_id", "control": "key", "runtime_checks": "runtime"}
+RUNTIME_ACTIVITIES = ("updating", "stopping", "checking")
 MIN_SQLITE = (3, 38, 0)
 BACKUP_KEEP = 7
 
@@ -55,6 +57,10 @@ class StoreBusy(Exception):
 
 class MigrationError(Exception):
     """A migration failed or the database is newer than the code; the gateway exits with code 1."""
+
+
+class LegacyDatabase(MigrationError):
+    """The database was made by a 0.x gateway; 1.0.0 refuses it before anything else (contract 0301 v5)."""
 
 
 class IntegrityFailure(Exception):
@@ -176,6 +182,8 @@ class Store:
         self.boot_id = current_boot_id()
         self.lock = threading.RLock()
         existed = self.path.exists()
+        if existed and migrate:
+            self.refuse_legacy(migration_files(migrations_dir))   # before any pragma or write touches the file
         old_umask = os.umask(0o077)
         try:
             self.db = self._connect()
@@ -277,6 +285,29 @@ class Store:
     def applied_migrations(self) -> list[dict[str, Any]]:
         return self._q("SELECT version, name, applied_at FROM schema_migrations ORDER BY version")
 
+    def refuse_legacy(self, files: list[tuple[int, str, str]]) -> None:
+        """Raise `LegacyDatabase` when an applied version names a file other than the shipped one (a 0.x database).
+
+        Reads through a separate read-only connection before the store's own connection sets any pragma, so a
+        refused file stays byte-identical: no backup, no migration (contract 0301, Migration rule).
+        """
+        if not self.path.exists():
+            return
+        probe = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            exists = probe.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").fetchone()
+            if not exists:
+                return
+            applied = {int(r[0]): str(r[1]) for r in
+                       probe.execute("SELECT version, name FROM schema_migrations").fetchall()}
+        finally:
+            probe.close()
+        shipped = {version: name for version, name, _ in files}
+        if any(version in shipped and shipped[version] != name for version, name in applied.items()):
+            raise LegacyDatabase(f"{self.path} was made by a 0.x gateway and 1.0.0 does not open a 0.x database; "
+                                 "leave data_dir at its default or name a new empty folder")
+
     def migrate(self, directory: Path | None = None) -> list[str]:
         """Apply pending files in order, each in its own BEGIN IMMEDIATE transaction."""
         files = migration_files(directory)
@@ -322,6 +353,10 @@ class Store:
         marks = ", ".join("?" for _ in row)
         db.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", [_encode(k, v) for k, v in row.items()])
 
+    def insert_in(self, db: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
+        """Insert a row on a connection inside an open transaction, such as the `create_job` hook."""
+        self._insert(db, table, row)
+
     def insert(self, table: str, row: dict[str, Any]) -> None:
         with self.transaction() as db:
             self._insert(db, table, row)
@@ -362,21 +397,27 @@ class Store:
     # ---- api keys -----------------------------------------------------------------------------
 
     def create_api_key(self, *, key_id: str, name: str, principal: str, scopes: str, sha256: str,
-                       registration: str | None = None) -> bool:
-        """Insert a key; False when an active key already has that name (checked in the same transaction).
+                       registration: str | None = None, tool_set: str = "simple", peers: bool = True) -> int | None:
+        """Insert a key and give it the next client number; None when an active key already has that name.
 
-        `registration` is `<client>:<server-name>` for a key that `gw-admin register` created (migration 0004).
+        `registration` is `<client>:<server-name>` for a key that `gw-admin connect` created.
+        `tool_set` is `simple` or `full` and `peers` the key's peers switch. The client number is
+        the gateway's next number from 1, taken in the same transaction and never reused, also after a revoke.
         """
+        if tool_set not in ("simple", "full"):
+            raise ValueError(f"unknown tool set {tool_set!r}")
         with self.transaction() as db:
             taken = db.execute("SELECT 1 FROM api_keys WHERE name = ? AND revoked_at IS NULL", (name,)).fetchone()
             if taken:
-                return False
+                return None
+            number = int(db.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM api_keys").fetchone()[0])
             db.execute("INSERT OR IGNORE INTO principals (id, label, disabled, created_at) VALUES (?, NULL, 0, ?)",
                        (principal, self.clock()))
             self._insert(db, "api_keys", {"key_id": key_id, "name": name, "principal": principal, "scopes": scopes,
                                           "sha256": sha256, "created_at": self.clock(), "last_used_at": None,
-                                          "revoked_at": None, "registration": registration})
-        return True
+                                          "revoked_at": None, "registration": registration, "tool_set": tool_set,
+                                          "peers": 1 if peers else 0, "number": number})
+        return number
 
     def api_key(self, key_id: str) -> dict[str, Any] | None:
         return self._one("SELECT k.*, p.disabled AS principal_disabled FROM api_keys k "
@@ -384,8 +425,8 @@ class Store:
 
     def list_api_keys(self, include_revoked: bool = False) -> list[dict[str, Any]]:
         where = "" if include_revoked else "WHERE revoked_at IS NULL"
-        return self._q(f"SELECT key_id, name, principal, scopes, created_at, last_used_at, revoked_at "
-                       f"FROM api_keys {where} ORDER BY created_at, key_id")
+        return self._q(f"SELECT key_id, name, principal, scopes, number, tool_set, peers, registration, created_at, "
+                       f"last_used_at, revoked_at FROM api_keys {where} ORDER BY number, created_at, key_id")
 
     def find_active_key(self, ref: str) -> dict[str, Any] | None:
         key_id = ref[4:] if ref.startswith("gwk_") else ref
@@ -393,9 +434,14 @@ class Store:
                          "ORDER BY created_at LIMIT 1", (key_id, ref))
 
     def registered_keys(self, registration: str) -> list[dict[str, Any]]:
-        """Active keys recorded for one `gw-admin register` entry (`<client>:<server-name>`), oldest first."""
+        """Active keys recorded for one `gw-admin connect` entry (`<client>:<server-name>`), oldest first."""
         return self._q("SELECT * FROM api_keys WHERE revoked_at IS NULL AND registration = ? "
                        "ORDER BY created_at, key_id", (registration,))
+
+    def registration_names(self, client: str) -> list[str]:
+        """Server names recorded for one client (`<client>:<server-name>`), revoked keys included, sorted."""
+        rows = self._q("SELECT DISTINCT registration FROM api_keys WHERE registration LIKE ?", (f"{client}:%",))
+        return sorted(str(r["registration"]).split(":", 1)[1] for r in rows)
 
     def revoke_api_key(self, key_id: str) -> None:
         with self.transaction() as db:
@@ -409,14 +455,22 @@ class Store:
     # ---- capabilities -------------------------------------------------------------------------
 
     def create_capability(self, *, token_id: str, sha256: str, job: str, principal: str, root_job: str,
-                          depth: int, expires_at: float) -> None:
+                          expires_at: float) -> None:
+        """Store a capability token's digest, bound to its job; the team comes from the job row."""
         self.insert("capabilities", {"token_id": token_id, "sha256": sha256, "job": job, "principal": principal,
-                                     "root_job": root_job, "depth": depth, "expires_at": expires_at,
-                                     "revoked_at": None})
+                                     "root_job": root_job, "expires_at": expires_at, "revoked_at": None})
 
     def capability(self, token_id: str) -> dict[str, Any] | None:
-        return self._one("SELECT c.*, p.disabled AS principal_disabled FROM capabilities c "
-                         "LEFT JOIN principals p ON p.id = c.principal WHERE c.token_id = ?", (token_id,))
+        """The token row with `principal_disabled`, and its job's `team_id` and `team_label` (null outside a team)."""
+        row = self._one("SELECT c.*, p.disabled AS principal_disabled, j.team_id AS team_id, "
+                        "t.number AS team_number, k.number AS client_number FROM capabilities c "
+                        "LEFT JOIN principals p ON p.id = c.principal LEFT JOIN jobs j ON j.id = c.job "
+                        "LEFT JOIN teams t ON t.id = j.team_id LEFT JOIN api_keys k ON k.key_id = t.key_id "
+                        "WHERE c.token_id = ?", (token_id,))
+        if row is not None:
+            ok = row["team_number"] is not None and row["client_number"] is not None
+            row["team_label"] = f"{row['client_number']}.{row['team_number']}" if ok else None
+        return row
 
     def revoke_capabilities(self, *, job: str | None = None, principal: str | None = None) -> int:
         sql = "UPDATE capabilities SET revoked_at = ? WHERE revoked_at IS NULL"
@@ -463,23 +517,44 @@ class Store:
 
     def delete_session(self, session_id: str) -> None:
         with self.transaction() as db:
-            db.execute("UPDATE jobs SET parent_job = NULL WHERE parent_job IN "
+            db.execute("UPDATE jobs SET started_by = NULL WHERE started_by IN "
                        "(SELECT id FROM jobs WHERE session = ?)", (session_id,))
             db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
     # ---- jobs ---------------------------------------------------------------------------------
 
     def create_job(self, job: dict[str, Any], *, session: dict[str, Any] | None = None,
-                   task: dict[str, Any] | None = None, parent: str | None = None) -> None:
-        """Insert a job, optionally its new session, its task, and the parent's child count, in one transaction."""
+                   task: dict[str, Any] | None = None, new_team_key: str | None = None,
+                   hook: Callable[[sqlite3.Connection], None] | None = None) -> None:
+        """Insert a job with its team and job number, optionally its new session and task, in one transaction.
+
+        `new_team_key` opens a new team for that client key: the team row and its number (the key's next, from 1)
+        are created here, so two calls cannot take one number. Otherwise `job["team_id"]` names the team; every
+        job belongs to one. The job takes the next value of the team's counter `teams.last_job_number`, so a
+        number is never reused, also after a job row is deleted. Both values are written back into `job`.
+        `hook` runs last inside the same transaction with its connection (the engine's `in_transaction`).
+        """
         with self.transaction() as db:
+            if new_team_key is not None:
+                team_number = int(db.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM teams WHERE key_id = ?",
+                                             (new_team_key,)).fetchone()[0])
+                cur = db.execute("INSERT INTO teams (principal, key_id, number, created_at) VALUES (?, ?, ?, ?)",
+                                 (job["principal"], new_team_key, team_number, job["created_at"]))
+                job["team_id"] = int(cur.lastrowid or 0)
+            if job.get("team_id") is None:
+                raise ValueError("every job belongs to a team: give team_id or new_team_key")
+            row = db.execute("UPDATE teams SET last_job_number = last_job_number + 1 WHERE id = ? "
+                             "RETURNING last_job_number", (job["team_id"],)).fetchone()
+            if row is None:
+                raise ValueError(f"no team {job['team_id']}")
+            job["number"] = int(row[0])
             if session is not None:
                 self._insert(db, "sessions", session)
             self._insert(db, "jobs", job)
             if task is not None:
                 self._insert(db, "tasks", task)
-            if parent is not None:
-                db.execute("UPDATE jobs SET children_created = children_created + 1 WHERE id = ?", (parent,))
+            if hook is not None:
+                hook(db)
             db.execute("UPDATE sessions SET last_activity = ?, archived = 0 WHERE id = ?",
                        (job["created_at"], job["session"]))
 
@@ -497,9 +572,65 @@ class Store:
         return self._q("SELECT * FROM jobs WHERE root_job = ? ORDER BY created_at, rowid", (root_job,))
 
     def descendants(self, job_id: str) -> list[dict[str, Any]]:
-        return self._q("WITH RECURSIVE d(id) AS (SELECT id FROM jobs WHERE parent_job = ? "
-                       "UNION SELECT j.id FROM jobs j JOIN d ON j.parent_job = d.id) "
+        """Peers the job started, directly or through other peers (`started_by`, recursively)."""
+        return self._q("WITH RECURSIVE d(id) AS (SELECT id FROM jobs WHERE started_by = ? "
+                       "UNION SELECT j.id FROM jobs j JOIN d ON j.started_by = d.id) "
                        "SELECT jobs.* FROM jobs JOIN d ON jobs.id = d.id ORDER BY jobs.created_at", (job_id,))
+
+    def started_by(self, job_id: str) -> list[dict[str, Any]]:
+        """Peers the job started directly, oldest first."""
+        return self._q("SELECT * FROM jobs WHERE started_by = ? ORDER BY created_at, rowid", (job_id,))
+
+    # ---- teams --------------------------------------------------------------------------------
+
+    def team(self, team_id: int) -> dict[str, Any] | None:
+        """The team row with its client number and its label `<client>.<team>`."""
+        row = self._one("SELECT t.*, k.number AS client_number, k.peers AS key_peers FROM teams t "
+                        "JOIN api_keys k ON k.key_id = t.key_id WHERE t.id = ?", (team_id,))
+        if row is not None:
+            row["label"] = f"{row['client_number']}.{row['number']}"
+        return row
+
+    def team_by_label(self, key_id: str, label: str) -> dict[str, Any] | None:
+        """The team of this key whose label is `label`; None when the label is malformed or names another key."""
+        match = re.fullmatch(r"([1-9]\d*)\.([1-9]\d*)", label)
+        if not match:
+            return None
+        row = self._one("SELECT t.*, k.number AS client_number FROM teams t JOIN api_keys k ON k.key_id = t.key_id "
+                        "WHERE t.key_id = ? AND k.number = ? AND t.number = ?",
+                        (key_id, int(match[1]), int(match[2])))
+        if row is not None:
+            row["label"] = label
+        return row
+
+    def teams_of_key(self, key_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Teams the key opened, newest first, each with its label."""
+        rows = self._q("SELECT t.*, k.number AS client_number FROM teams t JOIN api_keys k ON k.key_id = t.key_id "
+                       "WHERE t.key_id = ? ORDER BY t.number DESC LIMIT ?", (key_id, limit))
+        for row in rows:
+            row["label"] = f"{row['client_number']}.{row['number']}"
+        return rows
+
+    def session_team(self, session_id: str) -> int | None:
+        """The team of the session's newest job that has one; None for a session with no team job."""
+        rows = self._q("SELECT team_id FROM jobs WHERE session = ? AND team_id IS NOT NULL "
+                       "ORDER BY created_at DESC, rowid DESC LIMIT 1", (session_id,))
+        return int(rows[0]["team_id"]) if rows else None
+
+    def jobs_of_team(self, team_id: int) -> list[dict[str, Any]]:
+        return self._q("SELECT * FROM jobs WHERE team_id = ? ORDER BY number", (team_id,))
+
+    def active_in_team(self, team_id: int) -> int:
+        """Queued and running jobs of the team, client jobs included (`concurrent_per_team`)."""
+        rows = self._q("SELECT COUNT(*) AS n FROM jobs WHERE team_id = ? AND state IN ('queued', 'running')",
+                       (team_id,))
+        return int(rows[0]["n"])
+
+    def peers_since(self, team_id: int, since: float) -> int:
+        """Peer jobs created in the team since `since` (`peer_jobs_per_hour`); client jobs do not count."""
+        rows = self._q("SELECT COUNT(*) AS n FROM jobs WHERE team_id = ? AND started_by IS NOT NULL "
+                       "AND created_at > ?", (team_id, since))
+        return int(rows[0]["n"])
 
     def update_job(self, job_id: str, **fields: Any) -> None:
         self.update("jobs", job_id, **fields)
@@ -601,6 +732,59 @@ class Store:
                        "ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                        (key, value, self.clock()))
 
+    # ---- runtime checks (contract 0301 version 7) ----------------------------------------------
+
+    def runtime_check(self, runtime: str) -> dict[str, Any] | None:
+        return self.get("runtime_checks", runtime)
+
+    def runtime_checks(self) -> list[dict[str, Any]]:
+        return self._q("SELECT * FROM runtime_checks ORDER BY runtime")
+
+    def _ensure_runtime_row(self, db: sqlite3.Connection, runtime: str, now: float) -> None:
+        db.execute("INSERT INTO runtime_checks (runtime, updated_at) VALUES (?, ?) ON CONFLICT (runtime) DO NOTHING",
+                   (runtime, now))
+
+    def record_runtime_check(self, runtime: str, *, passed: bool, cli_version: str | None, reason: str | None,
+                             steps: list[dict[str, Any]]) -> None:
+        """Store one contract check result; the activity columns stay as they are."""
+        now = self.clock()
+        with self.transaction() as db:
+            self._ensure_runtime_row(db, runtime, now)
+            db.execute("UPDATE runtime_checks SET contract_state = ?, checked_at = ?, cli_version = ?, reason = ?, "
+                       "steps = ?, updated_at = ? WHERE runtime = ?",
+                       ("ok" if passed else "failed", now, cli_version, reason or None, _encode("steps", steps),
+                        now, runtime))
+
+    def claim_runtime(self, runtime: str, activity: str, by: str, until: float) -> bool:
+        """Set the runtime's activity when it has none or the last one expired; False when another holds it."""
+        if activity not in RUNTIME_ACTIVITIES:
+            raise ValueError(f"activity must be one of {', '.join(RUNTIME_ACTIVITIES)}")
+        now = self.clock()
+        with self.transaction() as db:
+            self._ensure_runtime_row(db, runtime, now)
+            cur = db.execute("UPDATE runtime_checks SET activity = ?, activity_by = ?, activity_until = ?, "
+                             "updated_at = ? WHERE runtime = ? AND (activity IS NULL OR activity_until < ?)",
+                             (activity, by, until, now, runtime, now))
+            return cur.rowcount == 1
+
+    def set_runtime_activity(self, runtime: str, activity: str | None, until: float | None = None) -> None:
+        """Change or clear the activity of a runtime whose activity this process already holds."""
+        if activity is not None and activity not in RUNTIME_ACTIVITIES:
+            raise ValueError(f"activity must be one of {', '.join(RUNTIME_ACTIVITIES)}")
+        now = self.clock()
+        with self.transaction() as db:
+            self._ensure_runtime_row(db, runtime, now)
+            if activity is None:
+                db.execute("UPDATE runtime_checks SET activity = NULL, activity_by = NULL, activity_until = NULL, "
+                           "updated_at = ? WHERE runtime = ?", (now, runtime))
+            else:
+                db.execute("UPDATE runtime_checks SET activity = ?, activity_until = ?, updated_at = ? "
+                           "WHERE runtime = ?", (activity, until, now, runtime))
+
+    def running_jobs_of_runtime(self, runtime: str) -> list[dict[str, Any]]:
+        return self._q("SELECT jobs.* FROM jobs JOIN sessions ON sessions.id = jobs.session "
+                       "WHERE jobs.state = 'running' AND sessions.runtime = ? ORDER BY jobs.created_at", (runtime,))
+
     # ---- restart, retention, backup -----------------------------------------------------------
 
     def recover_after_restart(self, task_status: Callable[[str, str], str] | None = None) -> list[dict[str, Any]]:
@@ -650,7 +834,7 @@ class Store:
             tasks = db.execute("DELETE FROM tasks WHERE updated_at < ?", (job_cut,)).rowcount
             db.execute("DELETE FROM capabilities WHERE job IN (SELECT id FROM jobs WHERE finished_at < ? "
                        "AND state IN ('done', 'needs_input', 'failed', 'interrupted'))", (job_cut,))
-            db.execute("UPDATE jobs SET parent_job = NULL WHERE parent_job IN (SELECT id FROM jobs "
+            db.execute("UPDATE jobs SET started_by = NULL WHERE started_by IN (SELECT id FROM jobs "
                        "WHERE finished_at < ? AND state IN ('done', 'needs_input', 'failed', 'interrupted'))",
                        (job_cut,))
             jobs = db.execute("DELETE FROM jobs WHERE finished_at < ? AND state IN "

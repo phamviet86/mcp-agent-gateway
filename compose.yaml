@@ -4,7 +4,7 @@
 #   docker compose build
 #   docker compose up -d --wait gateway
 #   docker compose run --rm tests                                  # unit and integration cases
-#   docker compose run --rm tests pytest -m "live or vps" -rs      # skipped: not-tested-for-real
+#   docker compose run --rm tests pytest -m live -rs               # skipped: not-tested-for-real
 #   docker compose run --rm packages                               # unit tests of each app/packages/* package
 #   docker compose --profile build run --rm build                  # sdist and wheel of every package into out/dist
 #   docker compose down -v
@@ -32,7 +32,7 @@ services:
       - ./tests/config:/config:ro
       - work:/work
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8765/healthz', headers={'Host': '127.0.0.1:8765'}), timeout=2)"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8767/healthz', headers={'Host': '127.0.0.1:8767'}), timeout=2)"]
       interval: 2s
       retries: 30
   tests:
@@ -44,7 +44,7 @@ services:
       gateway:
         condition: service_healthy
     environment:
-      GW_SHARED_GATEWAY: http://127.0.0.1:8765
+      GW_SHARED_GATEWAY: http://127.0.0.1:8767
       GW_TEST_OUT: /out
     command: ["/opt/venv/bin/pytest", "-m", "unit or integration", "--junitxml=/out/junit.xml", "-rs"]
     volumes:
@@ -61,7 +61,7 @@ services:
       - sh
       - -c
       - >-
-        rc=0; for p in sqlite gateway-api-keys fastmcp claude-agent-sdk codex-app-server antigravity-acp pytest;
+        rc=0; for p in sqlite gateway-team-jobs gateway-api-keys fastmcp claude-agent-sdk codex-app-server antigravity-acp pytest;
         do echo "== $$p"; (cd /project/app/packages/$$p && pytest -q -rs) || rc=1; done; exit $$rc
   build:
     image: mcp-agent-gateway-tests

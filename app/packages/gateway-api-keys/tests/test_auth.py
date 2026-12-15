@@ -85,6 +85,7 @@ def test_verifier_paths(store: Store) -> None:
     key = admin(store, "key", "create", "--name", "k1", "--scopes", "read,run")[1].strip()
     ok = verifier.verify_sync(f"Bearer {key}", local_host=False)
     assert isinstance(ok, Principal) and ok.kind == "client" and ok.scopes == {"read", "run"}
+    assert ok.tool_set == "simple" and ok.peers is True and ok.team is None
     missing = verifier.verify_sync(None, False)
     assert isinstance(missing, AuthFailure) and missing.error == "" and www_authenticate(missing) == 'Bearer realm="mcp"'
     wrong = verifier.verify_sync(f"Bearer {key[:-2]}xx", False)
@@ -108,11 +109,26 @@ def test_capability_token_local_only(store: Store) -> None:
     verifier = ApiKeyVerifier(store, clock=clock)
     store.ensure_principal("owner")
     store.db.execute("PRAGMA foreign_keys = OFF")  # no job row needed to test the verifier alone
-    token = mint_capability(store, job="job_1", principal="owner", root_job="job_1", depth=1,
-                            expires_at=clock.now + 60)
+    token = mint_capability(store, job="job_1", principal="owner", root_job="job_1", expires_at=clock.now + 60)
     assert token.startswith("gwc_")
     worker = verifier.verify_sync(f"Bearer {token}", local_host=True)
     assert isinstance(worker, Principal) and worker.kind == "worker" and worker.job == "job_1"
+    assert worker.tool_set == "simple" and worker.peers and worker.team is None and worker.team_label is None
     assert isinstance(verifier.verify_sync(f"Bearer {token}", local_host=False), AuthFailure)
     clock.now += 61
     assert isinstance(verifier.verify_sync(f"Bearer {token}", local_host=True), AuthFailure)
+
+
+def test_tool_set_and_peers_flags(store: Store) -> None:
+    verifier = ApiKeyVerifier(store, clock=Clock())
+    full = admin(store, "key", "create", "--name", "full", "--tools", "full", "--no-peers")[1].strip()
+    principal = verifier.verify_sync(f"Bearer {full}", False)
+    assert isinstance(principal, Principal) and principal.tool_set == "full" and principal.peers is False
+    with pytest.raises(SystemExit) as refused:
+        admin(store, "key", "create", "--name", "wide", "--tools", "wide")
+    assert refused.value.code == 2
+    listed = json.loads(admin(store, "key", "list", "--json")[1])
+    assert listed[0]["number"] == 1 and listed[0]["tool_set"] == "full" and listed[0]["peers"] is False
+    assert listed[0]["registration"] is None
+    table = admin(store, "key", "list")[1]
+    assert "TOOL_SET" in table.splitlines()[0] and "NUMBER" in table.splitlines()[0]

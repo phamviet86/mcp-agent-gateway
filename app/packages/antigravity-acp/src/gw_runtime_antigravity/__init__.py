@@ -5,6 +5,13 @@ Native launch: the adapter starts the configured `agy` CLI itself as `agy acp`, 
 `acp.ClientSideConnection` (package `agent-client-protocol` 1.1.0). The gateway MCP entry is an ACP
 `HttpMcpServer` whose `Authorization` header carries the capability token.
 
+MCP entries (contract 0607, Process launch): `session/new` carries only the job's own team entry,
+`agent-gateway-team`, or an empty `mcpServers` list. The Antigravity CLI reads MCP servers from the global
+`~/.gemini/config/mcp_config.json`, the workspace `<workspace>/.agents/mcp_config.json`, and enabled plugins
+(https://antigravity.google/docs/mcp); that page does not say whether `agy acp` loads them in a session, so
+whether a gateway entry the user added there reaches a worker is unverified (live case T0607-31 records it).
+`gw-admin connect` never adds an Antigravity entry, and ACP offers no field that turns one off.
+
 Runtime-owned safety (stack decision 11, 2026-12-13): no `--sandbox`, `--mode`, or full-access flag. The
 user's `~/.gemini/antigravity-cli/settings.json` (`enableTerminalSandbox`, the deny, ask, and allow lists)
 decides sandbox and approvals (https://antigravity.google/docs/sandbox,
@@ -29,9 +36,11 @@ Background work (stack decision 15, 2026-12-14): no `background` capability. An 
 `stopReason` and `session/cancel` cancels it (https://agentclientprotocol.com/protocol/prompt-turn); ACP has no
 background task notion, so the job ends with the turn and the worker instructions keep the foreground rule.
 
-Unverified vendor facts (contract 0607): the config option ids `model` and `thought_level`, the version
-command, the login status command (none is documented, so `logged_in` is None), and
-`agy conversations clean -y <id>` for delete.
+Unverified vendor facts (contract 0607): the config option ids `model` and `thought_level`, and
+`agy conversations clean -y <id>` for delete. The version command `agy --version` is named on the
+getting-started page, and `agy login --status` (exit 0 signed in, 1 otherwise) on the CLI reference page
+(https://antigravity.google/docs/getting-started?tab=cli, https://antigravity.google/docs/cli/reference, read
+2026-12-15); that `agy login --status` works under launchd is unverified until live case T0607-36 runs.
 """
 
 from __future__ import annotations
@@ -50,7 +59,9 @@ from gw_tooling.runtime_api import (
     AdapterError,
     Capability,
     EventQueue,
+    InvalidOption,
     JobSpec,
+    McpPlan,
     ModelSpec,
     RunResult,
     RuntimeAuthError,
@@ -60,6 +71,7 @@ from gw_tooling.runtime_api import (
     RuntimeStatus,
     RuntimeUnavailable,
     UnsupportedOperation,
+    UpdatePlan,
     check_cli,
     child_env,
     kill_group,
@@ -118,6 +130,37 @@ def first_prompt(spec: JobSpec) -> str:
     if spec.vendor_session_id or not spec.instructions:
         return spec.text
     return f"{spec.instructions}\n\n---\n\n{spec.text}"
+
+
+def login_status_argv(cli: str) -> list[str]:
+    """`agy login --status`: exit 0 when signed in, 1 otherwise (https://antigravity.google/docs/cli/reference)."""
+    return [cli, "login", "--status"]
+
+
+def parse_login_status(code: int) -> tuple[bool | None, str]:
+    if code == 0:
+        return True, "ok"
+    if code == 1:
+        return False, "not logged in"
+    return None, f"agy login --status exited with status {code}; login status unknown"
+
+
+# `agy update` "Update Antigravity CLI to the latest version." (https://antigravity.google/docs/cli/reference);
+# the installer is the one on https://antigravity.google/docs/cli/install. Both read 2026-12-15.
+INSTALLER = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+
+
+def update_plan(cli: str, method: str | None = None) -> UpdatePlan:
+    if method not in (None, "native", "installer"):
+        raise InvalidOption(f"antigravity has no install method {method}; use native or installer")
+    if method == "installer":
+        return UpdatePlan("installer", ("bash", "-c", INSTALLER), INSTALLER)
+    return UpdatePlan("native", (cli, "update"), f"agy update; or rerun the installer: {INSTALLER}")
+
+
+def model_lines(stdout: str) -> int:
+    """How many `<id>\t<label>` lines `agy models` printed; 0 means the list did not parse."""
+    return sum(1 for line in stdout.splitlines() if all(line.partition("\t")))
 
 
 def parse_models(stdout: str) -> dict[str, ModelSpec]:
@@ -416,6 +459,7 @@ class AntigravityRuntime:
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
         self.runs: set[AntigravityRun] = set()
+        self.models_source = "cli"   # "fallback" when `agy models` printed no model line (contract 0607 v7)
 
     async def probe(self) -> RuntimeStatus:
         missing = check_cli(self.config.cli)
@@ -423,13 +467,16 @@ class AntigravityRuntime:
             return RuntimeStatus(self.config.cli, None, False, None, missing)
         code, output = await run_status_command([self.config.cli, "--version"])
         version = output.strip().split()[-1] if code == 0 and output.strip() else None
-        return RuntimeStatus(self.config.cli, version, None, None, "no login status command is documented")
+        code, _output = await run_status_command(login_status_argv(self.config.cli))
+        logged_in, detail = parse_login_status(code)
+        return RuntimeStatus(self.config.cli, version, logged_in, None, detail)
 
     async def models(self) -> dict[str, ModelSpec]:
         code, output = await run_status_command(models_argv(self.config.cli), cwd=os.path.expanduser("~"),
                                                 timeout=30)
         if code != 0:
             raise RuntimeUnavailable(output.strip() or f"agy models exited with status {code}")
+        self.models_source = "cli" if model_lines(output) else "fallback"
         return parse_models(output)
 
     async def start(self, spec: JobSpec) -> AntigravityRun:
@@ -456,6 +503,14 @@ class AntigravityRuntime:
         brain = brain_dir(vendor_session_id)
         if brain is not None and brain.is_dir() and not brain.is_symlink():
             shutil.rmtree(brain)
+
+    def update_plan(self, method: str | None = None) -> UpdatePlan:
+        return update_plan(self.config.cli, method)
+
+    def mcp_plan(self, spec: JobSpec) -> McpPlan:
+        """`session/new` gets `mcp_entries(spec)`; what `agy acp` loads from its own MCP files is unverified."""
+        names = tuple(entry.name for entry in mcp_entries(spec))
+        return McpPlan(names, None, "unverified: what agy acp loads from the user's Antigravity MCP files")
 
     async def close(self) -> None:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)

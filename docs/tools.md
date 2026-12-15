@@ -1,55 +1,51 @@
 # Tool reference
 
-The 12 MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every parameter, default, result field, and error code. The schemas come from `app/packages/fastmcp/src/gw_tooling/tools.py`; the behavior comes from `app/src/mcp_gateway/core.py`. For the everyday loop, read [usage.md](usage.md).
+The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every parameter, default, result field, and error code. A key gets one of two tool sets: `simple` (the default) or `full` (keys created with `--tools full`). The schemas come from `app/packages/fastmcp/src/gw_tooling/tools.py`; the behavior comes from the job engine in `app/packages/gateway-team-jobs/`. For the everyday loop, read [usage.md](usage.md).
 
 ## Contents
 
+- [Tool sets](#tool-sets)
 - [Rules for every tool](#rules-for-every-tool)
 - [Job record](#job-record)
-- [assign](#assign)
-- [steer](#steer)
-- [interrupt](#interrupt)
-- [list](#list)
-- [result](#result)
-- [transcript](#transcript)
-- [archive](#archive)
-- [unarchive](#unarchive)
-- [delete](#delete)
-- [prune](#prune)
-- [catalog](#catalog)
-- [peers](#peers)
+- [Runtime tools](#runtime-tools)
+- [wait](#wait)
+- [status](#status)
+- [stop](#stop)
+- [reply](#reply)
+- [runtimes](#runtimes)
+- [Full tool set](#full-tool-set)
 - [Error codes](#error-codes)
+
+## Tool sets
+
+| Tool | Set | Scope | Worker may call | Refused while paused |
+| --- | --- | --- | --- | --- |
+| `claude`, `codex`, `antigravity` (one per enabled runtime, in configuration order) | `simple` | `run` | yes, starts a peer | yes |
+| `wait` | `simple` | `read` | yes | no |
+| `status` | `simple` | `read` | yes | no |
+| `stop` | `simple` | `run` | yes, only peers it started | no |
+| `reply` | `simple` | `run` | yes | yes |
+| `runtimes` | `simple` | `read` | no | no |
+| `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers` | `full` | see [Full tool set](#full-tool-set) | no | the writing tools |
+
+- A client key with three runtimes enabled sees 8 tools. A worker always has the `simple` set without `runtimes`: 7 tools from the MCP server `agent-gateway-team`.
+- A runtime tool is named after its `[runtimes.<name>]` table. A disabled runtime's tool is hidden from `tools/list`; a direct call answers `disabled_runtime`.
+- `tools/list` is built per request from the caller's key, so a key or runtime change shows on the client's next `tools/list`.
 
 ## Rules for every tool
 
-| Tool | Scope | Worker may call | Refused while paused | Annotations |
-| --- | --- | --- | --- | --- |
-| `assign` | `run` | yes | yes | `openWorldHint: true` |
-| `steer` | `run` | yes | yes | `destructiveHint: false` |
-| `interrupt` | `run` | yes | no | `destructiveHint: true` |
-| `list` | `read` | no | no | `readOnlyHint: true` |
-| `result` | `read` | yes | no | `readOnlyHint: true` |
-| `transcript` | `read` | yes | no | `readOnlyHint: true` |
-| `archive` | `run` | no | yes | `idempotentHint: true`, `destructiveHint: false` |
-| `unarchive` | `run` | no | yes | `idempotentHint: true`, `destructiveHint: false` |
-| `delete` | `run` | no | yes | `destructiveHint: true` |
-| `prune` | `run` | no | yes | `destructiveHint: false` |
-| `catalog` | `read` | yes | no | `readOnlyHint: true` |
-| `peers` | `read` | yes | no | `readOnlyHint: true` |
-
-- A client key has scopes `read`, `run`, and `admin`; keys get `read,run` unless created with `--scopes`. `tools/list` hides a tool whose scope the key lacks, and a call to it returns `insufficient_scope`.
-- "Worker" means a level-1 job calling back with its capability token. A worker sees only the tools marked yes.
+- A client key has scopes `read`, `run`, and `admin`; keys get `read,run` unless created with `--scopes`. A call to a tool outside the key's scope or tool set returns `insufficient_scope` with `scope` or `tool_set`.
+- The simple tools reach only the caller's teams: the teams the key opened, or for a worker the one team of its job. A job or team outside that reach returns `not_found`. The full tools reach every session and job of the key's principal.
 - Every input schema has `"additionalProperties": false`: an unknown field returns `invalid_argument` with `field`.
-- A session argument takes the session id (`ses_<16 hex>`) or its name. A name matches `^[a-z0-9][a-z0-9-]{0,39}$` and is unique per principal. A job argument matches `^job_[0-9a-f]{16}$`.
-- Every lookup is limited to the caller's principal; another principal's session or job returns `not_found`. A worker reaches only sessions and jobs of its own root tree.
+- A session argument takes the session id (`ses_<16 hex>`) or its name. A name matches `^[a-z0-9][a-z0-9-]{0,39}$` and is unique per principal. A job argument matches `^job_[0-9a-f]{16}$`. A team argument matches `^[0-9]+\.[0-9]+$`, such as `1.2`.
 - A business failure returns `isError: true` and `structuredContent.error` = `{"code", "message", ...extra fields}`. Success returns `structuredContent` and the same JSON as one text block.
-- Rate limits per principal (per root tree for a worker): `limits.calls_per_min` tool calls (default 60) and `limits.assign_per_min` `assign` calls (default 10), each over a 60-second window. Excess calls return `rate_limited` with `retry_after_s`.
-- While the gateway is paused (`gw-admin pause`), the tools marked "Refused while paused" return `paused`; reads and `interrupt` keep working.
+- Rate limits per principal: `limits.calls_per_min` tool calls (default 60) and `limits.assign_per_min` calls of `assign` and the runtime tools together (default 10), each over a 60-second window. Excess calls return `rate_limited` with `retry_after_s`.
+- While the gateway is paused (`gw-admin pause`), the tools that start or change work return `paused`; reads, `stop`, and `interrupt` keep working.
 - Every call writes one audit row with the arguments, secrets redacted.
 
 ## Job record
 
-`result`, the final result of an `assign` task, and part of the `assign` receipt use this object. Fields that do not apply are `null`.
+`wait`, `status` with `job`, `result`, and the final result of a task use this object. Fields that do not apply are `null`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -58,53 +54,52 @@ The 12 MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every
 | `name` | string or null | Session name |
 | `state` | string | `queued`, `running`, `done`, `needs_input`, `failed`, or `interrupted` ([usage.md](usage.md#job-states)) |
 | `answer` | string or null | The worker's final message |
-| `questions` | array of strings | The items under the `Questions for the lead` heading when `state` is `needs_input`; otherwise `[]` |
+| `questions` | array of strings | The items under the `Questions for the lead` heading, or the declined permission request, when `state` is `needs_input`; otherwise `[]` |
 | `error` | object or null | `{"code", "message"}` when `state` is `failed` or `interrupted` |
 | `runtime`, `model`, `effort` | string or null | The session's runtime, model, and effort |
 | `cwd` | string or null | The session's resolved folder |
-| `root_job` | string | The level-1 job of the tree (the job itself for a level-1 job) |
-| `parent_job` | string or null | The job that delegated this one |
-| `depth` | integer | 1 for a job a client assigned, 2 for a job a worker assigned |
+| `label`, `team` | string | The job label, such as `1.1/2`, and its team, such as `1.1` |
+| `started_by` | object or null | `{"job", "label"}` of the worker that started this peer; null for a client job |
+| `peer_jobs` | array | The peers this job started: `{"job", "label", "runtime", "state"}` each |
+| `root_job` | string | The client job the peer chain began with (the job itself for a client job) |
+| `parent_job` | string or null | Repeats `started_by.job` |
 | `created_at`, `started_at`, `finished_at`, `deadline_at` | string or null | ISO 8601 times |
-| `seconds_since_last_event` | number or null | For a `queued` or `running` job: seconds since the runtime last reported activity |
-| `latest_message` | string or null | For a `running` job: the worker's latest message, up to 2000 characters |
-| `usage` | object | Runtime counters plus `wall_s` (seconds since start) and `children` (jobs this job created) |
-| `jobs` | array of strings | Only from `result` with `session`: every job id of the session in creation order |
+| `seconds_since_last_event` | number or null | For an unfinished job: seconds since the runtime last reported activity |
+| `latest_message` | string or null | For an unfinished job: the worker's latest message |
+| `usage` | object | Runtime counters plus `wall_s` and `peers` |
 
-## assign
+## Runtime tools
 
-Submit a job to a new session (`name` and `cwd`) or to an existing session (`session`). Returns at once; the job runs in the background.
+`claude`, `codex`, and `antigravity` start a job on their runtime. They return at once; the job runs in the background.
 
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
-| `text` | string, required | none | 1 to 100000 characters; the task for the worker |
-| `session` | string | none | 1 to 100 characters; name or id of an existing session; makes the call a follow-up |
+| `task` | string, required | none | 1 to 100000 characters; the task for the worker |
+| `cwd` | string | worker: its own `cwd` | Required for a new session from a client; absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
 | `name` | string | none | Required for a new session; pattern `^[a-z0-9][a-z0-9-]{0,39}$`; `conflict` when the name is taken |
-| `cwd` | string | worker: the parent job's folder | Required for a new session from a client; 1 to 4096 characters; absolute; see [cwd rules](#cwd-rules) |
-| `runtime` | string | the first runtime in configuration order that is enabled and whose CLI file exists | One of the configured runtimes (`claude`, `codex`, `antigravity`) |
-| `model` | string | the runtime's default model in `catalog` | Up to 100 characters; must be a model `catalog` lists |
-| `effort` | string | the model's `default_effort` in `catalog` | Up to 20 characters; must be one of the model's efforts |
+| `session` | string | none | Name or id of an existing session of this runtime; makes the call a follow-up |
+| `model` | string | the runtime's default model in `runtimes` | Up to 100 characters; must be a listed model |
+| `effort` | string | the model's default effort | Up to 20 characters; must be one of the model's efforts |
 | `timeout_s` | integer | `limits.job_timeout_s` (3600) | At least 60; capped at `limits.job_timeout_s` |
-| `budget_s` | integer | `limits.root_budget_s` (7200) | At least 60; capped at `limits.root_budget_s`; applies to a level-1 job only |
-| `caller_label` | string | none | Up to 80 characters; stored on the session and shown by `list` |
+| `team` | string | none: the first call opens a team | The team label from the first receipt of this conversation; pass it in every later call |
 
-- A worker may pass only `text`, `session`, `name`, `cwd`, `runtime`, `model`, `effort`, and `timeout_s`; any other field returns `invalid_argument`.
-- Follow-up: a `name`, `runtime`, `model`, `effort`, or `cwd` that differs from the session's returns `invalid_argument`. The job queues behind a running job of the same session, and an archived session is restored.
-- A disabled runtime (off in configuration, CLI not found, or not logged in) returns `disabled_runtime` with `runtime` and `reason`.
+- Team choice, in order: a worker's own team; the team of `session`; the named `team` of the caller's key; otherwise a new team. A `team` that conflicts with the worker's team or the session's team returns `invalid_argument` with `field: "team"`; another key's team returns `not_found`.
+- A `session` of another runtime returns `invalid_argument` with `field: "session"`. A follow-up with a `name`, `cwd`, `model`, or `effort` that differs from the session's returns `invalid_argument`.
 - When another queued or running session uses the same resolved `cwd`, the call succeeds and `warnings` names that session.
-- At most `limits.max_running` jobs (default 4) run at once on the host; the rest stay `queued`. A session runs one job at a time.
+- At most `limits.max_running` jobs (default 4) run at once on the host, and a session runs one job at a time; the rest stay `queued`.
 
 Receipt, when the client did not request an MCP task:
 
 ```json
 {"job": "job_81c0a1b2c3d4e5f6", "session": "ses_1f2e3d4c5b6a7980", "name": "fix-login",
  "cwd": "/home/me/code/app", "state": "queued", "warnings": [],
- "next": "Poll result(job) until the state is done, needs_input, failed, or interrupted."}
+ "label": "1.1/1", "team": "1.1",
+ "next": "The job runs in the background in team 1.1. Pass team: \"1.1\" in every later call of this session. Call wait(jobs: [job]) to block for up to 110 s, or keep working and call status(job) later."}
 ```
 
-- From an interactive Codex session on the gateway host, with `notify_codex = true`, the receipt adds `notification` ("A message will arrive in this Codex thread (<thread id>) when the job is done, needs_input, or failed.") and `next` says to wait for that message or poll ([usage.md](usage.md#codex-completion-messages)).
+- From an interactive Codex session on the gateway host, with `notify_codex = true`, the receipt adds `notification` and `next` says to wait for that message or poll ([usage.md](usage.md#codex-completion-messages)).
 - A client that declares MCP tasks (the `io.modelcontextprotocol/tasks` extension on revision 2026-07-28, or `params.task` on 2025-11-25) gets a task instead of the receipt; the task's final result is the job record, and `needs_input` maps to `input_required` (2026-07-28) or `completed` with the questions (2025-11-25).
-- Errors: `invalid_argument`, `not_found`, `conflict`, `cwd_not_allowed`, `disabled_runtime`, `limit_exceeded`, `paused`, `rate_limited`, `insufficient_scope`.
+- Errors: `invalid_argument`, `not_found`, `conflict`, `cwd_not_allowed`, `disabled_runtime`, `runtime_updating`, `limit_exceeded`, `paused`, `rate_limited`, `insufficient_scope`.
 
 ### cwd rules
 
@@ -116,177 +111,127 @@ Receipt, when the client did not request an MCP task:
 
 `cwd` is only where the worker starts. Under `approvals = "auto"` the worker may read, write, and run commands anywhere the user can ([SECURITY.md](../SECURITY.md)).
 
-## steer
+## wait
 
-Add a message to the running turn of a session.
+Block until jobs end, for up to 110 seconds.
 
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
-| `session` | string, required | none | 1 to 100 characters, name or id |
+| `jobs` | array of strings | none | 1 to 8 job ids |
+| `team` | string | none | Wait for every job of the team, including jobs that start while waiting |
+| `timeout_s` | integer | `100` | 1 to 110 |
+| `mode` | string | `"all"` | `"all"` returns when every job is final; `"any"` when one is |
+
+- Give exactly one of `jobs` or `team`, else `invalid_argument`.
+- Result: `{"finished": [<job record>], "running": ["<job>"], "timed_out": <bool>}`.
+- The gateway sends an SSE comment every `keepalive_s` seconds while the call is open.
+
+## status
+
+Read a job, a team, or your teams. Never waits.
+
+| Parameter | Type | Default | Rules |
+| --- | --- | --- | --- |
+| `job` | string | none | A job of your teams |
+| `team` | string | none | A team of your key (a worker: its own team) |
+
+- Give at most one of `job` or `team`; both return `invalid_argument`.
+- With `job`: the job record.
+- With `team`: `{"team", "jobs": [...]}`, oldest first, each item with `job`, `label`, `session`, `name`, `runtime`, `state`, `started_by` (a label), `summary` (the first 80 characters of the task), `created_at`, and `updated_at`.
+- With neither, from a client: `{"teams": [...]}`, newest first, at most 50, each with `team`, `created_at`, `runtimes`, `states` (jobs per state), and `jobs` (the queued and running ones). From a worker: its own team.
+
+## stop
+
+Stop one job or a whole team. `stop` never cascades to peers.
+
+| Parameter | Type | Default | Rules |
+| --- | --- | --- | --- |
+| `job` | string | none | A queued job is dropped as `interrupted`; a running job is interrupted |
+| `team` | string | none | Client only: drop every queued job and interrupt every running job of the team |
+
+- Give exactly one of `job` or `team`, else `invalid_argument`.
+- A worker may stop only the peers it started; another job, or `team`, returns `not_found`.
+- Result: `{"method": "stop", "interrupted": ["<job>"], "dropped": ["<job>"]}`.
+- Errors: `invalid_argument`, `not_found`, `no_running_job` (the job is already final).
+
+## reply
+
+Send text to a session: steer its running job, or start a follow-up.
+
+| Parameter | Type | Default | Rules |
+| --- | --- | --- | --- |
+| `job` | string | none | Names the job's session |
+| `session` | string | none | Name or id |
 | `text` | string, required | none | 1 to 20000 characters |
 
-- Result: `{"job": "<running job>", "method": "steer"}`. The transcript records a `user_message` event with `"steered": true`.
-- Supported by `claude` and `codex`. On `antigravity` it returns `unsupported` with `runtime`, `operation`, and `advice` ("Send the text with assign; it queues behind the running turn.").
-- A worker may not steer a session in its own ancestor chain: `limit_exceeded` with `limit: "cycle"`.
-- Errors: `not_found`, `no_running_job` (nothing running, or the turn has not started within 15 seconds), `unsupported`, `limit_exceeded`, `paused`.
-
-## interrupt
-
-Stop the running turn of a session and, with `cascade`, every queued or running descendant job. Queued jobs of the same session stay queued.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `session` | string, required | none | 1 to 100 characters, name or id |
-| `cascade` | boolean | `true` | Also interrupt the job's descendants |
-
-- Result: `{"job": "<job>", "method": "interrupt", "interrupted": ["<job>", "<child job>", ...]}`.
-- Each runtime gets up to 25 seconds to confirm the stop; otherwise its process group is killed. On `claude`, background tasks are stopped first. The job ends `interrupted` with error code `interrupted`.
-- Works while the gateway is paused.
-- Errors: `not_found`, `no_running_job`.
-
-## list
-
-List your sessions, newest activity first.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `all` | boolean | `false` | List every principal's sessions; needs scope `admin`, else `insufficient_scope` |
-| `archived` | boolean | `false` | List archived sessions instead of active ones |
-| `cwd` | string | none | Up to 4096 characters; keep sessions whose `cwd` equals or lies under this folder |
-
-- Result: `{"sessions": [...]}`, each entry with `id`, `name`, `runtime`, `model`, `effort`, `cwd`, `state`, `last_message`, `last_activity`, `caller_label`, `root_job`, `archived`, `principal`, and `unfinished_jobs` (`id`, `state`, `started_at`, `seconds_since_last_event`).
-- `state` is `archived` for an archived session, else the state of its first unfinished job, else `needs_input` when its latest job needs input, else `idle`.
-
-## result
-
-Return a job record. Never waits.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `job` | string | none | Pattern `^job_[0-9a-f]{16}$` |
-| `session` | string | none | 1 to 100 characters, name or id |
-
 - Give exactly one of `job` or `session`, else `invalid_argument`.
-- With `session`: the latest job's record plus `jobs`, every job id of the session in creation order. A session with no jobs returns `not_found`.
-- Errors: `invalid_argument`, `not_found`.
+- When the session's job is running and the runtime can steer (`claude`, `codex`): the text joins the running turn, and the result is `{"job", "method": "steer"}`.
+- Otherwise: a follow-up job in the same session and team, with the receipt fields plus `"method": "assign"`. From a worker it is a peer.
+- A worker may not reply to its own session (`invalid_argument`), because the follow-up would queue behind its own running job.
+- Errors: `invalid_argument`, `not_found`, `disabled_runtime`, `runtime_updating`, `limit_exceeded`, `paused`, `rate_limited`.
 
-## transcript
+## runtimes
 
-Read a session's events, oldest first, with secrets redacted.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `session` | string, required | none | 1 to 100 characters, name or id |
-| `since` | integer | none | At least 0; return events after this event id |
-| `limit` | integer | 50 | 1 to 200 |
-| `job` | string | none | Pattern `^job_[0-9a-f]{16}$`; only this job's events |
-
-- Result: `{"events": [{"id", "job", "time", "kind", ...}], "next": <last event id>, "more": <bool>}`.
-- Without `since`: the latest `limit` events, and `more` is `false`. With `since`: the next `limit` events after that id, and `more` says whether more follow; pass `next` as the new `since`.
-- Event kinds: `user_message`, `delegation`, `agent_message`, `command`, `file_change`, `tool_call`, `permission`, `usage`, `background`, `error`, and `notification_error`.
-- Values that start with `gwk_`, `gwc_`, `sk-`, `ghp_`, or `github_pat_`, and the text after `Bearer `, appear as `[redacted]`.
-- Errors: `not_found`.
-
-## archive
-
-Hide an idle session from `list`.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `session` | string, required | none | 1 to 100 characters, name or id |
-
-- Result: `{"session": "<id>", "method": "archive"}`, plus `warning` when the runtime's own session stays unchanged. Only `codex` archives its own session; `claude` and `antigravity` return a warning and the gateway still archives.
-- Errors: `not_found`, `conflict` (the session has a queued or running job).
-
-## unarchive
-
-Restore an archived session.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `session` | string, required | none | 1 to 100 characters, name or id |
-
-- Result: `{"session": "<id>", "method": "unarchive"}`, plus `warning` as for `archive`.
-- Errors: `not_found`.
-
-## delete
-
-Remove an idle session with its jobs and events. Files in `cwd` are never touched, and the audit rows stay.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `session` | string, required | none | 1 to 100 characters, name or id |
-
-- Result: `{"session": "<id>", "method": "delete"}`, plus `warning` when the runtime's own session could not be deleted.
-- Errors: `not_found`, `conflict` (a queued or running job; a job waiting for background tasks is `running`, so interrupt it first).
-
-## prune
-
-Archive your sessions that have been idle longer than `older_than` hours, and stop leftover process groups of your finished jobs. Never deletes.
-
-| Parameter | Type | Default | Rules |
-| --- | --- | --- | --- |
-| `older_than` | number | 24 | At least 0, in hours |
-
-- Result: `{"archived": ["<session id>", ...], "stopped_process_groups": [<pgid>, ...], "warnings": ["<text>", ...]}`.
-- Skips a session with a queued or running job. Stops only process groups recorded during the current boot: SIGTERM, then SIGKILL after 10 seconds.
-
-## catalog
-
-List runtimes, limits, budget, allowed roots, and the MCP revision in use. No parameters.
+List each runtime for a client key. No parameters. A worker's capability token gets `insufficient_scope`.
 
 ```json
 {
   "runtimes": {
     "codex": {
-      "version": "<cli version>", "logged_in": true, "auth_method": "<method>", "approvals": "auto",
+      "cli": "/home/me/.local/bin/codex", "version": "<cli version>", "logged_in": true, "auth_method": "<method>",
+      "approvals": "auto",
       "supports": ["archive", "delegate", "delete", "interrupt", "resume", "steer"], "unsupported": ["background"],
       "disabled": false, "disabled_reason": null,
+      "contract_state": "ok", "contract_checked_at": "<ISO time>", "contract_cli_version": "<cli version>",
+      "contract_reason": null, "activity": null,
       "models": {"<model id>": {"efforts": ["low", "medium", "high"], "default": true, "default_effort": "medium"}}
     }
   },
-  "limits": {"depth": 2, "fanout": 4, "concurrent_per_root": 8, "job_timeout_s": 3600, "root_budget_s": 7200, "max_running": 4},
-  "budget": {"root_job": null, "remaining_s": null, "remaining_children": null},
-  "allowed_roots": ["/home/me/code"],
-  "revision": "2026-07-28",
-  "tasks": true,
-  "paused": false,
   "warnings": []
 }
 ```
 
-- `supports` per runtime: `claude` has `background`, `delegate`, `delete`, `interrupt`, `resume`, `steer`; `codex` has `archive`, `delegate`, `delete`, `interrupt`, `resume`, `steer`; `antigravity` has `delegate`, `delete`, `interrupt`, `resume`.
-- `disabled_reason` is `disabled in configuration`, `CLI not found ...`, or `not logged in`. An unknown login status adds a warning and does not disable the runtime.
+- `contract_state` is `ok` or `failed` for the CLI version installed now, or `unchecked` when no check covers that version yet. `contract_reason` is set only when the state is `failed`.
+- `activity` is `updating` or `stopping` while `gw-admin runtimes update` holds the runtime, `checking` while a check runs, else null.
+- `disabled_reason` names why a runtime is off: off in configuration, CLI not found, not logged in, or `contract check failed on <version>: <reason>`.
 - Version and login status are cached for 60 seconds, model lists for 10 minutes; a failed model listing returns the last known list with a warning.
-- `budget` is filled only for a worker: its root job, the seconds left of the root budget, and the children it may still create.
+- No field reports the latest available CLI version: no vendor documents a command for it.
 
-## peers
+## Full tool set
 
-List the jobs of a root tree and the delegation limits left.
+Keys created with `gw-admin key create --tools full` or `gw-admin connect <client> --tools full` get the 12 tools of 0.5.0 instead of the simple set. They read by principal, so a job assigned from one client can be collected from another `full` key of the same principal. A worker never calls them.
 
-| Parameter | Type | Default | Rules |
+| Tool | Scope | Parameters | Result |
 | --- | --- | --- | --- |
-| `job` | string | worker: its own root | Pattern `^job_[0-9a-f]{16}$`; required with a client key (any of your jobs; its root tree is used) |
-
-- Result: `{"root_job", "jobs": [{"job", "session", "name", "runtime", "state", "parent_job", "depth", "cwd"}], "remaining": {"depth", "children", "concurrent", "budget_s"}}`.
-- Errors: `invalid_argument` (client key without `job`), `not_found`.
+| `assign` | `run` | `text` (required), `session`, `name`, `cwd`, `runtime`, `model`, `effort`, `timeout_s`, `budget_s` (at least 60, capped at `limits.chain_budget_s`), `caller_label` | The receipt; `assign` passes no `team`: a follow-up joins its session's team, a new session opens a new team |
+| `steer` | `run` | `session`, `text` (both required) | `{"job", "method": "steer"}`; `antigravity` returns `unsupported` |
+| `interrupt` | `run` | `session` (required), `cascade` (default `true`: also interrupt every running peer this job started) | `{"job", "method": "interrupt", "interrupted": [...]}` |
+| `list` | `read` | `all` (needs `admin`), `archived`, `cwd` | `{"sessions": [...]}`, newest activity first |
+| `result` | `read` | exactly one of `job` or `session` | The job record; with `session`, the latest record plus `jobs` |
+| `transcript` | `read` | `session` (required), `since`, `limit` (1 to 200, default 50), `job` | `{"events": [...], "next", "more"}`; secrets appear as `[redacted]` |
+| `archive`, `unarchive` | `run` | `session` (required) | `{"session", "method", "warning"}`; a session with a queued or running job is `conflict` |
+| `delete` | `run` | `session` (required) | Removes an idle session with its jobs and events; never touches files in `cwd` |
+| `prune` | `run` | `older_than` (hours, default 24) | `{"archived", "stopped_process_groups", "warnings"}`; never deletes |
+| `catalog` | `read` | none | The `runtimes` entries plus `limits`, `peers`, `allowed_roots`, `revision`, `tasks`, `paused`, and `warnings` |
+| `peers` | `read` | `job` (required) | `{"root_job", "team", "jobs": [...], "remaining": {"peer_jobs_this_hour", "concurrent", "budget_s"}}` for the job's peer chain |
 
 ## Error codes
 
 | Code | When | Extra fields |
 | --- | --- | --- |
-| `invalid_argument` | Schema or rule violation | `field`; `valid` for a bad `model` or `effort` |
-| `not_found` | Unknown or foreign session or job | `handle` |
+| `invalid_argument` | Schema or rule violation | `field`; the valid values for a bad `model` or `effort` |
+| `not_found` | Unknown job, session, or team, or one outside the caller's reach | `handle` |
 | `conflict` | Session busy, name taken, database busy | `reason` |
 | `cwd_not_allowed` | `cwd` fails the [cwd rules](#cwd-rules) | `cwd`, `reason` |
-| `no_running_job` | `steer` or `interrupt` with nothing running | |
+| `no_running_job` | `steer`, `interrupt`, or `stop` with nothing running | |
 | `unsupported` | The runtime lacks the operation | `runtime`, `operation`, `advice` |
-| `disabled_runtime` | Runtime off, CLI missing, or not logged in | `runtime`, `reason` |
-| `limit_exceeded` | Delegation limit | `limit` (`depth`, `fanout`, `concurrent_per_root`, `budget`, `cycle`), `value`, `max` |
+| `disabled_runtime` | Runtime off, CLI missing, logged out, or its contract check failed on the installed CLI version | `runtime`, `reason` |
+| `runtime_updating` | `gw-admin runtimes update` holds the runtime | `runtime`, `reason` |
+| `limit_exceeded` | Team or chain limit | `limit` (`peer_jobs_per_hour`, `concurrent_per_team`, `budget`), `value`, `max` |
 | `paused` | The gateway is paused | |
-| `insufficient_scope` | The key lacks the tool's scope, a worker calls a client-only tool, or `list` with `all` lacks `admin` | `scope` |
+| `insufficient_scope` | The key lacks the tool's scope, the tool is outside the key's tool set, or `list` with `all` lacks `admin` | `scope` or `tool_set` |
 | `rate_limited` | Per-principal rate limit | `retry_after_s` |
 
-Job `error.code` values in a job record: `interrupted`, `timeout`, `gateway_restart` (the gateway restarted while the job was unfinished), `runtime_failed`, `runtime_unavailable`, `runtime_auth`, and `invalid_argument` (the runtime rejected a listed model or effort).
+Job `error.code` values in a job record: `interrupted`, `timeout`, `gateway_restart` (the gateway restarted while the job was unfinished), `contract_failed` (the runtime's contract check failed on the installed CLI version), `runtime_failed`, `runtime_unavailable`, and `runtime_auth`.
 
-HTTP answers before any tool runs: 421 for a bad `Host`, 403 for a present `Origin` not in `allowed_origins`, 404 for another path, 405 for `GET` or `DELETE` on `/mcp`, 413 for a body over 4 MiB, 401 for a missing or invalid key, and 429 with `Retry-After` after repeated failed key attempts.
+HTTP answers before any tool runs: 421 for a bad `Host`, 403 for a present `Origin` not in `allowed_origins`, 404 for another path, 405 for `GET` or `DELETE` on `/mcp`, 400 for a key in the query string, 413 for a body over 4 MiB, 401 for a missing or invalid key, and 429 with `Retry-After` after repeated failed key attempts.

@@ -20,7 +20,7 @@ from gw_testkit.mcp import REVISIONS
 
 DEFAULT_MARKER = "integration"  # added by conftest to every test without its own level marker
 
-MARKERS = ("unit", "integration", "live", "vps")
+MARKERS = ("unit", "integration", "live")
 SAMPLES = ROOT / "tests" / "harness_samples"
 
 
@@ -110,10 +110,10 @@ def test_t0701_06_gateway_listens_on_loopback(gateway_factory) -> None:  # type:
     assert listening(port) == {"0100007F"}
 
 
-def test_t0701_07_live_and_vps_skipped(tmp_path: Path) -> None:
+def test_t0701_07_live_skipped(tmp_path: Path) -> None:
     junit = tmp_path / "skipped.xml"
-    env = {k: v for k, v in os.environ.items() if k not in ("LIVE_RUNTIME", "VPS_URL")}
-    proc = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-m", "live or vps", "-q",
+    env = {k: v for k, v in os.environ.items() if k != "LIVE_RUNTIME"}
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-m", "live", "-q",
                            f"--junitxml={junit}", "tests"], cwd=ROOT, capture_output=True, text=True, timeout=300,
                           env=env)
     assert proc.returncode == 0, proc.stdout + proc.stderr

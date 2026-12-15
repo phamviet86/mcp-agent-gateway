@@ -1,12 +1,12 @@
 id: pytest
 type: "0701"
-version: 0.5.0
-status: tested            # contract-tests 0701 passed in 0705 bp-01-default for 0.5.0 on 2026-12-14
+version: 1.0.0
+status: tested            # unit tests and contract-tests 0701 (version 2) passed in 0705 bp-01-default for 1.0.0 on 2026-12-15
 radar_ring: adopt
 subtopics: ["1001"]
 connection: M5
 replacement_level: B
-fits: [0705-mcp-agent-gateway-py/0701@1]
+fits: [0705-mcp-agent-gateway-py/0701@2]
 variant_of: null
 official_docs: https://docs.pytest.org/
 run_local: null             # no service of its own; runs inside the gateway process (test harness: blueprint compose.yaml)

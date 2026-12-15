@@ -1,12 +1,12 @@
 id: sqlite
 type: "0301"
-version: 0.5.0
-status: tested            # contract-tests 0301 (version 2) passed in 0705 bp-01-default for 0.5.0 on 2026-12-14
+version: 1.0.0
+status: tested            # unit tests and contract-tests 0301 (version 7) passed in 0705 bp-01-default for 1.0.0 on 2026-12-15 (migration 0002, F8)
 radar_ring: adopt
 subtopics: ["0601"]
 connection: M3
 replacement_level: B
-fits: [0705-mcp-agent-gateway-py/0301@2]
+fits: [0705-mcp-agent-gateway-py/0301@5]
 variant_of: null
 official_docs: https://sqlite.org/docs.html
 run_local: null             # no service of its own; runs inside the gateway process (test harness: blueprint compose.yaml)

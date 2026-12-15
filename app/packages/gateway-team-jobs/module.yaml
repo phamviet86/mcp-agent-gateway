@@ -1,0 +1,17 @@
+id: gateway-team-jobs
+type: "0203"
+version: 1.0.0
+status: tested            # unit tests and contract-tests 0203 (version 2) passed in 0705 bp-01-default for 1.0.0 on 2026-12-15 (runtime management, ADR 0024)
+radar_ring: trial
+subtopics: ["0503"]
+connection: M5
+replacement_level: B
+fits: [0705-mcp-agent-gateway-py/0203@1]
+variant_of: null
+# Job and team engine of the 0705 gateway: jobs and their queue, teams and labels, peer lineage, team limits,
+# wait, deadlines, restart recovery, and the kill switch, behind the contract 0203 interface. Split from the
+# 0.6.0 job core of bp-01 by ADR 0022 (stack 1.0.0). No vendor owns this engine; it uses only the Python
+# standard library (asyncio) and the stack's own modules.
+official_docs: https://docs.python.org/3.13/library/asyncio.html
+run_local: null             # no service of its own; runs inside the gateway process (test harness: blueprint compose.yaml)
+tests: tests/

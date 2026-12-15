@@ -128,10 +128,15 @@ class McpClient:
         return self.call_raw(tool, args, meta=meta, headers=headers).get("structuredContent") or {}
 
     def wait_job(self, job: str, states: tuple[str, ...] = FINAL_STATES, timeout: float = 60) -> dict[str, Any]:
+        """Poll `result(job)`; a `simple` key, which has no `result`, polls `status(job)` instead."""
         end = time.time() + timeout
         record: dict[str, Any] = {}
+        tool = "result"
         while time.time() < end:
-            record = self.call("result", {"job": job})
+            record = self.call(tool, {"job": job})
+            if tool == "result" and (record.get("error") or {}).get("code") == "insufficient_scope":
+                tool = "status"
+                continue
             if record.get("state") in states or "error" in record and "job" not in record:
                 return record
             time.sleep(0.3)

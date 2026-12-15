@@ -1,8 +1,9 @@
 """`GatewayGuard`: the request checks of contract 0602, in order, before any MCP handling.
 
 1 Host allow-list (421) - 2 Origin allow-list (403) - 3 path and method (404, 405) - 4 `/healthz` skips
-the rest - 5 bearer key or capability token through `0401` (401, 429, 503) - 6 capability tokens only
-with a local Host (inside the verifier) - 7 the per-principal rate limit runs in the job core.
+the rest - 5 no key in the query string (400, version 5) - 6 bearer key or capability token through `0401`
+(401, 429, 503) - 7 capability tokens only with a local Host (inside the verifier) - 8 the per-principal rate
+limit runs in the job core.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ log = logging.getLogger("gw_tooling.guard")
 
 AuditFailure = Callable[[AuthFailure, str, str | None], Awaitable[None]]
 Health = Callable[[], Awaitable[bool]]
+QUERY_KEYS = frozenset({"key", "token", "api_key", "access_token"})
 INVALID_BODY = {"error": "invalid_token", "error_description": "the credentials are missing, invalid, or revoked"}
 
 
@@ -92,6 +94,11 @@ class GatewayGuard:
         if method != "POST":
             return PlainTextResponse("method not allowed: this server has no standalone SSE stream",
                                      status_code=405, headers={"Allow": "POST"})
+        if QUERY_KEYS & {k.lower() for k in request.query_params}:
+            # step 5: never accept a key in the URL; no WWW-Authenticate, no failed-attempt count
+            return JSONResponse({"error": "invalid_request",
+                                 "error_description": "send the key in the Authorization header, never in the URL"},
+                                status_code=400)
         length = request.headers.get("content-length")
         if length and length.isdigit() and int(length) > MAX_BODY:
             return JSONResponse({"error": "request body larger than 4 MiB"}, status_code=413)

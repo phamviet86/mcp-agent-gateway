@@ -27,11 +27,13 @@ log = logging.getLogger("gw_auth")
 class Principal:
     id: str
     kind: Literal["client", "worker"]
-    scopes: frozenset[str]
-    key_id: str | None
-    job: str | None
-    root_job: str | None
-    depth: int | None
+    scopes: frozenset[str]                    # {"read", "run", "admin"} subset, or {"worker"}
+    tool_set: Literal["simple", "full"]       # always "simple" for a worker
+    peers: bool                               # api_keys.peers for a client key; True for a worker
+    key_id: str | None                        # set for a client key
+    job: str | None                           # set for a capability token
+    team: int | None                          # set for a capability token: jobs.team_id of its job
+    team_label: str | None                    # set for a capability token: "<client>.<team>", such as "1.1"
 
 
 @dataclass(frozen=True)
@@ -101,16 +103,20 @@ class ApiKeyVerifier:
             return self._known(parsed.key_id)
         self.limiter.success(parsed.key_id)
         if is_cap:
-            return Principal(id=str(row["principal"]), kind="worker", scopes=frozenset({"worker"}), key_id=None,
-                             job=str(row["job"]), root_job=str(row["root_job"]), depth=int(row["depth"]))
+            team = row.get("team_id")
+            return Principal(id=str(row["principal"]), kind="worker", scopes=frozenset({"worker"}),
+                             tool_set="simple", peers=True, key_id=None, job=str(row["job"]),
+                             team=None if team is None else int(team), team_label=row.get("team_label"))
         last = row.get("last_used_at")
         if last is None or now - float(last) >= TOUCH_INTERVAL_S:
             try:
                 self.store.touch_api_key(parsed.key_id, now)
             except Exception:  # noqa: BLE001 - a busy database must not turn a valid key into a 503
                 log.warning("last_used_at not written for key %s", parsed.key_id)
+        tool_set: Literal["simple", "full"] = "full" if row.get("tool_set") == "full" else "simple"
         return Principal(id=str(row["principal"]), kind="client", scopes=frozenset(str(row["scopes"]).split()),
-                         key_id=parsed.key_id, job=None, root_job=None, depth=None)
+                         tool_set=tool_set, peers=bool(row.get("peers", 1)), key_id=parsed.key_id, job=None,
+                         team=None, team_label=None)
 
 
 def www_authenticate(failure: AuthFailure) -> str:

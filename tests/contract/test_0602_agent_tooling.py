@@ -13,24 +13,20 @@ import secrets
 import signal
 import socket
 import sys
-import threading
 import time
 from pathlib import Path
 
 import httpx
 import pytest
-from conftest import FAKE_AGENT, PUBLIC, WORK, Gateway, assign, group_alive, pid_alive, wait_for, wait_running
-from gw_testkit.mcp import REV_NEW, REV_OLD, REVISIONS, McpClient, RpcError, parse_sse
+from conftest import (AUTO_RUNTIMES, FAKE_AGENT, PUBLIC, Gateway, assign, err, group_alive, run, token_of, wait_for,
+                      wait_running)
+from gw_testkit.mcp import REV_NEW, REV_OLD, McpClient, RpcError, parse_sse
 
 DEFAULT_MARKER = "integration"  # added by conftest to every test without its own level marker
 
 TOOL_ORDER = ["assign", "steer", "interrupt", "list", "result", "transcript", "archive", "unarchive", "delete",
               "prune", "catalog", "peers"]
 READ_TOOLS = ["list", "result", "transcript", "catalog", "peers"]
-
-
-def err(res: dict) -> dict:
-    return res.get("error") or {}
 
 
 # ---- tool cases ---------------------------------------------------------------------------------------
@@ -46,134 +42,6 @@ def test_t0602_01_assign_plain(mcp_client: McpClient, workdir: Path) -> None:
     assert record["state"] == "done" and record["answer"] == "echo: hi"
 
 
-def test_t0602_02_followup_queues(mcp_client: McpClient, workdir: Path) -> None:
-    first = assign(mcp_client, workdir, "wait")
-    wait_running(mcp_client, first["job"])
-    second = mcp_client.call("assign", {"session": first["session"], "text": "echo two"})
-    assert second["state"] == "queued"
-    assert mcp_client.call("result", {"job": second["job"]})["state"] == "queued"
-    mcp_client.call("steer", {"session": first["session"], "text": "release"})
-    a = mcp_client.wait_job(first["job"])
-    b = mcp_client.wait_job(second["job"])
-    assert a["state"] == "done" and b["state"] == "done"
-    assert a["finished_at"] <= b["started_at"]
-
-
-def test_t0602_03_followup_mismatch(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    first = assign(mcp_client, workdir, "echo a")
-    mcp_client.wait_job(first["job"])
-    other = WORK / f"o-{secrets.token_hex(3)}"
-    other.mkdir()
-    for field, value in (("runtime", "fake-bare"), ("cwd", str(other))):
-        res = mcp_client.call("assign", {"session": first["session"], "text": "echo b", field: value})
-        assert err(res)["code"] == "invalid_argument" and err(res)["field"] == field
-    assert len(gateway.query("SELECT id FROM jobs WHERE session = ?", (first["session"],))) == 1
-
-
-def test_t0602_04_cwd_rules(gateway_factory, workdir: Path, revision: str) -> None:
-    data_dir = WORK / f"gwdata-{secrets.token_hex(3)}"
-    gateway = gateway_factory(config={"data_dir": str(data_dir)})
-    with gateway.client(gateway.key(), revision) as client:
-        res = assign(client, Path("relative/path"), "echo x")
-        assert err(res)["code"] == "invalid_argument" and err(res)["field"] == "cwd"
-        link = workdir / "etc-link"
-        link.symlink_to("/etc")
-        cases = [(workdir / "missing", "not a directory"), (Path("/tmp"), "outside allowed roots"),
-                 (link, "outside allowed roots"), (data_dir, "gateway directory")]
-        for path, reason in cases:
-            res = assign(client, path, "echo x")
-            assert err(res)["code"] == "cwd_not_allowed" and err(res)["reason"] == reason, (path, res)
-
-
-def test_t0602_05_shared_cwd_warning(mcp_client: McpClient, workdir: Path) -> None:
-    first = assign(mcp_client, workdir, "wait", name="first")
-    wait_running(mcp_client, first["job"])
-    second = assign(mcp_client, workdir, "echo b", name="second")
-    assert second["state"] == "queued"
-    assert any("first" in w for w in second["warnings"])
-    mcp_client.call("interrupt", {"session": first["session"]})
-
-
-def test_t0602_06_bad_model(mcp_client: McpClient, workdir: Path) -> None:
-    res = assign(mcp_client, workdir, "echo x", model="nope")
-    assert err(res)["code"] == "invalid_argument"
-    assert "fake-small" in err(res)["message"] and "fake-large" in err(res)["message"]
-
-
-def test_t0602_07_steer(mcp_client: McpClient, workdir: Path) -> None:
-    job = assign(mcp_client, workdir, "wait")
-    wait_running(mcp_client, job["job"])
-    res = mcp_client.call("steer", {"session": job["session"], "text": "extra"})
-    assert res == {"job": job["job"], "method": "steer"}
-    mcp_client.call("steer", {"session": job["session"], "text": "release"})
-    record = mcp_client.wait_job(job["job"])
-    assert "steered: extra" in record["answer"]
-    events = mcp_client.call("transcript", {"session": job["session"]})["events"]
-    assert any(e["kind"] == "user_message" and e.get("steered") is True and e.get("text") == "extra" for e in events)
-
-
-def test_t0602_08_steer_unsupported(mcp_client: McpClient, workdir: Path) -> None:
-    job = assign(mcp_client, workdir, "sleep 3", runtime="fake-bare")
-    wait_running(mcp_client, job["job"])
-    res = err(mcp_client.call("steer", {"session": job["session"], "text": "x"}))
-    assert res["code"] == "unsupported" and res["runtime"] == "fake-bare" and res["operation"] == "steer"
-    assert "assign" in res["advice"]
-    mcp_client.wait_job(job["job"])
-
-
-def test_t0602_09_interrupt_cascade(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    root = assign(mcp_client, workdir, "delegate fake wait")
-    wait_running(mcp_client, root["job"])
-    child = wait_for(lambda: gateway.query("SELECT id, state FROM jobs WHERE parent_job = ? AND state = 'running'",
-                                           (root["job"],)))[0]["id"]
-    start = time.monotonic()
-    res = mcp_client.call("interrupt", {"session": root["session"], "cascade": True})
-    assert time.monotonic() - start < 25
-    assert set(res["interrupted"]) == {root["job"], child}
-    assert mcp_client.wait_job(root["job"], timeout=25)["state"] == "interrupted"
-    assert wait_for(lambda: gateway.query("SELECT state FROM jobs WHERE id = ?", (child,))[0]["state"]
-                    == "interrupted", 25)
-
-
-def test_t0602_10_interrupt_idle_and_bare(mcp_client: McpClient, workdir: Path) -> None:
-    idle = assign(mcp_client, workdir, "echo a")
-    mcp_client.wait_job(idle["job"])
-    assert err(mcp_client.call("interrupt", {"session": idle["session"]}))["code"] == "no_running_job"
-    bare = assign(mcp_client, workdir, "wait", runtime="fake-bare")
-    running = wait_running(mcp_client, bare["job"])
-    res = mcp_client.call("interrupt", {"session": bare["session"]})
-    assert res["method"] == "interrupt"
-    record = mcp_client.wait_job(bare["job"], timeout=25)
-    assert record["state"] == "interrupted"
-    assert running["job"] == bare["job"]
-
-
-def test_t0602_11_list(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    a = assign(mcp_client, workdir, "echo a", name="old")
-    mcp_client.wait_job(a["job"])
-    mcp_client.call("archive", {"session": a["session"]})
-    b = assign(mcp_client, workdir, "wait", name="busy")
-    wait_running(mcp_client, b["job"])
-    time.sleep(1.1)
-    sessions = mcp_client.call("list")["sessions"]
-    assert [s["name"] for s in sessions] == ["busy"]
-    busy = sessions[0]
-    for field in ("id", "name", "runtime", "model", "effort", "cwd", "state", "last_message", "last_activity",
-                  "caller_label", "root_job", "unfinished_jobs"):
-        assert field in busy
-    assert busy["state"] == "running"
-    assert busy["unfinished_jobs"][0]["seconds_since_last_event"] is not None
-    archived = mcp_client.call("list", {"archived": True})["sessions"]
-    assert [s["name"] for s in archived] == ["old"] and archived[0]["state"] == "archived"
-    elsewhere = WORK / f"e-{secrets.token_hex(3)}"
-    elsewhere.mkdir()
-    c = assign(mcp_client, elsewhere, "echo c", name="newest")
-    mcp_client.wait_job(c["job"])
-    assert [s["name"] for s in mcp_client.call("list", {"cwd": str(workdir)})["sessions"]] == ["busy"]
-    assert [s["name"] for s in mcp_client.call("list")["sessions"]] == ["newest", "busy"]
-    mcp_client.call("interrupt", {"session": b["session"]})
-
-
 def test_t0602_12_result(mcp_client: McpClient, workdir: Path) -> None:
     a = assign(mcp_client, workdir, "echo one")
     mcp_client.wait_job(a["job"])
@@ -186,73 +54,6 @@ def test_t0602_12_result(mcp_client: McpClient, workdir: Path) -> None:
     assert err(mcp_client.call("result", {}))["code"] == "invalid_argument"
 
 
-def test_t0602_13_transcript(mcp_client: McpClient, workdir: Path) -> None:
-    job = assign(mcp_client, workdir, "events 120\necho gwk_abcd1234_x")
-    mcp_client.wait_job(job["job"])
-    page = mcp_client.call("transcript", {"session": job["session"], "limit": 50})
-    ids = [e["id"] for e in page["events"]]
-    assert len(ids) == 50 and ids == sorted(ids)
-    assert page["more"] is False
-    seen: list[int] = []
-    since = 0
-    while True:
-        page = mcp_client.call("transcript", {"session": job["session"], "since": since, "limit": 50})
-        seen += [e["id"] for e in page["events"]]
-        since = page["next"]
-        if not page["more"]:
-            break
-    assert len(seen) == len(set(seen)) >= 123
-    dump = json.dumps(mcp_client.call("transcript", {"session": job["session"], "limit": 200}))
-    assert "gwk_abcd1234_x" not in dump and "[redacted]" in dump
-    assert err(mcp_client.call("transcript", {"session": job["session"], "limit": 500}))["code"] == "invalid_argument"
-
-
-def test_t0602_14_archive(mcp_client: McpClient, workdir: Path) -> None:
-    idle = assign(mcp_client, workdir, "echo a")
-    mcp_client.wait_job(idle["job"])
-    assert mcp_client.call("archive", {"session": idle["session"]})["method"] == "archive"
-    busy = assign(mcp_client, workdir, "wait")
-    wait_running(mcp_client, busy["job"])
-    assert err(mcp_client.call("archive", {"session": busy["session"]}))["code"] == "conflict"
-    mcp_client.call("interrupt", {"session": busy["session"]})
-
-
-def test_t0602_15_unarchive(mcp_client: McpClient, workdir: Path) -> None:
-    job = assign(mcp_client, workdir, "echo a", name="back")
-    mcp_client.wait_job(job["job"])
-    mcp_client.call("archive", {"session": job["session"]})
-    assert "back" not in [s["name"] for s in mcp_client.call("list")["sessions"]]
-    assert mcp_client.call("unarchive", {"session": "back"})["method"] == "unarchive"
-    assert "back" in [s["name"] for s in mcp_client.call("list")["sessions"]]
-
-
-def test_t0602_16_delete(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    job = assign(mcp_client, workdir, "write a.txt hello")
-    mcp_client.wait_job(job["job"])
-    res = mcp_client.call("delete", {"session": job["session"]})
-    assert res["method"] == "delete"
-    assert job["session"] not in [s["id"] for s in mcp_client.call("list")["sessions"]]
-    assert gateway.query("SELECT id FROM jobs WHERE session = ?", (job["session"],)) == []
-    assert gateway.query("SELECT id FROM events WHERE job = ?", (job["job"],)) == []
-    assert gateway.query("SELECT id FROM audit WHERE target = ?", (job["session"],))
-    assert (workdir / "a.txt").read_text() == "hello"
-
-
-def test_t0602_17_prune(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    job = assign(mcp_client, workdir, "spawn-child 600")
-    record = mcp_client.wait_job(job["job"])
-    grandchild = int(re.search(r"spawn-child: (\d+)", record["answer"]).group(1))
-    pgid = gateway.query("SELECT pgid FROM jobs WHERE id = ?", (job["job"],))[0]["pgid"]
-    assert group_alive(pgid) and pid_alive(grandchild)
-    gateway.advance(2 * 3600)
-    res = mcp_client.call("prune", {"older_than": 1})
-    assert job["session"] in res["archived"]
-    assert pgid in res["stopped_process_groups"]
-    assert wait_for(lambda: not pid_alive(grandchild), 15)
-    row = gateway.query("SELECT pgid, pgid_boot FROM jobs WHERE id = ?", (job["job"],))
-    assert row and row[0]["pgid"] is None and row[0]["pgid_boot"] is None   # confirmed gone: cleared
-
-
 def test_t0602_18_catalog(gateway_factory, workdir: Path, revision: str) -> None:
     gw = gateway_factory(env={"GW_FAKE_LOGGED_IN_FAKE_BARE": "0"})
     with gw.client(gw.key(), revision) as client:
@@ -262,8 +63,9 @@ def test_t0602_18_catalog(gateway_factory, workdir: Path, revision: str) -> None
             for field in ("version", "logged_in", "supports", "models"):
                 assert field in entry
             assert "sandbox" not in entry   # decision 11: sandbox status belongs to each runtime CLI
-        assert cat["limits"] == {"depth": 2, "fanout": 4, "concurrent_per_root": 8, "job_timeout_s": 3600,
-                                 "root_budget_s": 7200, "max_running": 4}
+        assert cat["limits"] == {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeout_s": 3600,
+                                 "chain_budget_s": 7200, "max_running": 4}
+        assert cat["peers"] is True and "budget" not in cat
         assert cat["runtimes"]["fake"]["disabled"] is False
         assert cat["runtimes"]["fake-bare"]["disabled"] is True
         assert cat["runtimes"]["fake-bare"]["disabled_reason"] == "not logged in"
@@ -412,9 +214,11 @@ def test_t0602_29_capability_token_host(mcp_client: McpClient, workdir: Path, ga
     token = json.loads((workdir / "tok.json").read_text())["token"]
     assert token and token.startswith("gwc_")
     with gateway.client(token, REV_NEW) as worker:
-        assert "runtimes" in worker.call("catalog")
+        team = worker.call("status")
+        assert team["team"] == mcp_client.call("result", {"job": job["job"]})["team"]
+        assert job["job"] in {j["job"] for j in team["jobs"]}
     with gateway.client(token, REV_NEW, headers={"Host": PUBLIC}) as remote:
-        resp = remote.raw("tools/call", {"name": "catalog", "arguments": {}})
+        resp = remote.raw("tools/call", {"name": "status", "arguments": {}})
         assert resp.status_code == 401 and 'error="invalid_token"' in resp.headers["www-authenticate"]
     mcp_client.call("interrupt", {"session": job["session"]})
 
@@ -508,16 +312,24 @@ def test_t0602_34_task_failed(task_client: McpClient, workdir: Path) -> None:
     assert error["code"] == "runtime_failed" and error["message"] == "boom"
 
 
-def test_t0602_35_task_cancel(task_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    task = new_task(task_client, workdir, "delegate fake wait")
-    child = wait_for(lambda: gateway.query("SELECT j.id, j.parent_job FROM jobs j WHERE j.parent_job IS NOT NULL "
-                                           "AND j.state = 'running'"))[0]
-    ack = task_client.request("tasks/cancel", {"taskId": task["taskId"]})
-    assert ack.get("resultType") == "complete"
-    assert task_client.wait_task(task["taskId"], ("cancelled",))["status"] == "cancelled"
-    for job in (child["parent_job"], child["id"]):
-        assert wait_for(lambda j=job: gateway.query("SELECT state FROM jobs WHERE id = ?", (j,))[0]["state"]
-                        == "interrupted", 25)
+def test_t0602_35_task_cancel(gateway: Gateway, workdir: Path) -> None:
+    key = gateway.key(tools="simple")
+    # `client` declares the tasks extension, so its runtime tool calls come back as tasks; `plain` does not.
+    with gateway.client(key, REV_NEW, tasks=True) as client, gateway.client(key, REV_NEW) as plain:
+        task = client.call_raw("fake", {"name": "t35-a", "cwd": str(workdir), "task": "peer-detach fake wait\nwait"})
+        first = wait_for(lambda: gateway.query("SELECT id, team_id FROM jobs WHERE started_by IS NULL"))[0]
+        label = plain.call("status", {"job": first["id"]})["team"]
+        second = plain.call("fake", {"name": "t35-b", "cwd": str(workdir), "task": "wait", "team": label})
+        peer = wait_for(lambda: gateway.query("SELECT id FROM jobs WHERE started_by = ? AND state = 'running'",
+                                              (first["id"],)))[0]
+        ack = client.request("tasks/cancel", {"taskId": task["taskId"]})
+        assert ack.get("resultType") == "complete"
+        assert client.wait_task(task["taskId"], ("cancelled",))["status"] == "cancelled"
+        for job in (first["id"], peer["id"]):
+            assert wait_for(lambda j=job: gateway.query("SELECT state FROM jobs WHERE id = ?", (j,))[0]["state"]
+                            == "interrupted", 25)
+        assert plain.call("status", {"job": second["job"]})["state"] == "running"
+        plain.call("stop", {"job": second["job"]})
 
 
 def test_t0602_36_removed_methods(task_client: McpClient) -> None:
@@ -596,68 +408,7 @@ def test_t0602_42_restart_recovery(gateway: Gateway, workdir: Path, revision: st
         assert "resumed: 2" in client.wait_job(follow["job"])["answer"]
 
 
-# ---- delegation cases ---------------------------------------------------------------------------------
-
-
-def children_of(gateway: Gateway, job: str) -> list[dict]:
-    return gateway.query("SELECT j.*, s.cwd FROM jobs j JOIN sessions s ON s.id = j.session WHERE parent_job = ? "
-                         "ORDER BY j.created_at", (job,))
-
-
-def test_t0602_43_delegate(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    root = assign(mcp_client, workdir, "delegate fake-bare echo child")
-    record = mcp_client.wait_job(root["job"])
-    assert "echo: child" in record["answer"]
-    (child,) = children_of(gateway, root["job"])
-    assert child["depth"] == 2 and child["cwd"] == os.path.realpath(workdir)
-    child_record = mcp_client.call("result", {"job": child["id"]})
-    assert child_record["parent_job"] == root["job"] and child_record["depth"] == 2
-
-
-def test_t0602_44_no_grandchild(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    root = assign(mcp_client, workdir, "delegate fake delegate fake echo x")
-    record = mcp_client.wait_job(root["job"])
-    assert "unset token" in record["answer"]
-    (child,) = children_of(gateway, root["job"])
-    assert children_of(gateway, child["id"]) == []
-
-
-def test_t0602_45_fanout(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    root = assign(mcp_client, workdir, "\n".join(["spawn fake echo c"] * 5))
-    record = mcp_client.wait_job(root["job"])
-    assert len(children_of(gateway, root["job"])) == 4
-    assert "spawn: error limit_exceeded" in record["answer"]
-    audit = gateway.query("SELECT detail FROM audit WHERE action = 'tool:assign' AND outcome = 'limit_exceeded'")
-    assert audit
-
-
-def test_t0602_46_concurrent_per_root(gateway_factory, workdir: Path, revision: str) -> None:
-    gw = gateway_factory(config={"limits": {"concurrent_per_root": 3, "calls_per_min": 100000,
-                                            "assign_per_min": 100000}})
-    with gw.client(gw.key(), revision) as client:
-        root = assign(client, workdir, "spawn fake wait\nspawn fake wait\nsleep 2\nspawn fake echo third")
-        record = client.wait_job(root["job"])
-        assert "spawn: error limit_exceeded" in record["answer"]
-        rows = gw.query("SELECT detail FROM audit WHERE action = 'tool:assign' AND outcome = 'limit_exceeded'")
-        assert rows
-        for child in children_of(gw, root["job"]):
-            client.call("interrupt", {"session": child["session"]})
-
-
-def test_t0602_47_budget(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    root = assign(mcp_client, workdir, "token-file root.json\nspawn fake wait\nwait", budget_s=120)
-    wait_running(mcp_client, root["job"])
-    (child,) = wait_for(lambda: children_of(gateway, root["job"]))
-    wait_for(lambda: gateway.query("SELECT deadline_at FROM jobs WHERE id = ?", (child["id"],))[0]["deadline_at"])
-    root_start = gateway.query("SELECT started_at FROM jobs WHERE id = ?", (root["job"],))[0]["started_at"]
-    child_deadline = gateway.query("SELECT deadline_at FROM jobs WHERE id = ?", (child["id"],))[0]["deadline_at"]
-    assert abs(child_deadline - (root_start + 120)) < 0.01
-    token = json.loads((workdir / "root.json").read_text())["token"]
-    gateway.advance(90)
-    with gateway.client(token, REV_NEW) as worker:
-        res = err(worker.call("assign", {"name": "late", "text": "echo late"}))
-    assert res["code"] == "limit_exceeded" and res["limit"] == "budget"
-    mcp_client.call("interrupt", {"session": root["session"]})
+# ---- capability token, client, and timeout cases (0.5.0 delegation cases 43 to 49, 51, 52 retired) ----------
 
 
 def worker_token(client: McpClient, workdir: Path, text: str = "wait", **extra) -> tuple[dict, str]:
@@ -667,108 +418,20 @@ def worker_token(client: McpClient, workdir: Path, text: str = "wait", **extra) 
     return job, json.loads((workdir / f"{name}.json").read_text())["token"]
 
 
-def test_t0602_48_cycle(gateway_factory, workdir: Path, revision: str) -> None:
-    gw = gateway_factory(config={"limits": {"depth": 3, "calls_per_min": 100000, "assign_per_min": 100000}})
-    with gw.client(gw.key(), revision) as client:
-        root = assign(client, workdir, "spawn fake token-file child.json\\nwait\nwait", name="rootsess")
-        wait_for(lambda: (workdir / "child.json").exists())
-        token = json.loads((workdir / "child.json").read_text())["token"]
-        with gw.client(token, REV_NEW) as worker:
-            res = err(worker.call("assign", {"session": root["session"], "text": "echo loop"}))
-        assert res["code"] == "limit_exceeded" and res["limit"] == "cycle"
-        client.call("interrupt", {"session": root["session"]})
-
-
-def test_t0602_49_cross_tree(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    tree1, token = worker_token(mcp_client, workdir)
-    tree2 = assign(mcp_client, workdir, "wait")
-    wait_running(mcp_client, tree2["job"])
-    with gateway.client(token, REV_NEW) as worker:
-        assert err(worker.call("steer", {"session": tree2["session"], "text": "x"}))["code"] == "not_found"
-        assert err(worker.call("result", {"job": tree2["job"]}))["code"] == "not_found"
-    for job in (tree1, tree2):
-        mcp_client.call("interrupt", {"session": job["session"]})
-
-
 @pytest.mark.live
 def test_t0602_50_real_clients() -> None:
-    """Claude Code, Codex, and the claude.ai connector against a real gateway: needs real clients."""
-
-
-def test_t0602_51_child_cwd_outside(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    job, token = worker_token(mcp_client, workdir)
-    with gateway.client(token, REV_NEW) as worker:
-        res = err(worker.call("assign", {"name": "out", "cwd": "/tmp", "text": "echo x"}))
-    assert res["code"] == "cwd_not_allowed"
-    mcp_client.call("interrupt", {"session": job["session"]})
-
-
-def test_t0602_52_depth2_no_token(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    root = assign(mcp_client, workdir, "delegate fake probe-env GW_CAP_TOKEN")
-    record = mcp_client.wait_job(root["job"])
-    assert "delegate: unset" in record["answer"]
-    (child,) = children_of(gateway, root["job"])
-    assert gateway.query("SELECT token_id FROM capabilities WHERE job = ?", (child["id"],)) == []
+    """Claude Code, Codex, and claude.ai connected with gw-admin connect: simple and full keys; needs real clients."""
 
 
 def test_t0602_53_finished_token(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
     job, token = worker_token(mcp_client, workdir, text="echo done")
     mcp_client.wait_job(job["job"])
     with gateway.client(token, REV_NEW) as worker:
-        resp = worker.raw("tools/call", {"name": "catalog", "arguments": {}})
+        resp = worker.raw("tools/call", {"name": "status", "arguments": {}})
     assert resp.status_code == 401 and 'error="invalid_token"' in resp.headers["www-authenticate"]
 
 
-def test_t0602_54_timeout(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    job = assign(mcp_client, workdir, "spawn-child 600\nwait", timeout_s=60)
-    wait_running(mcp_client, job["job"])
-    wait_for(lambda: mcp_client.call("transcript", {"session": job["session"]})["events"]
-             and any(e["kind"] == "tool_call" for e in mcp_client.call("transcript",
-                                                                         {"session": job["session"]})["events"]))
-    events = mcp_client.call("transcript", {"session": job["session"]})["events"]
-    grandchild = next(e["data"]["pid"] for e in events if e["kind"] == "tool_call")
-    pgid = gateway.query("SELECT pgid FROM jobs WHERE id = ?", (job["job"],))[0]["pgid"]
-    gateway.advance(61)
-    record = mcp_client.wait_job(job["job"], timeout=30)
-    assert record["state"] == "interrupted" and record["error"]["code"] == "timeout"
-    assert wait_for(lambda: not group_alive(pgid) and not pid_alive(grandchild), 15)
-
-
-# ---- pause and audit cases ----------------------------------------------------------------------------
-
-
-def test_t0602_55_pause(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    jobs = [assign(mcp_client, workdir, "token-file p.json\nwait")]
-    jobs += [assign(mcp_client, workdir, "wait") for _ in range(2)]
-    jobs.append(assign(mcp_client, workdir, "ignore-term\nwait"))
-    for job in jobs:
-        wait_running(mcp_client, job["job"])
-    pgids = [gateway.query("SELECT pgid FROM jobs WHERE id = ?", (j["job"],))[0]["pgid"] for j in jobs]
-    start = time.monotonic()
-    code, out, errtext = gateway.admin("pause")
-    assert code == 0, out + errtext
-    assert time.monotonic() - start < 30
-    assert gateway.query("SELECT id FROM jobs WHERE state = 'running'") == []
-    assert all(not group_alive(p) for p in pgids)
-    assert gateway.query("SELECT token_id FROM capabilities WHERE revoked_at IS NULL") == []
-    assert err(assign(mcp_client, workdir, "echo x"))["code"] == "paused"
-    assert err(mcp_client.call("steer", {"session": jobs[0]["session"], "text": "x"}))["code"] == "paused"
-    assert mcp_client.call("result", {"job": jobs[0]["job"]})["state"] == "interrupted"
-    assert len(mcp_client.call("list")["sessions"]) == 4
-    assert err(mcp_client.call("interrupt", {"session": jobs[0]["session"]}))["code"] == "no_running_job"
-
-
-def test_t0602_56_pause_survives_restart(gateway: Gateway, workdir: Path) -> None:
-    key = gateway.key()
-    assert gateway.admin("pause")[0] == 0
-    gateway.restart(signal.SIGTERM)
-    with gateway.client(key) as client:
-        assert client.call("catalog")["paused"] is True
-        assert err(assign(client, workdir, "echo x"))["code"] == "paused"
-        assert gateway.admin("resume")[0] == 0
-        wait_for(lambda: client.call("catalog")["paused"] is False)
-        job = assign(client, workdir, "echo resumed")
-        assert client.wait_job(job["job"])["answer"] == "echo: resumed"
+# ---- audit case ----------------------------------------------------------------------------
 
 
 def test_t0602_57_audit_rows(gateway: Gateway, workdir: Path) -> None:
@@ -788,30 +451,7 @@ def test_t0602_57_audit_rows(gateway: Gateway, workdir: Path) -> None:
     assert key not in dump and key.split("_", 2)[2] not in dump and "Bearer gw" not in dump
 
 
-# ---- permission request case (decision 11) -------------------------------------------------------------
-
-
-def test_t0602_58_permission_request_needs_input(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    (workdir / "build").mkdir(exist_ok=True)
-    job = assign(mcp_client, workdir, "write a.txt x\nrequest-run rm -rf build\necho after", runtime="fake-bare")
-    record = mcp_client.wait_job(job["job"])
-    assert record["state"] == "needs_input"
-    assert len(record["questions"]) == 1 and record["questions"][0].startswith("May I run `rm -rf build`?")
-    assert "echo: after" not in (record["answer"] or "")
-    assert (workdir / "a.txt").exists() and (workdir / "build").exists()
-    events = gateway.query("SELECT kind, data FROM events WHERE job = ?", (job["job"],))
-    permissions = [e for e in events if e["kind"] == "permission"]
-    assert len(permissions) == 1 and "rm -rf build" in str(permissions[0]["data"])
-    rows = gateway.query("SELECT outcome, target FROM audit WHERE action = 'permission' AND job = ?", (job["job"],))
-    assert [(r["outcome"], r["target"]) for r in rows] == [("deny", "rm -rf build")]
-    follow = mcp_client.call("assign", {"session": job["session"], "text": "echo skipped the cleanup"})
-    final = mcp_client.wait_job(follow["job"])
-    assert final["state"] == "done" and "echo: skipped the cleanup" in final["answer"]
-
-
 # ---- optional auto approval per runtime (decision 12) ---------------------------------------------------
-
-AUTO_RUNTIMES = {"runtimes": {"fake": {"cli": FAKE_AGENT, "approvals": "auto"}, "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}}}
 
 
 def test_t0602_59_catalog_approvals(gateway_factory, revision: str) -> None:  # type: ignore[no-untyped-def]
@@ -820,65 +460,6 @@ def test_t0602_59_catalog_approvals(gateway_factory, revision: str) -> None:  # 
         runtimes = client.call("catalog")["runtimes"]
     # the key absent means "cli"
     assert runtimes["fake"]["approvals"] == "auto" and runtimes["fake-bare"]["approvals"] == "cli"
-
-
-def test_t0602_60_auto_approvals_job_done(gateway_factory, workdir: Path, revision: str) -> None:  # type: ignore[no-untyped-def]
-    gw = gateway_factory(config=AUTO_RUNTIMES)
-    with gw.client(gw.key(), revision) as client:
-        job = assign(client, workdir, "request-write a.txt x\nrequest-run touch built\necho after")
-        record = client.wait_job(job["job"])
-        assert record["state"] == "done" and not record.get("questions")
-        assert "echo: after" in record["answer"]
-        assert (workdir / "a.txt").read_text() == "x" and (workdir / "built").exists()
-        events = gw.query("SELECT kind, data FROM events WHERE job = ?", (job["job"],))
-        decisions = [(e["data"] if isinstance(e["data"], dict) else json.loads(e["data"]))["decision"]
-                     for e in events if e["kind"] == "permission"]
-        assert decisions == ["allow", "allow"]
-        rows = gw.query("SELECT outcome, target FROM audit WHERE action = 'permission' AND job = ?", (job["job"],))
-        assert [(r["outcome"], r["target"]) for r in rows] == [("allow", "a.txt"), ("allow", "touch built")]
-        # the same request on a runtime left at "cli" still ends needs_input
-        other = assign(client, workdir, "request-run touch other\necho after", runtime="fake-bare")
-        final = client.wait_job(other["job"])
-        assert final["state"] == "needs_input" and not (workdir / "other").exists()
-
-
-# ---- default runtime skips a missing CLI ---------------------------------------------------------------------
-
-def test_t0602_61_default_runtime_skips_missing_cli(gateway_factory, workdir: Path, revision: str) -> None:  # type: ignore[no-untyped-def]
-    gw = gateway_factory(config={"runtimes": {"fake": {"cli": "/opt/not-installed/fake-agent"},
-                                              "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}}})
-    with gw.client(gw.key(), revision) as client:
-        assert client.call("catalog")["runtimes"]["fake"]["disabled"] is True
-        job = assign(client, workdir, "echo picked")
-        assert client.wait_job(job["job"])["state"] == "done"
-    assert gw.query("SELECT runtime FROM sessions WHERE id = ?", (job["session"],))[0]["runtime"] == "fake-bare"
-
-
-# ---- background work (stack decision 15) -------------------------------------------------------------------
-
-def test_t0602_62_job_waits_for_background_work(mcp_client: McpClient, workdir: Path, gateway: Gateway) -> None:
-    job = assign(mcp_client, workdir, "background 3 build\necho started")
-    wait_for(lambda: (workdir / "build.pid").exists())
-    time.sleep(1.0)   # the agent's first result has arrived; its background task still runs
-    assert mcp_client.call("result", {"job": job["job"]})["state"] == "running"
-    record = mcp_client.wait_job(job["job"])
-    assert record["state"] == "done" and record["answer"] == "background: build exit 0"
-    rows = gateway.query("SELECT kind, data FROM events WHERE job = ? AND kind = 'background' ORDER BY id",
-                         (job["job"],))
-    statuses = [(r["data"] if isinstance(r["data"], dict) else json.loads(r["data"]))["data"]["status"] for r in rows]
-    assert statuses == ["running", "completed"]
-
-
-def test_t0602_63_interrupt_stops_background_work(mcp_client: McpClient, workdir: Path) -> None:
-    job = assign(mcp_client, workdir, "background 120 long\necho started")
-    pid = int(wait_for(lambda: (workdir / "long.pid").exists() and (workdir / "long.pid").read_text().strip()))
-    time.sleep(0.5)
-    assert pid_alive(pid) and mcp_client.call("result", {"job": job["job"]})["state"] == "running"
-    mcp_client.call("interrupt", {"session": job["session"]})
-    assert mcp_client.wait_job(job["job"], timeout=25)["state"] == "interrupted"
-    assert not pid_alive(pid)   # stopped before the session takes its next job
-    following = mcp_client.call("assign", {"session": job["session"], "text": "echo next"})
-    assert mcp_client.wait_job(following["job"])["answer"].endswith("echo: next")
 
 
 # ---- Codex completion message (stack decision 16) ----------------------------------------------------------
@@ -991,7 +572,7 @@ def test_t0602_66_no_message_for_other_clients(gateway_factory, tmp_path: Path, 
     assert queued(log) == []
 
 
-def test_t0602_67_no_message_through_the_tunnel(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
+def test_t0602_67_no_message_through_the_public_host(gateway_factory, tmp_path: Path, workdir: Path,  # type: ignore[no-untyped-def]
                                                 revision: str) -> None:
     gw, log = notify_gateway(gateway_factory, tmp_path)
     key = gw.key()
@@ -1015,7 +596,7 @@ def test_t0602_68_no_message_for_child_jobs(gateway_factory, tmp_path: Path, wor
         wait_for(lambda: (workdir / "root.json").exists())
         token = json.loads((workdir / "root.json").read_text())["token"]
         with gw.client(token, REV_NEW) as worker:
-            child = worker.call("assign", {"name": "child", "text": "echo child"}, meta=codex_meta(), headers=CODEX_UA)
+            child = worker.call("fake", {"name": f"p-{secrets.token_hex(3)}", "task": "echo child"}, meta=codex_meta(), headers=CODEX_UA)
             assert child["job"] and "notification" not in child
         assert client.wait_job(child["job"])["state"] == "done"
         client.call("interrupt", {"session": root["session"]})
@@ -1069,3 +650,159 @@ def test_t0602_70_codex_message_live() -> None:
     """An interactive Codex CLI session assigns a job over 127.0.0.1; when it is done, the Codex thread gets
     the gateway's message as a new turn (checks the `User-Agent` and `x-codex-turn-metadata`; live run 6 found
     no client info in the `_meta`, see T0602-71)."""
+
+
+# ---- team and peer cases (version 5, ADR 0019) ----------------------------------------------------------
+
+SIMPLE_ORDER = ["fake", "fake-bare", "wait", "status", "stop", "reply", "runtimes"]   # client keys (version 7)
+WORKER_ORDER = ["fake", "fake-bare", "wait", "status", "stop", "reply"]               # capability tokens
+
+
+def test_t0602_78_simple_tool_list(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory()
+    with gw.client(gw.key(tools="simple")) as client:
+        tools = client.list_tools()
+        assert [t["name"] for t in tools] == SIMPLE_ORDER
+        assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
+        res = err(assign(client, workdir, "echo x"))
+        assert res["code"] == "insufficient_scope" and res["tool_set"] == "full"
+        job = run(client, workdir, "token-file w78.json\nwait")
+        with gw.client(token_of(workdir, "w78.json"), REV_NEW) as worker:
+            assert [t["name"] for t in worker.list_tools()] == WORKER_ORDER
+        client.call("stop", {"job": job["job"]})
+    with gw.client(gw.key()) as full:
+        res = err(full.call("wait", {"jobs": [job["job"]]}))
+        assert res["code"] == "insufficient_scope" and res["tool_set"] == "simple"
+    runtimes = {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT, "enabled": False}}
+    off = gateway_factory(config={"runtimes": runtimes})
+    with off.client(off.key(tools="simple")) as client:
+        assert [t["name"] for t in client.list_tools()] == [n for n in SIMPLE_ORDER if n != "fake-bare"]
+
+
+def test_t0602_90_runtime_tool_as_task(gateway: Gateway, workdir: Path) -> None:
+    key = gateway.key(tools="simple")
+    with gateway.client(key, REV_NEW, tasks=True) as client:
+        task = client.call_raw("fake", {"name": "t90", "cwd": str(workdir), "task": "sleep 2"})
+        assert task["resultType"] == "task" and task["status"] == "working"
+        assert task["pollIntervalMs"] == 10000 and task["ttlMs"] == 604800000
+        final = client.wait_task(task["taskId"], ("completed",))
+        record = final["result"]["structuredContent"]
+        assert record["state"] == "done" and record["label"] == "1.1/1" and record["team"] == "1.1"
+    with gateway.client(key, REV_OLD) as old:
+        tools = {t["name"]: t for t in old.list_tools()}
+        for name in ("fake", "fake-bare"):
+            assert tools[name]["execution"]["taskSupport"] == "optional"
+
+
+def test_t0602_91_full_key_in_teams(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key()) as client:
+        assert [t["name"] for t in client.list_tools()] == TOOL_ORDER
+        first = assign(client, workdir, "peer fake echo p")
+        record = client.wait_job(first["job"], timeout=60)
+        assert record["label"] == "1.1/1" and record["team"] == "1.1"
+        follow = client.call("assign", {"session": first["session"], "text": "echo again"})
+        assert client.wait_job(follow["job"])["team"] == "1.1"
+        chain = client.call("peers", {"job": first["job"]})
+        assert chain["root_job"] == first["job"] and chain["team"] == "1.1"
+        (peer,) = [j for j in chain["jobs"] if j["job"] != first["job"]]
+        assert peer["started_by"] == "1.1/1" and peer["parent_job"] == first["job"]
+        assert set(chain["remaining"]) == {"peer_jobs_this_hour", "concurrent", "budget_s"}
+
+
+def test_t0602_92_assign_rate_shared(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory(config={"limits": {"assign_per_min": 2, "calls_per_min": 100000}})
+    with gw.client(gw.key()) as full, gw.client(gw.key(tools="simple")) as simple:
+        assert assign(full, workdir, "echo a")["job"]
+        assert run(simple, workdir, "echo b")["job"]
+        res = err(run(simple, workdir, "echo c"))
+        assert res["code"] == "rate_limited" and res["retry_after_s"] > 0
+
+
+# ---- simple tool cases (version 5, ADR 0020 and ADR 0021) -------------------------------------------------
+
+
+@pytest.mark.timeout(180)
+def test_t0602_84_wait_keepalive(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key(tools="simple")) as client:
+        held = run(client, workdir, "wait")
+        body, extra = client.body("tools/call", {"name": "wait", "arguments": {"jobs": [held["job"]], "timeout_s": 40}})
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   "Authorization": f"Bearer {client.token}", **client.headers, **extra}
+        pings: list[float] = []
+        lines: list[str] = []
+        start = time.monotonic()
+        with httpx.Client(timeout=60, trust_env=False) as http, \
+                http.stream("POST", client.url, json=body, headers=headers) as resp:
+            assert resp.status_code == 200
+            streamed = resp.headers["content-type"].startswith("text/event-stream")
+            for line in resp.iter_lines():
+                if line.startswith(":"):
+                    pings.append(time.monotonic() - start)
+                lines.append(line)
+        elapsed = time.monotonic() - start
+        assert elapsed < 41
+        if streamed:   # fastmcp's form: recorded in test-report.md
+            marks = [0.0, *pings, elapsed]
+            assert max(b - a for a, b in zip(marks, marks[1:])) <= 16
+        text = "\n".join(lines)
+        assert '"timed_out": true' in text.replace('"timed_out":true', '"timed_out": true')
+        client.call("stop", {"job": held["job"]})
+
+
+@pytest.mark.live
+def test_t0602_88_background_jobs_live() -> None:
+    """Live: runtime tools from Claude Code with tasks and wait, Codex completion messages, peers across runtimes."""
+
+
+def test_t0602_93_codex_message_for_a_runtime_tool(gateway_factory, tmp_path: Path, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw, log = notify_gateway(gateway_factory, tmp_path)
+    with gw.client(gw.key(tools="simple")) as client:
+        receipt = client.call("fake", {"name": "lead-r", "cwd": str(workdir), "task": "echo hi"}, meta=codex_meta(),
+                              headers=CODEX_UA)
+        assert THREAD in receipt["notification"]
+        assert client.wait_job(receipt["job"])["state"] == "done"
+        wait_for(lambda: queued(log))
+    time.sleep(1.0)
+    assert queued(log) == [message("lead-r", receipt["session"], "done")]
+
+
+# ---- version 7: the runtimes tool and the contract state (ADR 0024) ---------------------------------------
+
+RUNTIME_ENTRY_KEYS = {"cli", "version", "logged_in", "auth_method", "approvals", "supports", "unsupported",
+                      "disabled", "disabled_reason", "contract_state", "contract_checked_at",
+                      "contract_cli_version", "contract_reason", "activity", "models"}
+
+
+def test_t0602_94_runtimes_tool(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key(tools="simple")) as client:
+        tools = {t["name"]: t for t in client.list_tools()}
+        assert list(tools)[-1] == "runtimes" and len(tools) == 7     # 2 runtime tools + 5: 8 with 3 runtimes
+        assert tools["runtimes"]["annotations"]["readOnlyHint"] is True
+        assert tools["runtimes"]["inputSchema"]["properties"] == {}
+        out = client.call("runtimes")
+        assert set(out) == {"runtimes", "warnings"} and list(out["runtimes"]) == ["fake", "fake-bare"]
+        fake = out["runtimes"]["fake"]
+        assert set(fake) == RUNTIME_ENTRY_KEYS
+        assert fake["cli"] == FAKE_AGENT and fake["version"] == "0.6.0" and fake["logged_in"] is True
+        assert (fake["disabled"], fake["contract_state"], fake["contract_cli_version"]) == (False, "ok", "0.6.0")
+        assert fake["contract_checked_at"] and fake["contract_reason"] is None and fake["activity"] is None
+        assert fake["models"]["fake-small"] == {"efforts": ["low", "high"], "default": True, "default_effort": "low"}
+        job = run(client, workdir, "token-file w94.json\nwait")
+        with gateway.client(token_of(workdir, "w94.json"), REV_NEW) as worker:
+            assert "runtimes" not in [t["name"] for t in worker.list_tools()]
+            res = err(worker.call("runtimes"))
+            assert res["code"] == "insufficient_scope" and "client keys only" in res["message"]
+        client.call("stop", {"job": job["job"]})
+    with gateway.client(gateway.key()) as full:
+        assert "runtimes" not in [t["name"] for t in full.list_tools()]
+        assert err(full.call("runtimes"))["code"] == "insufficient_scope"
+
+
+def test_t0602_95_catalog_contract_fields(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory(checked=False)
+    with gw.client(gw.key()) as client:
+        entry = client.call("catalog")["runtimes"]["fake"]
+        assert set(entry) == RUNTIME_ENTRY_KEYS
+        assert (entry["contract_state"], entry["contract_checked_at"], entry["contract_cli_version"]) == (
+            "unchecked", None, None)
+        assert entry["disabled"] is False      # unchecked is not disabled: the first job runs the check

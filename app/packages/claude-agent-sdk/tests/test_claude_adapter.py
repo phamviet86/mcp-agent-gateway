@@ -52,7 +52,7 @@ from gw_tooling.runtime_api import (
 )
 
 pytestmark = pytest.mark.unit
-MCP = McpServerEntry("gateway", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
+MCP = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
 
 
 def spec(**kw) -> JobSpec:  # type: ignore[no-untyped-def]
@@ -90,10 +90,12 @@ def test_options_mapping() -> None:
     # decision 11: the user's own settings decide sandbox and approvals; the gateway forces none of them
     assert options.permission_mode is None and options.setting_sources is None and options.sandbox is None
     assert options.strict_mcp_config is True and options.session_id and options.resume is None
+    # live run 7 F2: the worker's own entry is agent-gateway-team, never a user entry name such as gateway
+    assert options.allowed_tools == ["mcp__agent-gateway-team"]
     assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": "Be brief."}
     assert options.mcp_servers == {}   # no config file given: no inline token either
     assert mcp_servers(spec(mcp=MCP, env={"GW_CAP_TOKEN": "gwc_00000000_x"})) == {
-        "gateway": {"type": "http", "url": MCP.url, "headers": {"Authorization": "Bearer gwc_00000000_x"}}}
+        "agent-gateway-team": {"type": "http", "url": MCP.url, "headers": {"Authorization": "Bearer gwc_00000000_x"}}}
     resumed = build_options(spec(vendor_session_id="abc", model="opus"), "/tmp/claude")
     assert resumed.resume == "abc" and resumed.session_id is None and resumed.model == "opus"
     assert mcp_servers(spec(mcp=MCP)) == {}
@@ -337,3 +339,33 @@ async def test_interrupt_stops_background_tasks_first() -> None:
     done = await run.result()
     assert done.status == "interrupted" and sorted(client.stopped) == ["t1", "t2"]
     assert run.background.active == set()
+
+
+def test_install_method_and_update_plan(tmp_path: Path) -> None:
+    """Contract 0607 version 7, Update plan: the method comes from the resolved CLI path."""
+    from gw_runtime_claude import install_method, update_plan
+    from gw_tooling.runtime_api import InvalidOption
+
+    assert install_method("/u/lib/node_modules/@anthropic-ai/claude-code/cli.js") == ("npm", None)
+    assert install_method("/opt/homebrew/Caskroom/claude-code/2.1.0/claude") == ("homebrew", "claude-code")
+    assert install_method("/Users/me/.local/share/claude/versions/2.1.0") == ("native", None)
+    assert install_method("/usr/local/bin/claude") == ("unknown", None)
+    target = tmp_path / ".local" / "share" / "claude" / "versions" / "2.1.0"
+    target.parent.mkdir(parents=True)
+    target.write_text("")
+    link = tmp_path / "claude"
+    link.symlink_to(target)
+    assert update_plan(str(link)).argv == (str(link), "update")
+    assert update_plan(str(tmp_path / "missing")).argv is None
+    with pytest.raises(InvalidOption):
+        update_plan(str(link), "apt")
+
+
+def test_mcp_plan_is_strict() -> None:
+    from gw_runtime_claude import ClaudeRuntime
+    from gw_tooling.runtime_api import RuntimeConfig
+
+    runtime = ClaudeRuntime(RuntimeConfig(cli="/usr/local/bin/claude"))
+    plan = runtime.mcp_plan(spec(mcp=MCP, env={"GW_CAP_TOKEN": "t"}))
+    assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
+    assert runtime.mcp_plan(spec()).gateway_entries == ()

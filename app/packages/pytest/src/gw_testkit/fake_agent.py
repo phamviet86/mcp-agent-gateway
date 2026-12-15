@@ -15,11 +15,17 @@ process group, and speaks one JSON object per line on stdin and stdout:
                     {"type": "result", "status", "answer", "usage"}   {"type": "error", "code", "message"}
 
 Directives of the contract: echo, wait, sleep, events, ask, fail, write, run, request-write, request-run,
-spawn-child, ignore-term, delegate, probe-env, probe-cwd. `write` and `run` act at once, as a vendor CLI does
+spawn-child, ignore-term, peer, peer-detach, probe-env, probe-cwd, background. `write` and `run` act at once, as a vendor CLI does
 when the user's own configuration allows the action; `request-write` and `request-run` first send a
 permission request, as a vendor CLI does when its configuration says to ask, act only on `allow`, and
-otherwise end the turn (stack decisions 11 and 12: the adapter answers `allow` only under `approvals = "auto"`). Fake-only extensions for contract tests: `spawn <runtime> <text>`
-(delegate without waiting), `token-file <name>` (write GW_MCP_URL and GW_CAP_TOKEN to a file in cwd, so
+otherwise end the turn (stack decisions 11 and 12: the adapter answers `allow` only under `approvals = "auto"`).
+`peer <runtime> <text>` calls the runtime tool `<runtime>` with the capability token, waits with `wait` until
+the peer is final, and answers `peer: <answer>` (or `peer: error <code>`, or `peer: <state> <code>`);
+`peer-detach <runtime> <text>` answers `started <job>` at once (contract 0607 version 5; they replace the 0.5.0
+`delegate`). The turn message may carry `ask_first` (one permission request for that command before the
+first directive) and `sleep_first` (seconds to sleep first); the fake adapter fills them from
+`GW_FAKE_ASK_FIRST` and `GW_FAKE_SLEEP_FIRST`, because the child environment carries no `GW_*` variable.
+Fake-only extensions for contract tests: `spawn <runtime> <text>` (same as `peer-detach`), `token-file <name>` (write GW_MCP_URL and GW_CAP_TOKEN to a file in cwd, so
 a test can act as this worker), and `call <tool> <json>` (any gateway tool with the capability token).
 
 `background <seconds> <name>` (stack decision 15) simulates a Claude Code background task: it starts
@@ -31,6 +37,13 @@ second `result` with the final answer `background: <name> exit <code>` per task 
 as the Claude Code interrupt does not.
 
 `fake-agent --version` prints the version; `fake-agent --delete <vendor_session_id>` removes a session.
+
+Runtime management (contract 0607 version 7): when `FAKE_AGENT_VERSION_FILE` names a file, its content is the
+version (`VERSION` when the file is missing or empty). `fake-agent update` prints the command, then writes
+`FAKE_AGENT_NEXT_VERSION`, or the version with its last number raised by one, to that file and prints
+`updated <old> -> <new>`; with `FAKE_AGENT_UPDATE_FAIL=1` it prints an error and exits 1 without a change. A
+version that ends in `-broken` fails every turn with `runtime_failed`, so a contract check fails. These names
+carry no `GW_` prefix, because the child environment drops every `GW_*` variable.
 """
 
 from __future__ import annotations
@@ -48,14 +61,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 QUESTION_HEADING = "Questions for the lead"
 SESSION_DIR = ".fake-sessions"
 INDEX = Path(os.environ.get("HOME", "/tmp")) / ".fake-agent-index"
 OUT_LOCK = threading.Lock()
 KNOWN = ("echo", "wait", "sleep", "events", "ask", "fail", "write", "run", "request-write", "request-run",
-         "spawn-child", "ignore-term", "delegate", "probe-env", "probe-cwd", "spawn", "token-file", "call",
-         "background")
+         "spawn-child", "ignore-term", "peer", "peer-detach", "probe-env", "probe-cwd", "spawn", "token-file",
+         "call", "background")
+WAIT_SLICE_S = 5          # one `wait` call per slice, so an interrupt is noticed between calls
 FINAL = ("done", "needs_input", "failed", "interrupted")
 
 
@@ -182,6 +196,17 @@ class Inbox:
             return self.permissions.pop(request_id)
 
 
+def parse_body(raw: bytes, content_type: str) -> dict:
+    """A JSON-RPC response from a JSON body or from the last `data:` line of an SSE stream."""
+    if "text/event-stream" not in content_type:
+        return json.loads(raw)
+    payload: dict = {}
+    for line in raw.decode(errors="replace").splitlines():
+        if line.startswith("data:"):
+            payload = json.loads(line[5:].strip())
+    return payload
+
+
 def mcp_call(tool: str, arguments: dict) -> dict:
     """Call a gateway tool on GW_MCP_URL with GW_CAP_TOKEN, revision 2026-07-28."""
     url, token = os.environ.get("GW_MCP_URL"), os.environ.get("GW_CAP_TOKEN")
@@ -195,8 +220,8 @@ def mcp_call(tool: str, arguments: dict) -> dict:
         "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=30) as resp:
-            data = json.loads(resp.read())
+        with opener.open(request, timeout=150) as resp:
+            data = parse_body(resp.read(), resp.headers.get("Content-Type", ""))
     except urllib.error.HTTPError as exc:
         return {"isError": True, "structuredContent": {"error": {"code": f"http_{exc.code}", "message": ""}}}
     except OSError as exc:
@@ -232,8 +257,45 @@ def delete_session(vendor: str) -> None:
         pointer.unlink(missing_ok=True)
 
 
+def current_version() -> str:
+    path = os.environ.get("FAKE_AGENT_VERSION_FILE")
+    if path:
+        try:
+            text = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            return text
+    return VERSION
+
+
+def next_version(version: str) -> str:
+    head, _, last = version.partition("-")[0].rpartition(".")
+    return f"{head}.{int(last) + 1}" if head and last.isdigit() else f"{version}.1"
+
+
+def update() -> int:
+    """`fake-agent update`: the stand-in for `claude update`, `codex update`, and `agy update`."""
+    path = os.environ.get("FAKE_AGENT_VERSION_FILE")
+    old = current_version()
+    if os.environ.get("FAKE_AGENT_UPDATE_FAIL") == "1":
+        print(f"fake-agent {old}: update failed (FAKE_AGENT_UPDATE_FAIL=1)", file=sys.stderr)
+        return 1
+    if not path:
+        print(f"fake-agent is up to date ({old})")
+        return 0
+    new = os.environ.get("FAKE_AGENT_NEXT_VERSION") or next_version(old)
+    Path(path).write_text(new + "\n", encoding="utf-8")
+    print(f"updated {old} -> {new}")
+    return 0
+
+
 def run_turn(turn: dict, inbox: Inbox) -> None:
     cwd = os.getcwd()
+    if current_version().endswith("-broken"):
+        send({"type": "started", "vendor_session_id": f"fake-{secrets.token_hex(8)}"})
+        send({"type": "error", "code": "runtime_failed", "message": f"fake-agent {current_version()} is broken"})
+        return
     text = str(turn.get("text", ""))
     capabilities = set(turn.get("capabilities") or [])
     vendor = turn.get("resume") if "resume" in capabilities else None
@@ -256,6 +318,20 @@ def run_turn(turn: dict, inbox: Inbox) -> None:
         lines = [f"echo {text}"]
     request_id = 0
     try:
+        if turn.get("sleep_first"):
+            end = time.time() + float(turn["sleep_first"])
+            while time.time() < end:
+                inbox.tick(min(1.0, max(0.05, end - time.time())))
+        if turn.get("ask_first"):
+            request_id += 1
+            command = str(turn["ask_first"])
+            if inbox.ask(request_id, command=command) == "allow":
+                code = run_command(inbox, cwd, command)
+                event("command", command=command, exit_code=code)
+                answer.append(f"run: {command} exit {code}")
+            else:
+                answer.append(f"request-run: {command} not approved")
+                lines = []
         for line in lines:
             word, _, rest = line.partition(" ")
             if word == "echo":
@@ -305,33 +381,35 @@ def run_turn(turn: dict, inbox: Inbox) -> None:
             elif word == "ignore-term":
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
                 answer.append("ignore-term")
-            elif word in ("delegate", "spawn"):
-                runtime, _, child_text = rest.partition(" ")
+            elif word in ("peer", "peer-detach", "spawn"):
+                runtime, _, peer_text = rest.partition(" ")
                 if not os.environ.get("GW_CAP_TOKEN"):
                     answer.append("unset token")
                     continue
-                res = mcp_call("assign", {"runtime": runtime, "name": f"{runtime}-{secrets.token_hex(3)}",
-                                          "text": child_text.replace("\\n", "\n")})
+                res = mcp_call(runtime, {"name": f"{runtime}-{secrets.token_hex(3)}",
+                                         "task": peer_text.replace("\\n", "\n")})
                 if res.get("isError"):
-                    answer.append(f"{word}: error {error_code(res)}")
+                    answer.append(f"peer: error {error_code(res)}")
                     continue
-                child_job = (res.get("structuredContent") or {}).get("job")
-                event("tool_call", tool="gateway/assign", data={"child_job": child_job})
-                if word == "spawn":
-                    answer.append(f"spawn: {child_job}")
+                peer_job = (res.get("structuredContent") or {}).get("job")
+                event("tool_call", tool=f"gateway/{runtime}", data={"peer_job": peer_job})
+                if word != "peer":
+                    answer.append(f"started {peer_job}")
                     continue
+                record: dict = {}
                 while True:
-                    final = mcp_call("result", {"job": child_job})
-                    record = final.get("structuredContent") or {}
-                    if final.get("isError") or record.get("state") in FINAL:
+                    final = mcp_call("wait", {"jobs": [peer_job], "timeout_s": WAIT_SLICE_S})
+                    out = final.get("structuredContent") or {}
+                    if final.get("isError") or out.get("finished"):
+                        record = (out.get("finished") or [{}])[0]
                         break
-                    inbox.tick(0.5)
+                    inbox.tick(0.05)
                 if final.get("isError"):
-                    answer.append(f"delegate: error {error_code(final)}")
+                    answer.append(f"peer: error {error_code(final)}")
                 elif record.get("state") == "done":
-                    answer.append(f"delegate: {record.get('answer', '')}")
+                    answer.append(f"peer: {record.get('answer', '')}")
                 else:
-                    answer.append(f"delegate: {record.get('state')} {(record.get('error') or {}).get('code')}")
+                    answer.append(f"peer: {record.get('state')} {(record.get('error') or {}).get('code')}")
             elif word == "token-file":
                 target = Path(cwd) / (rest or "token.json")
                 target.write_text(json.dumps({"url": os.environ.get("GW_MCP_URL"),
@@ -397,8 +475,10 @@ def finish_background(inbox: Inbox) -> None:
 
 def main() -> int:
     if len(sys.argv) == 2 and sys.argv[1] == "--version":
-        print(f"fake-agent {VERSION}")
+        print(f"fake-agent {current_version()}")
         return 0
+    if len(sys.argv) == 2 and sys.argv[1] == "update":
+        return update()
     if len(sys.argv) == 3 and sys.argv[1] == "--delete":
         delete_session(sys.argv[2])
         return 0

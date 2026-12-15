@@ -8,6 +8,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 # Runtime name -> adapter class. The fakes resolve only when the dev group (gw-testkit) is installed.
 REGISTRY = {
@@ -18,16 +19,25 @@ REGISTRY = {
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
 TOP_KEYS = {"port", "public_hostname", "allowed_origins", "allowed_roots", "data_dir", "keepalive_s", "limits",
-            "results", "runtimes", "notify_codex"}
-LIMIT_DEFAULTS = {"depth": 2, "fanout": 4, "concurrent_per_root": 8, "job_timeout_s": 3600, "root_budget_s": 7200,
+            "results", "runtimes", "notify_codex", "peers"}
+# Contract 0903 version 6 (stack 1.0.0): the team limits of contract 0203 replace the 0.5.0 delegation limits.
+LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeout_s": 3600, "chain_budget_s": 7200,
                   "max_running": 4, "calls_per_min": 60, "assign_per_min": 10}
+# The 0.5.0 limit keys: accepted, ignored, one warning each naming the team limit that replaced it.
+OLD_LIMITS = {"depth": "peer_jobs_per_hour (peers run at level 1)", "fanout": "peer_jobs_per_hour",
+              "concurrent_per_root": "concurrent_per_team", "root_budget_s": "chain_budget_s"}
 RESULT_DEFAULTS = {"ttl_s": 604800, "poll_interval_ms": 10000, "audit_retention_days": 90}
 RUNTIME_KEYS = {"enabled", "cli", "approvals"}
+# Contract 0903 version 7 (ADR 0024): keys of the [runtimes] table itself, beside the [runtimes.<name>] tables.
+RUNTIMES_TABLE_KEYS = {"daily_check"}
 # Removed in 0.3.0 (stack decision 11): sandbox and network belong to each runtime CLI's own config.
 RUNTIME_OWNED = "removed in 0.3.0; set sandbox and network access in each runtime CLI's own configuration"
 # Stack decision 12 (2026-12-14): how each runtime CLI is launched and its permission requests answered.
 APPROVAL_MODES = ("cli", "auto")
 DEFAULT_APPROVALS = "auto"   # decision 13 (2026-12-14): workers run unattended unless a runtime says "cli"
+# Install identity of contract 0903 version 6: every 1.0.0 name differs from the 0.5.0 install on the same host.
+INSTALL_NAME = "agent-gateway"
+DEFAULT_PORT = 8766
 DNS_NAME = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 ORIGIN = re.compile(r"^(https://[a-z0-9.-]+|http://[a-z0-9.-]+(:\d{1,5})?)$")
 
@@ -63,6 +73,8 @@ class Settings:
     runtimes: dict[str, RuntimeSettings] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     notify_codex: bool = True   # decision 16 (2026-12-14): message a local Codex main session when its job ends
+    peers_enabled: bool = True  # [peers].enabled: false gives no worker a capability token (version 4)
+    daily_check: bool = False   # [runtimes].daily_check: one contract check per runtime a day (ADR 0024)
 
     @property
     def config_dir(self) -> Path:
@@ -80,12 +92,12 @@ def config_path() -> Path:
     if os.environ.get("GW_CONFIG"):
         return Path(os.environ["GW_CONFIG"])
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "mcp-gateway" / "config.toml"
+    return Path(base) / INSTALL_NAME / "config.toml"
 
 
 def default_data_dir() -> Path:
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "mcp-gateway"
+    return Path(base) / INSTALL_NAME
 
 
 def _int(value: Any, key: str, low: int, high: int | None = None) -> int:
@@ -122,22 +134,8 @@ def load_settings(path: Path | None = None) -> Settings:
     return parse_settings(raw, path)
 
 
-def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
-    for key in raw:
-        if key == "policy":
-            raise ConfigError(key, RUNTIME_OWNED)
-        if key not in TOP_KEYS:
-            hint = "; the listener is always 127.0.0.1" if key in ("host", "bind") else ""
-            raise ConfigError(key, f"unknown key{hint}")
-    port = _int(raw.get("port", 8765), "port", 1024, 65535)
-    public_hostname = raw.get("public_hostname", "")
-    if not isinstance(public_hostname, str) or (public_hostname and not DNS_NAME.match(public_hostname.lower())):
-        raise ConfigError("public_hostname", "must be empty or a DNS name with no scheme, port, or path")
-    origins = _strings(raw.get("allowed_origins", []), "allowed_origins")
-    for origin in origins:
-        if not ORIGIN.match(origin):
-            raise ConfigError("allowed_origins", f"{origin} is not https://<host> or http://<host>[:port]")
-    roots = _strings(raw.get("allowed_roots", []), "allowed_roots")
+def check_roots(roots: list[str]) -> list[str]:
+    """Validate `allowed_roots` (also `gw-admin setup --root`); return the resolved folders."""
     if not roots:
         raise ConfigError("allowed_roots", "must list at least one folder")
     home = os.path.realpath(str(Path.home()))
@@ -151,6 +149,28 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         if real == "/" or real == home:
             raise ConfigError("allowed_roots", f"{root} may not be / or the home directory")
         resolved.append(real)
+    return resolved
+
+
+def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
+    for key in raw:
+        if key == "policy":
+            raise ConfigError(key, RUNTIME_OWNED)
+        if key == "public":
+            raise ConfigError(key, "the [public] table is gone in 1.0.0; the gateway listens on 127.0.0.1 only, "
+                                   "and gw-admin connect claude-ai takes --url")
+        if key not in TOP_KEYS:
+            hint = "; the listener is always 127.0.0.1" if key in ("host", "bind") else ""
+            raise ConfigError(key, f"unknown key{hint}")
+    port = _int(raw.get("port", DEFAULT_PORT), "port", 1024, 65535)
+    public_hostname = raw.get("public_hostname", "")
+    if not isinstance(public_hostname, str) or (public_hostname and not DNS_NAME.match(public_hostname.lower())):
+        raise ConfigError("public_hostname", "must be empty or a DNS name with no scheme, port, or path")
+    origins = _strings(raw.get("allowed_origins", []), "allowed_origins")
+    for origin in origins:
+        if not ORIGIN.match(origin):
+            raise ConfigError("allowed_origins", f"{origin} is not https://<host> or http://<host>[:port]")
+    resolved = check_roots(_strings(raw.get("allowed_roots", []), "allowed_roots"))
     data_dir_value = raw.get("data_dir", "")
     if not isinstance(data_dir_value, str):
         raise ConfigError("data_dir", "must be a string")
@@ -161,7 +181,11 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     notify_codex = raw.get("notify_codex", True)
     if not isinstance(notify_codex, bool):
         raise ConfigError("notify_codex", "must be true or false")
-    limits_raw = _table(raw, "limits", set(LIMIT_DEFAULTS))
+    peers_raw = _table(raw, "peers", {"enabled"})
+    peers_enabled = peers_raw.get("enabled", True)
+    if not isinstance(peers_enabled, bool):
+        raise ConfigError("peers.enabled", "must be true or false")
+    limits_raw = _table(raw, "limits", set(LIMIT_DEFAULTS) | set(OLD_LIMITS))
     limits = {k: _int(limits_raw.get(k, v), f"limits.{k}", 1) for k, v in LIMIT_DEFAULTS.items()}
     results_raw = _table(raw, "results", set(RESULT_DEFAULTS))
     results = {k: _int(results_raw.get(k, v), f"results.{k}", 1) for k, v in RESULT_DEFAULTS.items()}
@@ -169,9 +193,15 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     if not isinstance(runtimes_raw, dict) or not runtimes_raw:
         raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
     runtimes: dict[str, RuntimeSettings] = {}
-    warnings: list[str] = []
+    warnings: list[str] = [f"limits.{old} is no longer used and is ignored; the team limit {new} replaces it"
+                           for old, new in OLD_LIMITS.items() if old in limits_raw]
+    daily_check = runtimes_raw.get("daily_check", False)
+    if not isinstance(daily_check, bool):
+        raise ConfigError("runtimes.daily_check", "must be true or false")
     for name, table in runtimes_raw.items():
         key = f"runtimes.{name}"
+        if name in RUNTIMES_TABLE_KEYS:
+            continue
         if name not in REGISTRY:
             raise ConfigError(key, f"unknown runtime; known: {', '.join(REGISTRY)}")
         if not isinstance(table, dict):
@@ -194,6 +224,16 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         if missing:
             warnings.append(f"{name}: CLI not found at {cli}; the runtime is disabled")
         runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals)
+    if not runtimes:
+        raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
     return Settings(path=path, port=port, public_hostname=public_hostname.lower(), allowed_origins=tuple(origins),
                     allowed_roots=tuple(resolved), data_dir=data_dir, keepalive_s=keepalive, limits=limits,
-                    results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex)
+                    results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex,
+                    peers_enabled=peers_enabled, daily_check=daily_check)
+
+
+def public_url_ok(url: str) -> bool:
+    """True for an `https://` URL whose host is neither `127.0.0.1` nor `localhost` (`connect claude-ai --url`)."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and bool(host) and host not in ("127.0.0.1", "localhost")

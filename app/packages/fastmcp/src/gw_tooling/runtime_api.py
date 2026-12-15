@@ -1,6 +1,6 @@
 """The `AgentRuntime` interface of contract 0607 and the helpers every adapter shares.
 
-Contract: https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0607-agent-runtime.md
+Contract: stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0607-agent-runtime.md
 
 The job core (position 0602) owns this interface, so it lives in the 0602 module; adapter modules import
 it and the job core is their only caller. Nothing here touches the database.
@@ -30,6 +30,11 @@ CONFIRM_TIMEOUT_S = 10.0     # wait for the runtime's own stop before killing th
 TERM_GRACE_S = 10.0          # SIGTERM, then SIGKILL after this many seconds
 INTERRUPT_LIMIT_S = 25.0     # interrupt() returns within this time
 PROBE_TIMEOUT_S = 15.0
+CLIENT_KEY_VARS = ("AGENT_GATEWAY_API_KEY", "MCP_GATEWAY_API_KEY")   # 1.0.0 default, and a 0.5.0 install's
+# Contract 0607 version 6, Process launch: the worker's own gateway entry, named so it never collides with an
+# entry the user added to a client; and the client entry names a user may hold (1.0.0 default, 0.5.0 default).
+TEAM_ENTRY = "agent-gateway-team"
+USER_GATEWAY_ENTRIES = ("agent-gateway", "gateway")
 
 
 class ModelSpec(TypedDict):
@@ -79,6 +84,35 @@ class JobSpec:
     effort: str | None
     mcp: McpServerEntry | None
     env: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class UpdatePlan:
+    """How `gw-admin runtimes update` updates one runtime CLI (contract 0607 version 7, Update plan).
+
+    `method` names the install method the adapter detected or was given (`native`, `npm`, `homebrew`,
+    `installer`, or `unknown`). `argv` is the vendor's own update command, or None when the adapter cannot
+    tell how the CLI was installed; `advice` then lists the vendor commands for the user to run.
+    """
+
+    method: str
+    argv: tuple[str, ...] | None
+    advice: str
+
+
+@dataclass(frozen=True)
+class McpPlan:
+    """The gateway MCP entries a worker would get for one `JobSpec`, read from the launch plan without a process.
+
+    `gateway_entries` holds the gateway entry names the worker receives: `(TEAM_ENTRY,)` for a spec with `mcp`,
+    else `()`. `user_entries_off` is True when every gateway entry of the user's own CLI configuration stays
+    off, False when one would reach the worker, and None when the vendor does not document what the CLI loads
+    (contract 0607 version 7, Contract check).
+    """
+
+    gateway_entries: tuple[str, ...]
+    user_entries_off: bool | None
+    detail: str = ""
 
 
 @dataclass
@@ -140,6 +174,10 @@ class AgentRuntime(Protocol):
     async def delete(self, vendor_session_id: str) -> None: ...
 
     async def close(self) -> None: ...
+
+    def update_plan(self, method: str | None = None) -> UpdatePlan: ...
+
+    def mcp_plan(self, spec: JobSpec) -> McpPlan: ...
 
 
 # ---- error model ------------------------------------------------------------------------------
@@ -295,9 +333,14 @@ def parse_questions(text: str) -> list[str] | None:
 
 
 def child_env(spec: JobSpec | None, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Service environment minus every `GW_*` variable, plus the loop guards and the job's own entries."""
+    """Service environment minus every `GW_*` variable and the client key variable, plus the job's own entries.
+
+    `AGENT_GATEWAY_API_KEY` is the variable `gw-admin connect codex` writes for the user's own Codex entry, and
+    `MCP_GATEWAY_API_KEY` the default of a 0.5.0 install on the same host; a worker must never hold a client key
+    (contract 0607 version 6, Process launch).
+    """
     source = dict(os.environ if base is None else base)
-    env = {k: v for k, v in source.items() if not k.startswith("GW_")}
+    env = {k: v for k, v in source.items() if not k.startswith("GW_") and k not in CLIENT_KEY_VARS}
     env["GW_INSIDE"] = "1"
     env["WORKER_HUB_INSIDE"] = "1"
     if spec is not None:
@@ -352,6 +395,11 @@ async def kill_group(pgid: int, proc: asyncio.subprocess.Process | None = None,
             await asyncio.wait_for(proc.wait(), 5.0)
         except TimeoutError:
             pass
+
+
+def resolved_cli(cli: str) -> str:
+    """The CLI path with every symlink resolved, as `update_plan()` reads it to detect the install method."""
+    return os.path.realpath(cli)
 
 
 def check_cli(cli: str) -> str | None:

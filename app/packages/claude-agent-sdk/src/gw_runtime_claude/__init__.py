@@ -5,6 +5,13 @@ the host user's own login. The SDK spawns the CLI without a new process group, s
 small launcher script that records its pid, calls `os.setsid()`, strips the gateway's own `GW_*` variables,
 and `exec`s the real CLI. The pid it records is then the process group id the job core kills.
 
+Only the team entry: the job's own gateway entry is named `agent-gateway-team` (`spec.mcp.name`), and
+`strict_mcp_config=True` makes the CLI skip every MCP server of the user's configuration ("Skip the MCP servers
+configured in places such as `.mcp.json`, `~/.claude.json`, or a plugin, and load the ones you pass with
+`--mcp-config`", https://code.claude.com/docs/en/cli-reference), so a user entry named `agent-gateway` or
+`gateway` that holds a client key never reaches the worker. Native subagents of the worker see the team tools
+(live run 7, 2026-12-14); they act under the worker's own capability token (contract 0607, Native subagents).
+
 Capability token off the command line: the SDK serialises a `mcp_servers` dict into the `--mcp-config`
 argument, which any local user can read with `ps`. The adapter writes `{"mcpServers": {...}}` to a `0600`
 file in the launcher's `0700` temporary folder instead and passes its path; the SDK forwards a `str` or
@@ -76,7 +83,9 @@ from gw_tooling.runtime_api import (
     AdapterError,
     Capability,
     EventQueue,
+    InvalidOption,
     JobSpec,
+    McpPlan,
     ModelSpec,
     RunResult,
     RuntimeAuthError,
@@ -85,6 +94,7 @@ from gw_tooling.runtime_api import (
     RuntimeFailed,
     RuntimeStatus,
     RuntimeUnavailable,
+    UpdatePlan,
     background_event,
     check_cli,
     child_env,
@@ -92,6 +102,7 @@ from gw_tooling.runtime_api import (
     permission_allowed,
     permission_request,
     require,
+    resolved_cli,
     run_status_command,
     with_questions,
 )
@@ -180,8 +191,12 @@ def build_options(spec: JobSpec, cli_path: Path | str, can_use_tool: Any = None,
         can_use_tool=can_use_tool,
         mcp_servers=mcp_config if mcp_config is not None else {},
         # the capability token already scopes the gateway's tools, as the codex override does (live run 3:
-        # without this a default Claude config asks for mcp__gateway__assign and delegation stops)
+        # without this a default Claude config asks for each team tool and delegation stops); the entry is
+        # agent-gateway-team, so the tools are mcp__agent-gateway-team__<tool>
         allowed_tools=[f"mcp__{spec.mcp.name}"] if spec.mcp is not None else [],
+        # --strict-mcp-config: "Skip the MCP servers configured in places such as `.mcp.json`, `~/.claude.json`,
+        # or a plugin" (https://code.claude.com/docs/en/cli-reference), so the user's own `agent-gateway` and
+        # 0.5.0 `gateway` entries never reach the worker (contract 0607, Process launch)
         strict_mcp_config=True,
         system_prompt={"type": "preset", "preset": "claude_code", "append": spec.instructions},
         resume=resume,
@@ -311,6 +326,48 @@ def classify(text: str) -> AdapterError:
     if any(p in lowered for p in AUTH_PATTERNS):
         return RuntimeAuthError(text)
     return RuntimeFailed(text)
+
+
+# Contract 0607 version 7, Update plan. Official commands (https://code.claude.com/docs/en/setup, 2026-12-15):
+# native installs run `claude update`; Homebrew installs "do not auto-update. Run `brew upgrade claude-code`";
+# "To upgrade an npm installation, run `npm install -g @anthropic-ai/claude-code@latest`". The native launcher
+# `~/.local/bin/claude` is "a symlink into `~/.local/share/claude/versions/`".
+CLAUDE_UPDATE = {
+    "native": "claude update",
+    "npm": "npm install -g @anthropic-ai/claude-code@latest",
+    "homebrew": "brew upgrade claude-code",
+}
+
+
+def install_method(path: str) -> tuple[str, str | None]:
+    """(method, Homebrew cask name) read from the resolved CLI path; `unknown` when no pattern matches."""
+    if "/node_modules/@anthropic-ai/claude-code/" in path:
+        return "npm", None
+    marker = "/Caskroom/"
+    if marker in path:
+        cask = path.split(marker, 1)[1].split("/", 1)[0]
+        if cask.startswith("claude-code"):
+            return "homebrew", cask
+    if "/share/claude/versions/" in path:
+        return "native", None
+    return "unknown", None
+
+
+def update_plan(cli: str, method: str | None = None) -> UpdatePlan:
+    if method is not None and method not in CLAUDE_UPDATE:
+        raise InvalidOption(f"claude has no install method {method}; use one of {', '.join(CLAUDE_UPDATE)}")
+    detected, cask = install_method(resolved_cli(cli))
+    chosen = method or detected
+    advice = "; ".join(f"{name}: {command}" for name, command in CLAUDE_UPDATE.items())
+    if chosen == "native":
+        return UpdatePlan("native", (cli, "update"), CLAUDE_UPDATE["native"])
+    if chosen == "npm":
+        return UpdatePlan("npm", ("npm", "install", "-g", "@anthropic-ai/claude-code@latest"), CLAUDE_UPDATE["npm"])
+    if chosen == "homebrew":
+        name = cask or "claude-code"
+        return UpdatePlan("homebrew", ("brew", "upgrade", name), f"brew upgrade {name}")
+    return UpdatePlan("unknown", None, f"cannot tell how {cli} was installed; run the command for its install "
+                                      f"method ({advice}), or pass --method")
 
 
 def parse_models(info: Mapping[str, Any] | None) -> dict[str, ModelSpec]:
@@ -582,6 +639,9 @@ class ClaudeRuntime:
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
         self.runs: set[ClaudeRun] = set()
+        # "cli" when the last model list came from the CLI, "fallback" when the CLI sent none and the adapter
+        # used FALLBACK_MODELS; the contract check fails on "fallback" (contract 0607 version 7).
+        self.models_source = "cli"
 
     async def probe(self) -> RuntimeStatus:
         missing = check_cli(self.config.cli)
@@ -599,9 +659,12 @@ class ClaudeRuntime:
 
         launcher, _pid = write_launcher(self.config.cli)
         try:
-            options = ClaudeAgentOptions(cli_path=launcher, setting_sources=[], env=child_env(None, {}))
+            options = ClaudeAgentOptions(cli_path=launcher, setting_sources=[], strict_mcp_config=True,
+                                         env=child_env(None, {}))
             async with ClaudeSDKClient(options) as client:
                 info = await client.get_server_info()
+            rows = (info or {}).get("models") or []
+            self.models_source = "cli" if any(isinstance(r, dict) and r.get("value") for r in rows) else "fallback"
             return parse_models(info)
         except Exception as exc:  # noqa: BLE001
             raise RuntimeUnavailable(f"cannot read the Claude model list: {exc}") from exc
@@ -635,9 +698,19 @@ class ClaudeRuntime:
         for path in root.glob(f"*/{vendor_session_id}.jsonl"):
             path.unlink(missing_ok=True)
 
+    def update_plan(self, method: str | None = None) -> UpdatePlan:
+        return update_plan(self.config.cli, method)
+
+    def mcp_plan(self, spec: JobSpec) -> McpPlan:
+        """The options `start()` builds: `mcp_servers(spec)` only, with `strict_mcp_config` skipping the user's own."""
+        strict = bool(build_options(spec, self.config.cli).strict_mcp_config)
+        return McpPlan(tuple(mcp_servers(spec)), strict,
+                       "strict MCP configuration" if strict else "strict_mcp_config is off")
+
     async def close(self) -> None:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)
 
 
-__all__: Sequence[str] = ("Background", "ClaudeRun", "ClaudeRuntime", "build_options", "launcher_script", "mcp_servers",
-                          "parse_auth_status", "parse_models", "permission_args", "transcript", "write_mcp_config")
+__all__: Sequence[str] = ("Background", "ClaudeRun", "ClaudeRuntime", "build_options", "install_method",
+                          "launcher_script", "mcp_servers", "parse_auth_status", "parse_models", "permission_args",
+                          "transcript", "update_plan", "write_mcp_config")

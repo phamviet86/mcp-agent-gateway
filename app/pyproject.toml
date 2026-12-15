@@ -1,10 +1,11 @@
 [project]
 name = "mcp-gateway"
-version = "0.5.0"
-description = "MCP agent gateway: assign, steer, and collect coding jobs on the claude, codex, and agy CLIs of one host"
+version = "1.0.0"
+description = "MCP agent gateway (stack 0705, blueprint bp-01-default): assign coding jobs to native CLI workers"
 requires-python = ">=3.13"
 dependencies = [
     "gw-store",
+    "gw-jobs",
     "gw-auth",
     "gw-tooling",
     "gw-runtime-claude",
@@ -34,6 +35,7 @@ dev = [
 
 [tool.uv.sources]
 gw-store = { path = "packages/sqlite" }
+gw-jobs = { path = "packages/gateway-team-jobs" }
 gw-auth = { path = "packages/gateway-api-keys" }
 gw-tooling = { path = "packages/fastmcp" }
 gw-runtime-claude = { path = "packages/claude-agent-sdk" }
@@ -44,6 +46,18 @@ gw-testkit = { path = "packages/pytest" }
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14"]
 build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+markers = [
+    "unit: in-process test with no gateway subprocess",
+    "integration: runs mcp-gateway serve on 127.0.0.1 with the fake runtimes",
+    "live: needs a real vendor CLI login or a Mac on the user's computer (not-tested-for-real here)",
+]
 
 [tool.mypy]
 python_version = "3.13"

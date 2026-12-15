@@ -17,6 +17,7 @@ from gw_runtime_codex import (
     CodexRuntime,
     approval_args,
     classify,
+    configured_servers,
     item_event,
     parse_login_status,
     parse_models,
@@ -25,6 +26,7 @@ from gw_runtime_codex import (
     turn_params,
 )
 from gw_tooling.runtime_api import (
+    TEAM_ENTRY,
     JobSpec,
     McpServerEntry,
     RuntimeAuthError,
@@ -39,7 +41,7 @@ pytestmark = pytest.mark.unit
 def spec(**kw) -> JobSpec:  # type: ignore[no-untyped-def]
     base = {"job_id": "job_0000000000000001", "session_id": "ses_1", "vendor_session_id": None, "cwd": "/work/a",
             "text": "hi", "instructions": "Be brief.", "model": "gpt-x", "effort": "high",
-            "mcp": McpServerEntry("gateway", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN"), "env": {}}
+            "mcp": McpServerEntry(TEAM_ENTRY, "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN"), "env": {}}
     base.update(kw)
     return JobSpec(**base)
 
@@ -50,6 +52,78 @@ def test_server_argv_and_delegation_flag() -> None:
     assert ("-c" in argv) is DELEGATION
     assert "--dangerously-bypass-approvals-and-sandbox" not in argv
     assert "delegate" not in CodexRuntime(RuntimeConfig(cli="/x")).capabilities or DELEGATION
+
+
+def test_user_gateway_entries_are_turned_off_only_when_configured() -> None:
+    # contract 0607 version 6 (T0607-30, live run 7 F1 and F2): the worker's own entry is agent-gateway-team;
+    # the user's gateway entries are disabled only when the user's Codex configuration holds them
+    configured = frozenset({"agent-gateway", "gateway", "gw2", "docs"})
+    argv = server_argv("/usr/bin/codex", spec(), ("agent-gateway", "gw2"), configured)
+    assert 'mcp_servers.agent-gateway-team.url="http://127.0.0.1:8765/mcp"' in argv
+    assert 'mcp_servers.agent-gateway-team.bearer_token_env_var="GW_CAP_TOKEN"' in argv
+    for name in ("agent-gateway", "gateway", "gw2"):
+        assert f"mcp_servers.{name}.enabled=false" in argv, name
+    assert "mcp_servers.docs.enabled=false" not in argv        # not a gateway entry
+    assert "mcp_servers.agent-gateway-team.enabled=false" not in argv
+    bare = server_argv("/usr/bin/codex", spec(mcp=None), ("gw2",), configured)
+    assert {"mcp_servers.agent-gateway.enabled=false", "mcp_servers.gateway.enabled=false",
+            "mcp_servers.gw2.enabled=false"} <= set(bare)
+    assert not any("url=" in part for part in bare)
+    # F1: nothing configured, nothing disabled; a recorded name the configuration lacks is never named
+    assert server_argv("/usr/bin/codex", None) == ["/usr/bin/codex", "app-server"]
+    assert server_argv("/usr/bin/codex", spec(mcp=None), ("gw2",)) == ["/usr/bin/codex", "app-server"]
+    only_new = server_argv("/usr/bin/codex", spec(), ("agent-gateway",), frozenset({"agent-gateway"}))
+    assert "mcp_servers.gateway.enabled=false" not in only_new
+    assert "mcp_servers.agent-gateway.enabled=false" in only_new
+    team = server_argv("/usr/bin/codex", spec(mcp=None), (), frozenset({TEAM_ENTRY}))
+    assert f"mcp_servers.{TEAM_ENTRY}.enabled=false" in team
+    weird = frozenset({"bad name"})
+    assert not any("bad name" in part for part in server_argv("/usr/bin/codex", spec(), ("bad name",), weird))
+
+
+def test_configured_servers_reads_codex_home(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    assert configured_servers({"CODEX_HOME": str(tmp_path)}) == frozenset()          # no file
+    (tmp_path / "config.toml").write_text('model = "x"\n[mcp_servers.agent-gateway]\nurl = "http://h/mcp"\n'
+                                          '[mcp_servers.docs]\ncommand = "docs-mcp"\n')
+    assert configured_servers({"CODEX_HOME": str(tmp_path)}) == {"agent-gateway", "docs"}
+    (tmp_path / "config.toml").write_text("not = [valid")
+    assert configured_servers({"CODEX_HOME": str(tmp_path)}) == frozenset()          # codex reports it itself
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_text('[mcp_servers.gateway]\nurl = "http://h/mcp"\n')
+    monkeypatch.setenv("HOME", str(home))
+    assert configured_servers({}) == {"gateway"}                                      # default ~/.codex
+
+
+async def test_stand_in_codex_fails_on_a_missing_entry_and_the_adapter_avoids_it(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # live run 7 F1: `codex -c 'mcp_servers.gateway.enabled=false' ...` exits 1 without a `gateway` entry
+    import json
+    import subprocess
+
+    from gw_testkit.stand_in_codex import install
+
+    cli = install(tmp_path / "bin")
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    log = tmp_path / "argv.jsonl"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("STAND_IN_CODEX_LOG", str(log))
+    old = subprocess.run([str(cli), "-c", "mcp_servers.gateway.enabled=false", "mcp", "list"],
+                         capture_output=True, text=True, timeout=30)
+    assert old.returncode == 1 and "invalid transport in `mcp_servers.gateway`" in old.stderr
+    runtime = CodexRuntime(RuntimeConfig(cli=str(cli)))
+    runtime.user_entries = ("agent-gateway", "gw2")
+    assert list(await runtime.models()) == ["stand-in-model"]          # no config file: nothing disabled
+    (home / "config.toml").write_text('[mcp_servers.agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
+                                      'bearer_token_env_var = "AGENT_GATEWAY_API_KEY"\n')
+    assert list(await runtime.models()) == ["stand-in-model"]
+    run = await runtime.start(spec(cwd=str(tmp_path), env={"GW_CAP_TOKEN": "gwc_00000000_x"}))
+    result = await run.result()
+    assert result.status == "completed" and result.answer == f"ok {TEAM_ENTRY}"   # user entry off, team entry on
+    argvs = [json.loads(line) for line in log.read_text().splitlines()]
+    assert all("mcp_servers.gateway.enabled=false" not in argv for argv in argvs[1:])
+    assert "mcp_servers.gw2.enabled=false" not in argvs[-1]
+    assert "mcp_servers.agent-gateway.enabled=false" in argvs[-1]
 
 
 def test_thread_and_turn_params() -> None:
@@ -96,7 +170,7 @@ async def test_missing_cli() -> None:
 def test_delegation_argv_auto_approves_gateway_tools() -> None:
     argv = server_argv("/usr/bin/codex", spec())
     assert DELEGATION
-    assert 'mcp_servers.gateway.default_tools_approval_mode="approve"' in argv
+    assert f'mcp_servers.{TEAM_ENTRY}.default_tools_approval_mode="approve"' in argv
     assert "delegate" in CodexRuntime(RuntimeConfig(cli="/x")).capabilities
 
 
@@ -236,3 +310,23 @@ async def test_auto_approvals_grant_requested_permissions() -> None:
     assert conn.replies == [(11, {"permissions": requested, "scope": "session"})]
     assert conn.calls == [] and run.questions == []
     assert drain(run) == [{"kind": "permission", "decision": "allow", "tool": "permissions"}]
+
+
+def test_update_plan_and_mcp_plan(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    """Contract 0607 version 7: `codex update`, the installer fallback, and the gateway entries of a job."""
+    from gw_runtime_codex import INSTALLER, mcp_plan, update_plan
+    from gw_tooling.runtime_api import InvalidOption, JobSpec, McpServerEntry
+
+    assert update_plan("/usr/local/bin/codex").argv == ("/usr/local/bin/codex", "update")
+    assert update_plan("/x/lib/node_modules/@openai/codex/bin/codex.js").argv is None
+    assert update_plan("/usr/local/bin/codex", "installer").argv == ("sh", "-c", INSTALLER)
+    with pytest.raises(InvalidOption):
+        update_plan("/usr/local/bin/codex", "npm")
+    (tmp_path / "config.toml").write_text('[mcp_servers.agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
+                                          '[mcp_servers.gw2]\nurl = "http://127.0.0.1:8767/mcp"\n')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    entry = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8766/mcp", "GW_CAP_TOKEN")
+    job = JobSpec("job_1", "ses_1", None, str(tmp_path), "x", "", "gpt", None, entry, {"GW_CAP_TOKEN": "t"})
+    plan = mcp_plan("/usr/local/bin/codex", job, ["gw2"])
+    assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
+    assert "gw2" in plan.detail or plan.detail == "user gateway entries off"

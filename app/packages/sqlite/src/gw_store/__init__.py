@@ -6,6 +6,7 @@ from gw_store.store import (
     FINAL_STATES,
     RESTART_CODE,
     IntegrityFailure,
+    LegacyDatabase,
     MigrationError,
     Store,
     StoreBusy,
@@ -17,7 +18,7 @@ from gw_store.store import (
 )
 
 __all__ = [
-    "ACTIVE_STATES", "FINAL_STATES", "REDACTED", "RESTART_CODE", "IntegrityFailure", "MigrationError", "Store",
+    "ACTIVE_STATES", "FINAL_STATES", "REDACTED", "RESTART_CODE", "IntegrityFailure", "LegacyDatabase", "MigrationError", "Store",
     "StoreBusy", "current_boot_id", "iso", "migration_files", "pgid_alive", "redact", "redact_text",
     "split_statements",
 ]

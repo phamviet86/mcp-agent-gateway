@@ -5,11 +5,13 @@ Every key of the gateway's `config.toml`, with its default and the check `mcp-ga
 ## Contents
 
 - [File location](#file-location)
+- [Write the file](#write-the-file)
 - [Validation](#validation)
 - [Top-level keys](#top-level-keys)
+- [peers table](#peers-table)
 - [limits table](#limits-table)
 - [results table](#results-table)
-- [runtimes tables](#runtimes-tables)
+- [runtimes table](#runtimes-table)
 - [Approvals modes](#approvals-modes)
 - [Where data lives](#where-data-lives)
 
@@ -19,46 +21,59 @@ The first match wins:
 
 1. The path given with `--config <path>` to `mcp-gateway` or `gw-admin`.
 2. The path in the environment variable `GW_CONFIG`.
-3. `$XDG_CONFIG_HOME/mcp-gateway/config.toml`, when `XDG_CONFIG_HOME` is set.
-4. `~/.config/mcp-gateway/config.toml`.
+3. `$XDG_CONFIG_HOME/agent-gateway/config.toml`, when `XDG_CONFIG_HOME` is set.
+4. `~/.config/agent-gateway/config.toml`.
 
-The folder that holds the file is the configuration folder. `gw-admin register codex` also writes its key file there.
+The folder that holds the file is the configuration folder. `gw-admin connect codex` also writes its key file there. A 0.5.0 install uses `~/.config/mcp-gateway/config.toml`; 1.0.0 never reads it.
+
+## Write the file
+
+- `gw-admin setup --root <folder>` writes the file: `allowed_roots` from the `--root` folders (repeat the flag for more), and each runtime's `cli`, `enabled`, and `approvals` after a contract check. It keeps every other value already in the file, creates the file with mode `0600` and its folder with mode `0700`, and removes the ignored 0.5.0 `[limits]` keys.
+- `--root` is required when no file exists, and replaces `allowed_roots` when given. `gw-admin setup --check` runs the checks and writes nothing.
+- Editing a copy of [app/config.example.toml](../app/config.example.toml) by hand also works.
+- Restart the service after an edit; the gateway reads the file only at start: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux.
 
 ## Validation
 
-- `mcp-gateway serve`, `mcp-gateway check`, and `gw-admin` load the file at start. Any error stops them with exit code 2 and the message `configuration error in <key>: <reason>`.
-- A missing file, invalid TOML, or an unknown key at any level is an error. A top-level `host` or `bind` key is an error with the hint that the listener is always `127.0.0.1`.
-- `policy`, `[runtimes.<name>].sandbox`, and `[runtimes.<name>].network` were removed in 0.3.0 and are errors: set sandbox and network access in each CLI's own configuration (`~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/antigravity-cli/settings.json`).
-- Restart the service after an edit; the file is read only at start.
+- `mcp-gateway serve`, `mcp-gateway check`, and `gw-admin` load the file at start. Any error stops them with exit code 2 and a message that names the key.
+- A missing file, invalid TOML, or an unknown key at any level is an error. A top-level `host` or `bind` key is an error: the listener is always `127.0.0.1`.
+- The `[public]` table is an error: exposing the gateway beyond the host is the host's job.
+- The `[policy]` table and a `sandbox` or `network` key in a `[runtimes.<name>]` table are errors: set sandbox and network access in each CLI's own configuration (`~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/antigravity-cli/settings.json`).
+- The 0.5.0 `[limits]` keys `depth`, `fanout`, `concurrent_per_root`, and `root_budget_s` are accepted and ignored, with one warning each that names the team limit that replaced them.
 
 ## Top-level keys
 
 | Key | Type | Default | Validation and effect |
 | --- | --- | --- | --- |
-| `port` | integer | `8765` | 1024 to 65535. The listener is always `127.0.0.1:<port>`; the MCP endpoint is `http://127.0.0.1:<port>/mcp` |
-| `public_hostname` | string | `""` | Empty, or a DNS name with no scheme, port, or path (lowercased). Set `"<domain>"` behind Cloudflare Tunnel; the `Host` check then also accepts it |
+| `port` | integer | `8766` | 1024 to 65535. The listener is always `127.0.0.1:<port>`; the MCP endpoint is `http://127.0.0.1:<port>/mcp`. A 0.5.0 gateway uses 8765 |
+| `public_hostname` | string | `""` | Empty, or a DNS name with no scheme, port, or path. Set it to the host name that a tunnel or reverse proxy in front of the gateway sends; the `Host` check then also accepts it |
 | `allowed_origins` | list of strings | `[]` | Each entry `https://<host>` or `http://<host>[:port]`. A request with an `Origin` header must match one entry, else 403; a request without `Origin` passes |
-| `allowed_roots` | list of strings | none, required | At least one entry. Each must be absolute, an existing directory, and neither `/` nor the home directory. Entries are stored resolved (symlinks followed). A job's `cwd` must equal or lie under one of them |
-| `data_dir` | string | `""` | Empty or an absolute path. Empty means `$XDG_DATA_HOME/mcp-gateway`, else `~/.local/share/mcp-gateway` |
-| `keepalive_s` | integer | `15` | 0 to 25. Interval of SSE comment lines on long responses; `0` turns them off and exists only for tunnel check C1 |
+| `allowed_roots` | list of strings | none, required | At least one entry. Each must be absolute, an existing directory, and neither `/` nor the home directory. A job's `cwd` must equal or lie under one of them |
+| `data_dir` | string | `""` | Empty or an absolute path. Empty means `$XDG_DATA_HOME/agent-gateway`, else `~/.local/share/agent-gateway` |
+| `keepalive_s` | integer | `15` | 0 to 25. Interval of SSE comment lines on long responses, such as `wait`; `0` turns them off |
 | `notify_codex` | boolean | `true` | Send a message to the Codex thread that assigned a job when it ends `done`, `needs_input`, or `failed` ([usage.md](usage.md#codex-completion-messages)). Needs `[runtimes.codex].cli` to be an executable file, even with `enabled = false` |
 
 Keep the configuration folder and `data_dir` outside every allowed root: a `cwd` that is, contains, or lies under either folder is refused with `cwd_not_allowed`.
 
+## peers table
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | `false`: no worker gets a capability token or gateway tools, so no worker can start a peer. A key created with `--no-peers` turns peers off for the teams it opens |
+
 ## limits table
 
-Each key is an integer of at least 1.
+Each key is an integer of at least 1. A team is one client session; the limits are per team.
 
 | Key | Default | Effect |
 | --- | --- | --- |
-| `depth` | `2` | Deepest job level; a level-1 job is depth 1. With 2, a level-1 worker may delegate and a level-2 worker may not |
-| `fanout` | `4` | Children one job may ever create |
-| `concurrent_per_root` | `8` | Queued plus running jobs in one root tree |
+| `peer_jobs_per_hour` | `12` | Peer jobs that the workers of one team may start in a rolling hour; client jobs do not count. Over it: `limit_exceeded` with `limit: "peer_jobs_per_hour"` |
+| `concurrent_per_team` | `8` | Queued plus running jobs in one team, client jobs included. Over it: `limit_exceeded` with `limit: "concurrent_per_team"` |
 | `job_timeout_s` | `3600` | Default and maximum `timeout_s` of a job; the job ends `interrupted` with `timeout` |
-| `root_budget_s` | `7200` | Default and maximum `budget_s` of a level-1 job, counted from its start; delegation is refused when under 60 seconds remain, and child jobs stop at the root deadline |
+| `chain_budget_s` | `7200` | Wall time of a client job and the peers its worker starts, counted from the client job's start; a new peer is refused with `limit: "budget"` when under 60 seconds remain, and running peers stop at the chain deadline |
 | `max_running` | `4` | Jobs running at once on the host; the rest stay `queued` |
-| `calls_per_min` | `60` | Tool calls per principal per minute (per root tree for workers) |
-| `assign_per_min` | `10` | `assign` calls per principal per minute (per root tree for workers) |
+| `calls_per_min` | `60` | Tool calls per principal per minute |
+| `assign_per_min` | `10` | Calls of `assign` and the runtime tools together, per principal per minute |
 
 ## results table
 
@@ -70,15 +85,23 @@ Each key is an integer of at least 1.
 | `poll_interval_ms` | `10000` | Poll interval the gateway suggests to task-aware clients |
 | `audit_retention_days` | `90` | The hourly cleanup deletes audit rows older than this |
 
-## runtimes tables
+## runtimes table
 
-One `[runtimes.<name>]` table per runtime; at least one is required. Known names: `claude`, `codex`, `antigravity` (and `fake`, `fake-bare` for tests). The table order sets the default runtime of `assign`: the first table that is enabled and whose CLI file exists.
+`[runtimes]` holds one key of its own; every other table under it is a runtime, and at least one runtime table is required.
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `daily_check` | boolean | `false` | `true`: the gateway runs the contract check of each enabled runtime once a day, besides the check before the first job on a new CLI version. Each check spends a little model usage |
+
+One `[runtimes.<name>]` table per runtime. Known names: `claude`, `codex`, `antigravity` (and `fake`, `fake-bare` for tests). The table name is also the name of the runtime's tool. The table order sets the default runtime of `assign`: the first table that is enabled and whose CLI file exists.
 
 | Key | Type | Default | Validation and effect |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | `false` turns the runtime off; `catalog` shows `disabled in configuration` |
+| `enabled` | boolean | `true` | `false` turns the runtime off and hides its tool |
 | `cli` | string | `""` | Absolute path when `enabled = true`, from `command -v claude`, `command -v codex`, or `command -v agy`. A missing file disables the runtime with a warning instead of an error |
 | `approvals` | string | `"auto"` | `"auto"` or `"cli"`; see [Approvals modes](#approvals-modes) |
+
+A runtime is also disabled while its CLI is logged out, or when its contract check failed on the CLI version installed now; `runtimes` shows the reason.
 
 ## Approvals modes
 
@@ -88,10 +111,12 @@ One `[runtimes.<name>]` table per runtime; at least one is required. Known names
 | `cli` | With the CLI's own configuration | The gateway declines it and the job ends `needs_input` with a question naming the action |
 
 - Under `auto` a worker has your full user access: it starts in `cwd` but may write and run commands anywhere the task needs. Read [SECURITY.md](../SECURITY.md) before you keep the default.
-- `catalog`, `mcp-gateway check`, and `gw-admin status` show each runtime's mode.
+- `runtimes`, `catalog`, `mcp-gateway check`, and `gw-admin status` show each runtime's mode.
 
 ## Where data lives
 
-- `data_dir` holds the SQLite database and its daily backups (the newest 7 are kept).
+- `data_dir` holds the SQLite database and its daily backups in `backups/` (the newest 7 are kept). Before a migration, the gateway writes a `gateway-pre-migrate-*.db` copy there.
+- The gateway refuses a 0.x database before any write; 1.0.0 starts with its own database in its own folder.
 - Keys are stored as SHA-256 digests; `gw-admin key create` prints a key once.
-- `gw-admin register codex` writes `<configuration folder>/gateway-codex.env` (mode `0600`) with `export MCP_GATEWAY_API_KEY=...`; `--server-name` and `--env-var` change the file name and the variable. When a re-registration fails, the command restores the earlier env file.
+- `gw-admin connect codex` writes `<configuration folder>/agent-gateway-codex.env` (mode `0600`) with `export AGENT_GATEWAY_API_KEY=...`; `--server-name` and `--env-var` change the file name and the variable. When a re-connection fails, the command restores the earlier env file.
+- The table `runtime_checks` records the last contract check of each runtime, written by the gateway and by `gw-admin setup` and `gw-admin runtimes`.

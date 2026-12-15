@@ -1,13 +1,16 @@
 """Contract tests for position 0903 (package manager and service): tests/cases/0903/README.md.
 
-Cases 01 to 08 run in the test image: `uv` checks the lockfile offline, the image holds the production
-install `/opt/prod-venv` made with `uv sync --locked --no-dev --no-editable`, and the launchd and systemd
-templates are rendered for user `tester`. Cases 09 and 10 need a Mac and a VPS and are skipped.
+Cases 01 to 08, 11 to 16, 18, and 20 run in the test image: `uv` checks the lockfile offline, the image holds the
+production install `/opt/prod-venv` made with `uv sync --locked --no-dev --no-editable`, and the launchd and
+systemd templates are rendered for user `tester`. Cases 09, 10, 19, and 21 need a Mac or a Linux host with a real
+service manager and are skipped as not-tested-for-real. Case 17 is retired (ADR 0023) and has no test.
 """
 
 from __future__ import annotations
 
 import configparser
+import hashlib
+import http.server
 import json
 import os
 import plistlib
@@ -15,22 +18,28 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
+import threading
 import time
+import tomllib
 from pathlib import Path
 
+import httpx
 import pytest
-from conftest import APP_DIR, FAKE_AGENT, MCP_GATEWAY, ROOT, Gateway, assign, group_alive, pid_alive, wait_for
+from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, ROOT, WORK, Gateway, assign, fake_client, group_alive,
+                      pid_alive, runs, wait_for)
 
 PROD_VENV = Path(os.environ.get("GW_PROD_VENV", "/opt/prod-venv"))
 TESTER_HOME = "/home/tester"
-PROJECT_DIR = f"{TESTER_HOME}/mcp-agent-gateway/app"  # the app/ folder of a checkout, where uv sync puts .venv
+PROJECT_DIR = f"{TESTER_HOME}/agent-gateway"  # the install folder that holds .venv (contract 0903, Install identity)
 KEY_SHAPED = re.compile(r"gwk_[0-9a-f]{8}_|gwc_[0-9a-f]{8}_|sk-[A-Za-z0-9]{16,}|[A-Za-z0-9+_-]{40,}")
 DEV_ONLY = ("pytest", "pytest-asyncio", "pytest-timeout", "mypy", "pglast", "gw-testkit")
 
 
 def render(template: str) -> str:
     text = (APP_DIR / "service" / template).read_text()
-    return text.replace("{{HOME}}", TESTER_HOME).replace("{{PROJECT_DIR}}", PROJECT_DIR)
+    path = f"{TESTER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    return text.replace("{{HOME}}", TESTER_HOME).replace("{{PROJECT_DIR}}", PROJECT_DIR).replace("{{PATH}}", path)
 
 
 @pytest.mark.unit
@@ -50,7 +59,8 @@ def test_t0903_02_production_install() -> None:
         assert (PROD_VENV / "bin" / name).is_file(), f"{name} missing from {PROD_VENV}"
     out = subprocess.run([str(PROD_VENV / "bin" / "mcp-gateway"), "--version"], capture_output=True, text=True,
                          timeout=60)
-    assert out.returncode == 0 and out.stdout.strip() == "mcp-gateway 0.5.0"
+    version = tomllib.loads((APP_DIR / "pyproject.toml").read_text())["project"]["version"]
+    assert out.returncode == 0 and out.stdout.strip() == f"mcp-gateway {version}" == "mcp-gateway 1.0.0"
     names = subprocess.run([str(PROD_VENV / "bin" / "python"), "-c",
                             "import importlib.metadata as m; print('\\n'.join(d.metadata['Name'] for d in m.distributions()))"],
                            capture_output=True, text=True, timeout=60).stdout.lower().split()
@@ -156,8 +166,8 @@ def test_t0903_13_notify_codex_key(gateway_factory, tmp_path: Path) -> None:  # 
 
 @pytest.mark.unit
 def test_t0903_05_launchd_template() -> None:
-    plist = plistlib.loads(render("local.mcp-gateway.plist.template").encode())
-    assert plist["Label"] == "local.mcp-gateway"
+    plist = plistlib.loads(render("local.agent-gateway.plist.template").encode())
+    assert plist["Label"] == "local.agent-gateway"
     assert plist["RunAtLoad"] is True and plist["KeepAlive"] is True
     assert plist["ExitTimeOut"] > 30   # SIGTERM to SIGKILL wait above the gateway's 30-second shutdown
     env = plist["EnvironmentVariables"]
@@ -168,10 +178,10 @@ def test_t0903_05_launchd_template() -> None:
 
 @pytest.mark.unit
 def test_t0903_06_systemd_template(tmp_path: Path) -> None:
-    text = render("mcp-gateway.service.template")
+    text = render("agent-gateway.service.template")
     analyze = shutil.which("systemd-analyze")  # absent from python:3.13-slim; the static parse always runs
     if analyze:
-        unit = tmp_path / "mcp-gateway.service"
+        unit = tmp_path / "agent-gateway.service"
         unit.write_text(text)
         proc = subprocess.run([analyze, "verify", "--user", str(unit)], capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0, proc.stderr
@@ -188,7 +198,7 @@ def test_t0903_06_systemd_template(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_t0903_07_no_relative_paths_or_keys() -> None:
-    files = {"plist": render("local.mcp-gateway.plist.template"), "unit": render("mcp-gateway.service.template"),
+    files = {"plist": render("local.agent-gateway.plist.template"), "unit": render("agent-gateway.service.template"),
              "config": (APP_DIR / "config.example.toml").read_text()}
     for name, text in files.items():
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
@@ -224,6 +234,468 @@ def test_t0903_09_launchd_on_mac() -> None:
     """On a Mac: load, kickstart -k, reboot logged in and without a console login; record the Keychain result."""
 
 
-@pytest.mark.vps
-def test_t0903_10_systemd_on_vps() -> None:
-    """On a VPS: enable-linger, enable the unit, log out, reboot; systemctl --user stop leaves no job process."""
+@pytest.mark.live
+def test_t0903_10_systemd_on_linux_host() -> None:
+    """On a Linux host: enable-linger, enable the unit, log out, reboot; systemctl --user stop leaves no job process."""
+
+
+# ---- gw-admin setup and gw-admin service (contract 0903 v6) ------------------------------------------
+
+STAND_INS = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
+
+
+def stand_ins(folder: Path, names: tuple[str, ...] = ("claude", "codex", "agy")) -> Path:
+    """`claude`, `codex`, and `agy` stand-ins: a version line, a login check that passes, else `fake-agent`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        script = folder / name
+        script.write_text(f"#!/bin/sh\ncase \"$1\" in\n  --version) echo \"{name} 9.9.9\"; exit 0;;\n"
+                          f"  auth|login) exit 0;;\nesac\nexec {FAKE_AGENT} \"$@\"\n")
+        script.chmod(0o755)
+    return folder
+
+
+def setup_env(tmp_path: Path, bin_dir: Path, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GW_")}
+    (tmp_path / "home").mkdir(parents=True, exist_ok=True)
+    env.update({"GW_CONFIG": str(tmp_path / "cfg" / "config.toml"), "XDG_DATA_HOME": str(tmp_path / "xdg"),
+                "HOME": str(tmp_path / "home"), "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "GW_SETUP_ADAPTER": "gw_testkit.fake_runtime:FakeRuntime", "NO_PROXY": "*", "no_proxy": "*"})
+    env.update(extra)
+    return env
+
+
+def gw_admin(env: dict[str, str], *args: str, timeout: float = 300) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([GW_ADMIN, *args], env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def roots(tmp_name: str) -> list[Path]:
+    base = WORK / f"setup-{tmp_name}"
+    folders = [base / "a", base / "b"]
+    for folder in folders:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folders
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(600)
+def test_t0903_14_setup_first_run(tmp_path: Path) -> None:
+    env = setup_env(tmp_path, stand_ins(tmp_path / "bin"))
+    a, b = roots(tmp_path.name)
+    proc = gw_admin(env, "setup", "--root", str(a), "--root", str(b))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    for name, cli in STAND_INS.items():
+        assert f"pass {name} {cli} 9.9.9 approvals auto" in lines, proc.stdout
+    assert any("unattended" in line and "Google" in line and "terms" in line for line in lines)
+    config = Path(env["GW_CONFIG"])
+    assert stat_mode(config) == 0o600 and stat_mode(config.parent) == 0o700
+    data = tomllib.loads(config.read_text())
+    assert data["allowed_roots"] == [str(a), str(b)]
+    for name, cli in STAND_INS.items():
+        entry = data["runtimes"][name]
+        assert entry["enabled"] is True and entry["cli"] == str(tmp_path / "bin" / cli) and entry["approvals"] == "auto"
+    check = subprocess.run([MCP_GATEWAY, "check"], env=env, capture_output=True, text=True, timeout=120)
+    assert check.returncode == 0, check.stdout + check.stderr
+    rows = Store_rows(tmp_path / "xdg" / "agent-gateway", "SELECT outcome, detail FROM audit WHERE action = 'admin:setup'")
+    assert [r["outcome"] for r in rows] == ["ok"]
+    assert set(rows[0]["detail"]["runtimes"]) == set(STAND_INS)
+    checks = Store_rows(tmp_path / "xdg" / "agent-gateway", "SELECT runtime, contract_state, cli_version FROM runtime_checks")
+    assert {r["runtime"]: (r["contract_state"], r["cli_version"]) for r in checks} == {
+        name: ("ok", "9.9.9") for name in STAND_INS}
+    assert not [p for p in a.iterdir() if p.name.startswith("gw-setup-")]
+
+
+def stat_mode(path: Path) -> int:
+    return os.stat(path).st_mode & 0o777
+
+
+def Store_rows(data_dir: Path, sql: str) -> list[dict]:  # noqa: N802
+    from gw_store import Store
+
+    store = Store(data_dir, migrate=False, check=False)
+    try:
+        return store._q(sql)  # noqa: SLF001 - test inspection
+    finally:
+        store.close()
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(600)
+def test_t0903_15_setup_failures_check_and_rewrite(tmp_path: Path) -> None:
+    bin_dir = stand_ins(tmp_path / "bin", ("claude", "codex"))        # agy is missing
+    env = setup_env(tmp_path, bin_dir, GW_FAKE_LOGGED_IN_CODEX="0", GW_FAKE_ASK_FIRST_CLAUDE="touch x")
+    a, _ = roots(tmp_path.name)
+    config = Path(env["GW_CONFIG"])
+    config.parent.mkdir(mode=0o700)
+    config.write_text(f'allowed_roots = ["{a}"]\nkeepalive_s = 10\n\n[limits]\ndepth = 2\nfanout = 4\n'
+                      'concurrent_per_root = 8\nroot_budget_s = 7200\nmax_running = 3\n\n'
+                      '[runtimes.claude]\napprovals = "cli"\n')
+    proc = gw_admin(env, "setup")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    fails = {line.split()[1]: line for line in proc.stdout.splitlines() if line.startswith("fail ")}
+    assert set(fails) == set(STAND_INS), proc.stdout
+    assert "touch x" in fails["claude"] and "not logged in" in fails["codex"] and "agy" in fails["antigravity"]
+    data = tomllib.loads(config.read_text())
+    assert all(data["runtimes"][name]["enabled"] is False for name in STAND_INS)
+    assert data["runtimes"]["claude"]["approvals"] == "cli"
+    assert data["keepalive_s"] == 10 and data["limits"] == {"max_running": 3}
+    before = config.read_bytes()
+    proc = gw_admin(env, "setup", "--check")
+    assert proc.returncode == 1 and config.read_bytes() == before
+    fresh = setup_env(tmp_path / "second", bin_dir)
+    assert gw_admin(fresh, "setup").returncode == 2 and not Path(fresh["GW_CONFIG"]).exists()
+    assert gw_admin(fresh, "setup", "--root", "relative/path").returncode == 2
+
+
+def launch_stand_ins(folder: Path) -> Path:
+    """`launchctl` and `systemctl` stand-ins that record their argv and exit 0."""
+    folder.mkdir(parents=True, exist_ok=True)
+    log = folder / "service-argv.jsonl"
+    for name in ("launchctl", "systemctl"):
+        script = folder / name
+        script.write_text(f"#!{os.path.realpath(sys.executable)}\nimport json, sys\n"
+                          f"open({str(log)!r}, 'a').write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')\n")
+        script.chmod(0o755)
+    return log
+
+
+def calls(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(300)
+def test_t0903_16_service_install_and_uninstall(gateway: Gateway, tmp_path: Path) -> None:
+    log = launch_stand_ins(tmp_path / "bin")
+    home = gateway.root / "home"
+    uid = os.getuid()
+    base = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "GW_INSTALL_DIR": str(APP_DIR)}
+    plist = home / "Library" / "LaunchAgents" / "local.agent-gateway.plist"
+    unit = home / ".config" / "systemd" / "user" / "agent-gateway.service"
+    code, out, errtext = gateway.admin("service", "install", env={**base, "GW_SERVICE_PLATFORM": "darwin"})
+    assert code == 0, out + errtext
+    parsed = plistlib.loads(plist.read_bytes())
+    assert parsed["Label"] == "local.agent-gateway" and parsed["ExitTimeOut"] > 30
+    assert parsed["EnvironmentVariables"]["HOME"] == str(home)
+    assert FAKE_AGENT.rsplit("/", 1)[0] in parsed["EnvironmentVariables"]["PATH"].split(":")
+    assert ["launchctl", "bootstrap", f"gui/{uid}", str(plist)] in calls(log)
+    code, out, errtext = gateway.admin("service", "install", env={**base, "GW_SERVICE_PLATFORM": "linux"})
+    assert code == 0, out + errtext
+    parser = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",))
+    parser.optionxform = str  # type: ignore[assignment,method-assign]
+    parser.read_string(unit.read_text())
+    assert parser["Service"]["ExecStart"].startswith(str(APP_DIR)) and parser["Service"]["KillMode"] == "control-group"
+    linux = [c for c in calls(log) if c[0] == "systemctl"]
+    assert linux[-2:] == [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "agent-gateway"]]
+    gateway.stop()
+    start = time.monotonic()
+    code, out, errtext = gateway.admin("service", "install", env={**base, "GW_SERVICE_PLATFORM": "linux"})
+    assert code == 1 and 14 < time.monotonic() - start < 40 and "healthz" in errtext
+    for platform, path in (("darwin", plist), ("linux", unit)):
+        for _ in range(2):
+            code, out, errtext = gateway.admin("service", "uninstall", env={**base, "GW_SERVICE_PLATFORM": platform})
+            assert code == 0, out + errtext
+        assert not path.exists()
+    assert ["launchctl", "bootout", f"gui/{uid}/local.agent-gateway"] in calls(log)
+    assert ["systemctl", "--user", "disable", "--now", "agent-gateway"] in calls(log)
+    assert gateway.config_path.exists() and gateway.data_dir.exists()
+
+
+INVALID_V4 = [
+    ({"peers": {"enabled": "yes"}}, "peers.enabled"),
+    ({"public": {"url": "https://gw.example.test/mcp"}}, "public"),
+    ({"limits": {"peer_jobs_per_hour": 0}}, "limits.peer_jobs_per_hour"),
+]
+
+
+@pytest.mark.integration
+def test_t0903_18_config_version_4(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    for change, key in INVALID_V4:
+        gw = gateway_factory(config=change, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)
+    old = {"depth": 2, "fanout": 4, "concurrent_per_root": 8, "root_budget_s": 7200}
+    gw = gateway_factory(config={"limits": old})
+    logs = gw.logs()
+    for name, new in (("depth", "peer_jobs_per_hour"), ("fanout", "peer_jobs_per_hour"),
+                      ("concurrent_per_root", "concurrent_per_team"), ("root_budget_s", "chain_budget_s")):
+        warnings = [line for line in logs.splitlines() if f"limits.{name} is no longer used" in line]
+        assert len(warnings) == 1 and new in warnings[0], (name, logs[-2000:])
+
+
+@pytest.mark.live
+def test_t0903_19_setup_and_service_live() -> None:
+    """On the user's Mac: gw-admin setup, then service install with launchd; each signed-in runtime passes."""
+
+
+# ---- side by side with a 0.5.0 install (T0903-20, Install identity) --------------------------------------
+
+V050_MIGRATIONS = ["0001-init.sql", "0002-audit-append-only.sql", "0003-job-pgid-boot.sql",
+                   "0004-api-key-registration.sql", "0005-api-key-tool-set.sql"]
+
+
+def v050_fixture(home: Path) -> list[Path]:
+    """Every file of the 0.5.0 column of Install identity, with a 0.x database; returns the files."""
+    import sqlite3
+
+    files = {
+        home / "mcp-gateway" / "pyproject.toml": '[project]\nname = "mcp-gateway"\nversion = "0.5.0"\n',
+        home / ".config" / "mcp-gateway" / "config.toml": 'port = 8765\nallowed_roots = ["/work"]\n',
+        home / ".config" / "mcp-gateway" / "gateway-codex.env": "export MCP_GATEWAY_API_KEY=gwk_00000000_old\n",
+        home / "Library" / "LaunchAgents" / "local.mcp-gateway.plist": "<plist>local.mcp-gateway</plist>\n",
+        home / "Library" / "Logs" / "mcp-gateway.out.log": "0.5.0 out\n",
+        home / "Library" / "Logs" / "mcp-gateway.err.log": "0.5.0 err\n",
+        home / ".config" / "systemd" / "user" / "mcp-gateway.service": "[Unit]\nDescription=mcp-gateway 0.5.0\n",
+    }
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    db_path = home / ".local" / "share" / "mcp-gateway" / "gateway.db"
+    db_path.parent.mkdir(parents=True)
+    db = sqlite3.connect(db_path)
+    db.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+               "applied_at REAL NOT NULL)")
+    db.executemany("INSERT INTO schema_migrations VALUES (?, ?, ?)",
+                   [(n, name, 1_700_000_000.0 + n) for n, name in enumerate(V050_MIGRATIONS, 1)])
+    db.commit()
+    db.close()
+    return [*files, db_path]
+
+
+def digests(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+class Old050Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802 - http.server API
+        body = b'{"status": "ok", "version": "0.5.0"}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        return None
+
+
+def healthy(port: int) -> bool:
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=2, trust_env=False).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(600)
+def test_t0903_20_side_by_side_with_0_5_0(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    old_files = v050_fixture(home)
+    old_digests = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in old_files}
+    old_trees = {d: digests(home / d) for d in ("mcp-gateway", ".config/mcp-gateway", ".local/share/mcp-gateway")}
+    listener = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Old050Health)
+    threading.Thread(target=listener.serve_forever, daemon=True).start()
+    log = launch_stand_ins(tmp_path / "service-bin")
+    setup_bin = stand_ins(tmp_path / "setup-bin")
+    claude, claude_log = fake_client(tmp_path / "client-claude", "claude")
+    codex, codex_log = fake_client(tmp_path / "client-codex", "codex")
+    for folder, name in ((tmp_path / "client-claude", "claude"), (tmp_path / "client-codex", "codex")):
+        (folder / f"{name}-servers.json").write_text('["gateway"]')     # the 0.5.0 client entries
+    root = WORK / f"side-{tmp_path.name}" / "a"
+    root.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GW_", "XDG_", "MCP_", "AGENT_"))}
+    env.update({"HOME": str(home), "PATH": f"{setup_bin}:{tmp_path / 'service-bin'}:/usr/bin:/bin",
+                "GW_SETUP_ADAPTER": "gw_testkit.fake_runtime:FakeRuntime", "GW_INSTALL_DIR": str(APP_DIR),
+                "NO_PROXY": "*", "no_proxy": "*"})
+    serve = None
+    try:
+        proc = gw_admin(env, "setup", "--root", str(root))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        config = home / ".config" / "agent-gateway" / "config.toml"
+        assert config.is_file() and tomllib.loads(config.read_text()).get("port", 8766) == 8766
+        serve_log = (tmp_path / "serve.log").open("wb")
+        serve = subprocess.Popen([MCP_GATEWAY, "serve"], env=env, stdout=serve_log, stderr=serve_log)
+        assert wait_for(lambda: healthy(8766), 30), (tmp_path / "serve.log").read_text()[-2000:]
+        assert healthy(8765)
+        data = home / ".local" / "share" / "agent-gateway" / "gateway.db"
+        assert data.is_file()
+        uid = os.getuid()
+        for platform in ("darwin", "linux"):
+            proc = gw_admin({**env, "GW_SERVICE_PLATFORM": platform}, "service", "install", timeout=120)
+            assert proc.returncode == 0, (platform, proc.stdout + proc.stderr)
+        plist = home / "Library" / "LaunchAgents" / "local.agent-gateway.plist"
+        unit = home / ".config" / "systemd" / "user" / "agent-gateway.service"
+        assert plistlib.loads(plist.read_bytes())["Label"] == "local.agent-gateway" and unit.is_file()
+        assert ["launchctl", "bootstrap", f"gui/{uid}", str(plist)] in calls(log)
+        assert ["systemctl", "--user", "enable", "--now", "agent-gateway"] in calls(log)
+        proc = gw_admin(env, "connect", "claude-code", "--cli", str(claude))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        proc = gw_admin(env, "connect", "codex", "--cli", str(codex))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert [r["argv"][:3] for r in runs(claude_log)] == [["mcp", "get", "agent-gateway"],
+                                                             ["mcp", "add-json", "--scope"]]
+        (add,) = runs(codex_log)
+        assert add["argv"][:3] == ["mcp", "add", "agent-gateway"]
+        assert add["argv"][-2:] == ["--bearer-token-env-var", "AGENT_GATEWAY_API_KEY"]
+        assert "127.0.0.1:8766" in json.dumps(add["argv"]) and "127.0.0.1:8766" in runs(claude_log)[1]["stdin"]
+        env_file = home / ".config" / "agent-gateway" / "agent-gateway-codex.env"
+        assert env_file.read_text().startswith("export AGENT_GATEWAY_API_KEY=gwk_")
+        for folder, name in ((tmp_path / "client-claude", "claude"), (tmp_path / "client-codex", "codex")):
+            assert json.loads((folder / f"{name}-servers.json").read_text()) == ["agent-gateway", "gateway"]
+        for platform in ("darwin", "linux"):
+            proc = gw_admin({**env, "GW_SERVICE_PLATFORM": platform}, "service", "uninstall")
+            assert proc.returncode == 0, (platform, proc.stdout + proc.stderr)
+        assert not plist.exists() and not unit.exists() and config.exists() and data.exists()
+        argvs = [c[1:] for c in calls(log)] + [r["argv"] for r in runs(claude_log) + runs(codex_log)]
+        for argv in argvs:
+            text = " ".join(argv)
+            assert "local.mcp-gateway" not in text and "mcp-gateway.service" not in text, argv
+            assert "gateway" not in argv and "mcp-gateway" not in argv, argv
+        assert healthy(8765)
+    finally:
+        if serve is not None:
+            serve.send_signal(signal.SIGTERM)
+            serve.wait(40)
+        listener.shutdown()
+    for path, digest in old_digests.items():
+        assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest, path
+    for folder, tree in old_trees.items():
+        assert digests(home / folder) == tree, folder
+
+
+@pytest.mark.live
+def test_t0903_21_side_by_side_live() -> None:
+    """On the user's Mac with the 0.5.0 gateway running: install 1.0.0 beside it, connect both clients, and run
+    a job through each gateway; both launchd agents run and nothing under the 0.5.0 folders changes."""
+
+
+# ---- version 7: gw-admin runtimes check and update (ADR 0024) ------------------------------------------------
+
+
+def _versioned(gateway_factory, tmp_path: Path, version: str = "0.6.0"):  # type: ignore[no-untyped-def]
+    """A gateway whose fake-agent reads its version from a file, as a CLI that updates itself would change."""
+    vf = tmp_path / "fake-version"
+    vf.write_text(version + "\n")
+    return gateway_factory(env={"FAKE_AGENT_VERSION_FILE": str(vf)}), vf
+
+
+def _row(gw: Gateway, runtime: str = "fake") -> dict:
+    return gw.query("SELECT * FROM runtime_checks WHERE runtime = ?", (runtime,))[0]
+
+
+def _simple_run(client, workdir: Path, task: str, runtime: str = "fake") -> dict:  # type: ignore[no-untyped-def]
+    return client.call(runtime, {"name": f"s-{os.urandom(3).hex()}", "cwd": str(workdir), "task": task})
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(300)
+def test_t0903_22_runtimes_check(gateway_factory, tmp_path: Path, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw, vf = _versioned(gateway_factory, tmp_path)
+    code, out, err = gw.admin("runtimes", "check", timeout=200)
+    assert code == 0, out + err
+    assert out.splitlines() == ["fake 0.6.0: contract ok", "fake-bare 0.6.0: contract ok"]
+    code, out, err = gw.admin("runtimes", "check", "fake", "--json", timeout=200)
+    assert code == 0, err
+    data = json.loads(out)["runtimes"]
+    assert [r["runtime"] for r in data] == ["fake"] and data[0]["passed"] is True
+    assert [s["step"] for s in data[0]["steps"]] == ["version", "login", "models", "smoke", "interrupt", "isolation"]
+    vf.write_text("0.6.1-broken\n")
+    code, out, err = gw.admin("runtimes", "check", "fake", timeout=200)
+    assert code == 1 and out.startswith("fake 0.6.1-broken: contract failed at smoke:"), out + err
+    row = _row(gw)
+    assert (row["contract_state"], row["cli_version"], row["activity"]) == ("failed", "0.6.1-broken", None)
+    with gw.client(gw.key(tools="simple")) as client:
+        res = _simple_run(client, workdir, "echo x")
+        assert res["error"]["code"] == "disabled_runtime" and "0.6.1-broken" in res["error"]["reason"]
+    audit = gw.query("SELECT outcome, target FROM audit WHERE action = 'admin:runtimes-check' ORDER BY id")
+    assert [(r["target"], r["outcome"]) for r in audit] == [("fake", "ok"), ("fake-bare", "ok"), ("fake", "ok"),
+                                                              ("fake", "failed")]
+    assert gw.admin("runtimes", "check", "claude")[0] == 2      # not configured
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(600)
+def test_t0903_23_runtimes_update(gateway_factory, tmp_path: Path, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw, vf = _versioned(gateway_factory, tmp_path)
+    with gw.client(gw.key(tools="simple")) as client:
+        busy = _simple_run(client, workdir, "sleep 6")
+        wait_for(lambda: gw.query("SELECT state FROM jobs WHERE id = ?", (busy["job"],))[0]["state"] == "running")
+        proc = subprocess.Popen([GW_ADMIN, "runtimes", "update", "fake", "--timeout", "60"],
+                                env=gw.env(FAKE_AGENT_NEXT_VERSION="0.6.5"), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        wait_for(lambda: _row(gw)["activity"] == "updating")
+        refused = _simple_run(client, workdir, "echo refused")
+        assert refused["error"]["code"] == "runtime_updating"
+        out, err = proc.communicate(timeout=300)
+        assert proc.returncode == 0, out + err
+        lines = out.splitlines()
+        assert f"$ {FAKE_AGENT} update" in lines and "  updated 0.6.0 -> 0.6.5" in lines
+        assert "fake: version 0.6.0 -> 0.6.5" in lines and lines[-1] == "fake 0.6.5: contract ok"
+        assert client.wait_job(busy["job"])["state"] == "done"            # drained, not stopped
+        row = _row(gw)
+        assert (row["contract_state"], row["cli_version"], row["activity"]) == ("ok", "0.6.5", None)
+        assert client.wait_job(_simple_run(client, workdir, "echo after")["job"])["state"] == "done"
+
+        long = _simple_run(client, workdir, "sleep 120")
+        wait_for(lambda: gw.query("SELECT state FROM jobs WHERE id = ?", (long["job"],))[0]["state"] == "running")
+        code, out, err = gw.admin("runtimes", "update", "fake", "--timeout", "1", timeout=120)
+        assert code == 1 and "still running" in out and "--force" in out and vf.read_text().strip() == "0.6.5"
+        assert _row(gw)["activity"] is None
+        code, out, err = gw.admin("runtimes", "update", "fake", "--timeout", "1", "--force", timeout=300)
+        assert code == 0 and "stopping 1 running jobs" in out, out + err
+        stopped = client.wait_job(long["job"])
+        assert stopped["state"] == "interrupted" and "being updated" in stopped["error"]["message"]
+
+        code, out, err = gw.admin("runtimes", "update", "fake", env={"FAKE_AGENT_UPDATE_FAIL": "1"}, timeout=300)
+        assert code == 1 and "exited with status 1" in out and "contract ok" in out, out + err
+        code, out, err = gw.admin("runtimes", "update", "fake", env={"FAKE_AGENT_NEXT_VERSION": "0.7.0-broken"},
+                                  timeout=300)
+        assert code == 1 and "fake 0.7.0-broken: contract failed at smoke:" in out, out + err
+        res = _simple_run(client, workdir, "echo broken")
+        assert res["error"]["code"] == "disabled_runtime" and "0.7.0-broken" in res["error"]["reason"]
+    audit = gw.query("SELECT outcome, detail FROM audit WHERE action = 'admin:runtimes-update' ORDER BY id")
+    assert [r["outcome"] for r in audit] == ["ok", "jobs_running", "ok", "failed", "failed"]
+    assert (audit[0]["detail"]["version_before"], audit[0]["detail"]["version_after"]) == ("0.6.0", "0.6.5")
+    assert audit[0]["detail"]["command"] == [FAKE_AGENT, "update"]
+
+
+@pytest.mark.integration
+def test_t0903_24_runtimes_update_refusals(gateway_factory, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    import argparse
+    import asyncio
+    import io
+
+    from gw_store import Store
+    from gw_testkit.fake_runtime import FakeRuntime
+    from gw_tooling.runtime_api import RuntimeConfig, UpdatePlan
+    from mcp_gateway import runtimes as rt
+    from mcp_gateway.settings import load_settings
+
+    gw = gateway_factory()
+    code, out, err = gw.admin("runtimes", "update", "fake", "--method", "pip")
+    assert code == 1 and "no install method pip" in out and "$ " not in out
+    assert gw.admin("runtimes", "update", "fake", "--timeout", "-1")[0] == 2
+
+    class Unknown(FakeRuntime):
+        def update_plan(self, method: str | None = None) -> UpdatePlan:
+            return UpdatePlan("unknown", None, "cannot tell how it was installed; run: vendor update")
+
+    settings = load_settings(gw.config_path)
+    store = Store(settings.data_dir)
+    try:
+        buf = io.StringIO()
+        admin = rt.Admin(settings, store, buf, buf)
+        unknown = Unknown(RuntimeConfig(cli=FAKE_AGENT), "fake")
+        assert asyncio.run(rt.update_one(admin, "fake", unknown, None, False, 5)) is False
+        assert "vendor update" in buf.getvalue() and "$ " not in buf.getvalue()
+        assert store.runtime_check("fake")["activity"] is None  # type: ignore[index]
+        monkeypatch.setattr(rt.os, "geteuid", lambda: 0)
+        err_buf = io.StringIO()
+        args = argparse.Namespace(runtimes_command="update", runtime="all", method=None, force=False, timeout=5)
+        assert rt.runtimes_command(args, settings, store, io.StringIO(), err_buf) == 2
+        assert "root" in err_buf.getvalue()
+    finally:
+        store.close()
+    audit = gw.query("SELECT outcome FROM audit WHERE action = 'admin:runtimes-update' ORDER BY id")
+    assert [r["outcome"] for r in audit] == ["invalid_argument", "skipped"]

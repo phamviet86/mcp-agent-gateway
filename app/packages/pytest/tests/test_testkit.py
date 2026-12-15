@@ -27,6 +27,7 @@ def test_case_ids(tmp_path: Path) -> None:
     missing, unknown, duplicated = compare(cases, {"test_t0602_01_a[x]", "test_t0602_01_a[y]", "test_t0602_09_b",
                                                    "test_other"})
     assert missing == ["T0602-02"] and unknown == ["test_other", "test_t0602_09_b"] and duplicated == []
+    assert compare(cases, {"test_t0602_04_retired"})[1] == ["test_t0602_04_retired"]
     assert compare(cases, {"test_t0602_01_a", "test_t0602_01_b", "test_t0602_02_c"})[2] == ["T0602-01"]
 
 
@@ -53,7 +54,7 @@ def test_fake_agent_echo_and_version(tmp_path: Path) -> None:
     assert (tmp_path / ".fake-sessions" / f"{messages[0]['vendor_session_id']}.json").exists()
     version = subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent", "--version"], capture_output=True,
                              text=True, timeout=30)
-    assert version.stdout.strip() == "fake-agent 0.5.0"
+    assert version.stdout.strip() == "fake-agent 0.6.0"
 
 
 def test_fake_agent_background_task_ends_in_a_second_result(tmp_path: Path) -> None:
@@ -150,3 +151,50 @@ async def test_fake_runtime_honours_the_approvals_mode(tmp_path: Path) -> None:
     events, result, written = results["auto"]
     assert [e["decision"] for e in events if e["kind"] == "permission"] == ["allow"]
     assert written and "echo: after" in result.answer and parse_questions(result.answer) is None
+
+
+def test_fake_agent_peer_without_token_and_first_steps(tmp_path: Path) -> None:
+    # contract 0607 version 5: `peer` needs the capability token; `ask_first` and `sleep_first` come in the turn
+    messages = run_agent(tmp_path, "peer fake echo x\npeer-detach fake echo y", tmp_path)
+    assert messages[-1]["answer"] == "unset token\nunset token"
+    turn = {"type": "turn", "job": "job_1", "session": "ses_1", "text": "echo after", "resume": None,
+            "capabilities": [], "ask_first": "touch x"}
+    stdin = json.dumps(turn) + "\n" + json.dumps({"type": "permission_response", "id": 1, "decision": "cancel"}) + "\n"
+    proc = subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent"], input=stdin, cwd=tmp_path,
+                          capture_output=True, text=True, timeout=30, env=agent_env(tmp_path))
+    out = [json.loads(line) for line in proc.stdout.splitlines()]
+    assert {"type": "permission_request", "id": 1, "command": "touch x"} in out
+    assert out[-1]["answer"] == "request-run: touch x not approved" and not (tmp_path / "x").exists()
+
+
+def test_fake_agent_reads_sse_bodies() -> None:
+    from gw_testkit.fake_agent import parse_body
+
+    body = b': ping\n\nevent: message\ndata: {"jsonrpc": "2.0", "id": 1, "result": {"a": 1}}\n\n'
+    assert parse_body(body, "text/event-stream")["result"] == {"a": 1}
+    assert parse_body(b'{"result": {}}', "application/json") == {"result": {}}
+
+
+def test_fake_agent_version_file_update_and_broken(tmp_path: Path) -> None:
+    """Runtime management stand-in (contract 0607 version 7): version file, `update`, and `-broken`."""
+    version_file = tmp_path / "version"
+    env = {**agent_env(tmp_path), "FAKE_AGENT_VERSION_FILE": str(version_file)}
+
+    def agent(*args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent", *args], capture_output=True,
+                              text=True, timeout=30, env={**env, **extra})
+
+    assert agent("--version").stdout.strip() == "fake-agent 0.6.0"            # no file yet
+    assert agent("update").stdout.strip() == "updated 0.6.0 -> 0.6.1"
+    assert agent("--version").stdout.strip() == "fake-agent 0.6.1"
+    assert agent("update", FAKE_AGENT_NEXT_VERSION="1.0.0").stdout.strip() == "updated 0.6.1 -> 1.0.0"
+    failed = agent("update", FAKE_AGENT_UPDATE_FAIL="1")
+    assert failed.returncode == 1 and "update failed" in failed.stderr
+    assert version_file.read_text().strip() == "1.0.0"
+    version_file.write_text("1.0.0-broken\n")
+    turn = {"type": "turn", "job": "job_1", "session": "ses_1", "text": "echo hi", "resume": None,
+            "capabilities": []}
+    proc = subprocess.run([sys.executable, "-m", "gw_testkit.fake_agent"], input=json.dumps(turn) + "\n",
+                          cwd=tmp_path, capture_output=True, text=True, timeout=30, env=env)
+    messages = [json.loads(line) for line in proc.stdout.splitlines()]
+    assert [m["type"] for m in messages] == ["started", "error"] and "broken" in messages[-1]["message"]

@@ -22,7 +22,8 @@ docker compose run --rm tests
 docker compose down -v
 ```
 
-- Expect every `unit` and `integration` case to pass. `live` and `vps` cases need real CLI logins or a VPS and are skipped in Docker.
+- Expect every `unit` and `integration` case to pass. `live` cases need real CLI logins or a Mac and are deselected in Docker; list them with `docker compose run --rm tests pytest -m live -rs`.
+- The shared test gateway listens on port 8767 inside the harness, so the side-by-side case can hold 8765 and 8766.
 - Behind a TLS-inspecting proxy, set `GW_EXTRA_CA_DIR` to a folder with its `*.crt` files and `GW_BUILD_NETWORK=host`.
 - Regenerate `app/uv.lock` after a dependency change with `docker compose build`, then `docker compose --profile lock run --rm lock`.
 - Build the release files locally with `docker compose --profile build run --rm build`; they land in `out/dist/`.

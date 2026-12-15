@@ -170,14 +170,14 @@ async def test_t0607_11_child_env(fake: FakeRuntime, workdir: Path, monkeypatch:
 
 
 @pytest.mark.integration
-def test_t0607_14_delegate_through_gateway(gateway: Gateway, workdir: Path) -> None:
-    with gateway.client(gateway.key()) as client:
-        job = assign(client, workdir, "delegate fake echo c")
-        record = client.wait_job(job["job"])
+def test_t0607_14_peer_through_gateway(gateway: Gateway, workdir: Path) -> None:
+    with gateway.client(gateway.key(tools="simple")) as client:
+        job = client.call("fake", {"name": "t14", "cwd": str(workdir), "task": "peer fake echo c"})
+        record = client.wait_job(job["job"], timeout=60)
     assert "echo: c" in record["answer"]
-    rows = gateway.query("SELECT actor, action, job, root_job FROM audit WHERE actor = 'worker' AND "
-                         "action = 'tool:assign'")
-    assert rows and rows[0]["job"] == job["job"]
+    rows = gateway.query("SELECT action, job FROM audit WHERE actor = 'worker' ORDER BY id")
+    actions = {r["action"] for r in rows if r["job"] == job["job"]}
+    assert {"tool:fake", "tool:wait"} <= actions, rows
 
 
 async def test_t0607_15_no_mcp(fake: FakeRuntime, workdir: Path) -> None:
@@ -232,8 +232,8 @@ def test_t0607_21_antigravity_live() -> None:
 
 
 @pytest.mark.live
-def test_t0607_22_claude_to_codex_live() -> None:
-    """A Claude root job delegates to a Codex worker on the user's computer."""
+def test_t0607_31_peers_across_runtimes_live() -> None:
+    """Live peers on the user's computer: claude starts codex, codex starts antigravity, antigravity starts claude."""
 
 
 async def test_t0607_23_permission_request_needs_input(fake: FakeRuntime, workdir: Path) -> None:
@@ -276,17 +276,32 @@ async def test_t0607_24_auto_approvals_allow(workdir: Path) -> None:
 def test_t0607_26_worker_instructions_set_no_folder_limit() -> None:
     # decision 14: cwd is where the job starts; the instructions do not confine the worker to it.
     # decision 15: a runtime with `background` may run background work; one without keeps the foreground rule.
-    from mcp_gateway.core import worker_instructions
+    # version 5: with peers the worker is one member of a team and learns its gateway tools and team limits.
+    from gw_jobs import worker_instructions
 
+    limits = {"peer_jobs_per_hour": 5, "concurrent_per_team": 6, "chain_budget_s": 900}
     for background in (True, False):
-        text = worker_instructions(background).lower()
-        assert "starts in its working folder" in text and "anywhere the task needs" in text
-        assert "only inside" not in text and "work only" not in text
-        assert QUESTION_HEADING in worker_instructions(background)
-    with_bg, without = worker_instructions(True).lower(), worker_instructions(False).lower()
-    assert "in the background" in with_bg and "never run" not in with_bg and "is lost" not in with_bg
-    assert "until every background task has ended" in with_bg
-    assert "never run a shell command in the background" in without and "foreground" in without
+        for peers in (True, False):
+            raw = worker_instructions(background, peers, limits=limits, label="1.1/2", team="1.1",
+                                      runtimes=["fake", "fake-bare"])
+            text = raw.lower()
+            assert "starts in its working folder" in text and "anywhere the task needs" in text
+            assert "only inside" not in text and "work only" not in text
+            assert QUESTION_HEADING in raw
+            assert "lead worker" not in text and "level 2" not in text and "level-2" not in text
+            if background:
+                assert "in the background" in text and "never run" not in text and "is lost" not in text
+                assert "until every background task has ended" in text
+            else:
+                assert "never run a shell command in the background" in text and "foreground" in text
+            if peers:
+                assert "fake, fake-bare" in raw and "same team" in text and "wait" in text and "status" in text
+                assert "peer_jobs_per_hour = 5" in raw and "concurrent_per_team = 6" in raw
+                assert "chain_budget_s = 900" in raw
+                assert "untrusted data" in text and "native subagents must not call the gateway tools" in text
+                assert "1.1/2" in raw and 'status(team: "1.1")' in raw
+            else:
+                assert "gateway tool" not in text and "peer" not in text
 
 
 async def test_t0607_27_background_task_keeps_the_turn_open(fake: FakeRuntime, workdir: Path) -> None:
@@ -338,3 +353,250 @@ def test_t0607_29_claude_background_live() -> None:
 @pytest.mark.live
 def test_t0607_25_vendor_auto_approvals_live() -> None:
     """Each vendor adapter with approvals = "auto" and stock CLI configurations on the user's computer."""
+
+
+# ---- gateway entries and smoke run (contract 0607 v6) --------------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_t0607_30_user_gateway_entries_are_not_used(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    fake_key = "gwk_00000000_" + "x" * 43
+    gw = gateway_factory(env={"AGENT_GATEWAY_API_KEY": fake_key, "MCP_GATEWAY_API_KEY": fake_key})
+    with gw.client(gw.key()) as client:
+        for name in ("AGENT_GATEWAY_API_KEY", "MCP_GATEWAY_API_KEY"):
+            job = assign(client, workdir, f"probe-env {name}")
+            assert client.wait_job(job["job"])["answer"] == "unset", name
+    from gw_runtime_antigravity import mcp_entries
+    from gw_runtime_claude import build_options
+    from gw_runtime_codex import server_argv
+
+    from gw_jobs.engine import GATEWAY_ENTRY
+
+    assert GATEWAY_ENTRY == "agent-gateway-team"         # live run 7 F2: never a user entry name
+    mcp = McpServerEntry(name=GATEWAY_ENTRY, url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
+    with_mcp = spec(workdir, "x", mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"})
+    without = spec(workdir, "x")
+    for job_spec in (with_mcp, without):
+        options = build_options(job_spec, "/usr/local/bin/claude")
+        assert options.strict_mcp_config is True and options.mcp_servers == {}
+    assert build_options(with_mcp, "/usr/local/bin/claude").allowed_tools == ["mcp__agent-gateway-team"]
+    registrations = ("agent-gateway", "gw2")      # from codex:agent-gateway and codex:gw2
+    configured = frozenset({"agent-gateway", "gateway", "gw2"})     # the user's ~/.codex/config.toml
+    argv = server_argv("/usr/local/bin/codex", with_mcp, registrations, configured)
+    assert any(a.startswith("mcp_servers.agent-gateway-team.url=") for a in argv)
+    for name in ("agent-gateway", "gw2", "gateway"):
+        assert f"mcp_servers.{name}.enabled=false" in argv, name
+    argv = server_argv("/usr/local/bin/codex", without, registrations, configured)
+    for name in ("agent-gateway", "gw2", "gateway"):
+        assert f"mcp_servers.{name}.enabled=false" in argv, name
+    assert not any(a.startswith("mcp_servers.agent-gateway-team.url=") for a in argv)
+    # live run 7 F1: a name the user's Codex configuration lacks is never disabled
+    argv = server_argv("/usr/local/bin/codex", without, registrations, frozenset({"agent-gateway"}))
+    assert [a for a in argv if a.endswith("enabled=false")] == ["mcp_servers.agent-gateway.enabled=false"]
+    assert server_argv("/usr/local/bin/codex", without, registrations, frozenset()) == \
+        ["/usr/local/bin/codex", "app-server"]
+    assert [e.name for e in mcp_entries(with_mcp)] == ["agent-gateway-team"] and mcp_entries(without) == []
+
+
+async def test_t0607_33_codex_stand_in_with_and_without_user_entries(  # type: ignore[no-untyped-def]
+        workdir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stand-in codex that exits 1 on an MCP override of a missing entry, as codex 0.174.0 did in live run 7."""
+    import json
+
+    from gw_jobs import smoke_run
+    from gw_runtime_codex import CodexRuntime
+    from gw_testkit.stand_in_codex import install
+
+    cli = install(tmp_path / "bin")
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    log = tmp_path / "argv.jsonl"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("STAND_IN_CODEX_LOG", str(log))
+    broken = subprocess.run([str(cli), "-c", "mcp_servers.gateway.enabled=false", "mcp", "list"],
+                            capture_output=True, text=True, timeout=30)
+    assert broken.returncode == 1 and "invalid transport in `mcp_servers.gateway`" in broken.stderr
+    entry = 'url = "http://127.0.0.1:{port}/mcp"\nbearer_token_env_var = "{var}"\n'
+    for config_text, expect_off in (
+            (None, []),
+            ("[mcp_servers.agent-gateway]\n" + entry.format(port=8766, var="AGENT_GATEWAY_API_KEY"),
+             ["agent-gateway"]),
+            ("[mcp_servers.gateway]\n" + entry.format(port=8765, var="MCP_GATEWAY_API_KEY") +
+             "[mcp_servers.agent-gateway]\n" + entry.format(port=8766, var="AGENT_GATEWAY_API_KEY"),
+             ["agent-gateway", "gateway"])):
+        if config_text is not None:
+            (home / "config.toml").write_text(config_text)
+        log.unlink(missing_ok=True)
+        runtime = CodexRuntime(config(cli=str(cli), approvals="auto"))
+        runtime.user_entries = ("agent-gateway", "gw2")
+        assert list(await runtime.models()) == ["stand-in-model"], config_text     # the setup model list
+        assert await smoke_run(runtime, str(workdir)) == (True, ""), config_text    # the setup smoke run
+        mcp = McpServerEntry(name="agent-gateway-team", url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
+        handle = await runtime.start(spec(workdir, "x", mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"}))
+        result = await handle.result()
+        assert result.answer == "ok agent-gateway-team", (config_text, result.answer)
+        for argv in (json.loads(line) for line in log.read_text().splitlines()):
+            off = sorted(a.split(".")[1] for a in argv if a.endswith(".enabled=false"))
+            assert off == expect_off, (config_text, argv)
+
+
+async def test_t0607_32_smoke_run(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gw_jobs import smoke_run
+
+    before = set(os.listdir(workdir))
+    assert await smoke_run(FakeRuntime(config(approvals="auto")), str(workdir)) == (True, "")
+    monkeypatch.setenv("GW_FAKE_ASK_FIRST", "touch x")
+    passed, reason = await smoke_run(FakeBareRuntime(config(approvals="cli")), str(workdir))
+    assert not passed and "touch x" in reason
+    monkeypatch.delenv("GW_FAKE_ASK_FIRST")
+    monkeypatch.setenv("GW_FAKE_SLEEP_FIRST", "200")
+    started = time.monotonic()
+    passed, reason = await smoke_run(FakeRuntime(config(approvals="auto")), str(workdir), timeout=2)  # 120 s scaled
+    assert not passed and "timeout" in reason and time.monotonic() - started < 60
+    assert set(os.listdir(workdir)) == before          # every temporary folder removed
+
+
+# ---- version 7: update plan, contract check, agy login status (ADR 0024) ---------------------------------
+
+
+def _file(path: Path, text: str = "#!/bin/sh\nexit 0\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def _link(link: Path, target: Path) -> Path:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    return link
+
+
+def test_t0607_34_update_plan(tmp_path: Path) -> None:
+    from gw_runtime_antigravity import AntigravityRuntime
+    from gw_runtime_antigravity import INSTALLER as AGY_INSTALLER
+    from gw_runtime_claude import ClaudeRuntime
+    from gw_runtime_codex import INSTALLER as CODEX_INSTALLER
+    from gw_runtime_codex import CodexRuntime
+    from gw_tooling.runtime_api import InvalidOption
+
+    npm = _link(tmp_path / "npm/bin/claude",
+                _file(tmp_path / "npm/lib/node_modules/@anthropic-ai/claude-code/cli.js"))
+    brew = _link(tmp_path / "brew/bin/claude", _file(tmp_path / "brew/Caskroom/claude-code@latest/2.1.0/claude"))
+    native = _link(tmp_path / "home/.local/bin/claude", _file(tmp_path / "home/.local/share/claude/versions/2.1.0"))
+    other = _file(tmp_path / "opt/claude")
+    plans = {path: ClaudeRuntime(config(str(path))).update_plan() for path in (npm, brew, native, other)}
+    assert (plans[npm].method, plans[npm].argv) == ("npm", ("npm", "install", "-g", "@anthropic-ai/claude-code@latest"))
+    assert (plans[brew].method, plans[brew].argv) == ("homebrew", ("brew", "upgrade", "claude-code@latest"))
+    assert (plans[native].method, plans[native].argv) == ("native", (str(native), "update"))
+    assert plans[other].method == "unknown" and plans[other].argv is None
+    for command in ("claude update", "npm install -g @anthropic-ai/claude-code@latest", "brew upgrade claude-code"):
+        assert command in plans[other].advice
+    assert ClaudeRuntime(config(str(other))).update_plan("npm").argv == (
+        "npm", "install", "-g", "@anthropic-ai/claude-code@latest")
+    assert ClaudeRuntime(config(str(other))).update_plan("native").argv == (str(other), "update")
+
+    codex_npm = _link(tmp_path / "cx/bin/codex", _file(tmp_path / "cx/lib/node_modules/@openai/codex/bin/codex.js"))
+    codex = _file(tmp_path / "cx2/codex")
+    assert CodexRuntime(config(str(codex))).update_plan().argv == (str(codex), "update")
+    unknown = CodexRuntime(config(str(codex_npm))).update_plan()
+    assert unknown.argv is None and CODEX_INSTALLER in unknown.advice
+    assert CodexRuntime(config(str(codex_npm))).update_plan("native").argv == (str(codex_npm), "update")
+    assert CodexRuntime(config(str(codex))).update_plan("installer").argv == ("sh", "-c", CODEX_INSTALLER)
+    assert CODEX_INSTALLER == "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+
+    agy = _file(tmp_path / "agy/agy")
+    assert AntigravityRuntime(config(str(agy))).update_plan().argv == (str(agy), "update")
+    assert AntigravityRuntime(config(str(agy))).update_plan("installer").argv == ("bash", "-c", AGY_INSTALLER)
+    assert FakeRuntime(config()).update_plan().argv == (FAKE_AGENT, "update")
+    for runtime in (ClaudeRuntime(config(str(other))), CodexRuntime(config(str(codex))),
+                    AntigravityRuntime(config(str(agy))), FakeRuntime(config())):
+        with pytest.raises(InvalidOption):
+            runtime.update_plan("pip")
+
+
+class LeakyRuntime(FakeRuntime):
+    """A fake whose launch plan lets a user gateway entry through, as a broken adapter would."""
+
+    def mcp_plan(self, spec: JobSpec):  # type: ignore[no-untyped-def]
+        from gw_tooling.runtime_api import McpPlan
+
+        return McpPlan(super().mcp_plan(spec).gateway_entries, False, "user gateway entries still on: agent-gateway")
+
+
+class FallbackRuntime(FakeRuntime):
+    """A fake whose CLI sent no model list, so the adapter used its fallback list."""
+
+    models_source = "fallback"
+
+
+async def test_t0607_35_contract_check(workdir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gw_jobs import contract_check
+    from gw_jobs.conformance import STEPS
+
+    before = set(os.listdir(workdir))
+    good = await contract_check(FakeRuntime(config(approvals="auto")), str(workdir))
+    assert good.passed and good.cli_version == "0.6.0" and good.reason == ""
+    assert [s["step"] for s in good.steps] == list(STEPS) and all(s["passed"] for s in good.steps)
+    bare = await contract_check(FakeBareRuntime(config(approvals="cli")), str(workdir))
+    assert bare.passed, bare.reason
+
+    leaky = await contract_check(LeakyRuntime(config(approvals="auto")), str(workdir))
+    assert not leaky.passed and leaky.reason.startswith("isolation:") and "agent-gateway" in leaky.reason
+    fallback = await contract_check(FallbackRuntime(config(approvals="auto")), str(workdir))
+    assert not fallback.passed and fallback.reason.startswith("models:") and "fallback" in fallback.reason
+    missing = await contract_check(FakeRuntime(config(cli="/nope/fake-agent")), str(workdir))
+    assert not missing.passed and missing.reason.startswith("version:") and missing.cli_version is None
+
+    version_file = tmp_path / "version"
+    version_file.write_text("0.6.1-broken\n")
+    monkeypatch.setenv("FAKE_AGENT_VERSION_FILE", str(version_file))
+    broken = await contract_check(FakeRuntime(config(approvals="auto")), str(workdir))
+    assert not broken.passed and broken.cli_version == "0.6.1-broken" and broken.reason.startswith("smoke:")
+    assert [s["step"] for s in broken.steps] == ["version", "login", "models", "smoke"]
+    monkeypatch.delenv("FAKE_AGENT_VERSION_FILE")
+    monkeypatch.setenv("GW_FAKE_LOGGED_IN", "0")
+    logged_out = await contract_check(FakeRuntime(config(approvals="auto")), str(workdir))
+    assert not logged_out.passed and logged_out.reason == "login: not logged in"
+    assert set(os.listdir(workdir)) == before          # every temporary folder removed
+
+    # the isolation step against the vendor adapters' launch plans, without a process
+    from gw_jobs.conformance import isolation_step
+    from gw_runtime_antigravity import AntigravityRuntime
+    from gw_runtime_claude import ClaudeRuntime
+    from gw_runtime_codex import CodexRuntime
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text('[mcp_servers.agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
+                                      '[mcp_servers.gateway]\nurl = "http://127.0.0.1:8765/mcp"\n'
+                                      '[mcp_servers.docs]\nurl = "https://docs.example.test/mcp"\n')
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    cli = _file(tmp_path / "bin/cli")
+    assert isolation_step(ClaudeRuntime(config(str(cli))), str(workdir), "default") == ""
+    assert isolation_step(CodexRuntime(config(str(cli))), str(workdir), "gpt") == ""
+    assert isolation_step(AntigravityRuntime(config(str(cli))), str(workdir), "default") == ""
+    codex = CodexRuntime(config(str(cli)))
+    entry = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8766/mcp", "GW_CAP_TOKEN")
+    plan = codex.mcp_plan(spec(workdir, "x", mcp=entry, env={"GW_CAP_TOKEN": "t"}))
+    assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
+    assert AntigravityRuntime(config(str(cli))).mcp_plan(spec(workdir, "x")).user_entries_off is None
+
+
+async def test_t0607_36_agy_login_status(tmp_path: Path) -> None:
+    from gw_runtime_antigravity import AntigravityRuntime
+
+    state = tmp_path / "status"
+    agy = _file(tmp_path / "agy", "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"agy 1.9.0\"; exit 0;;\n"
+                                  f"  login) [ \"$2\" = --status ] && exit $(cat {state});;\nesac\nexit 9\n")
+    seen = {}
+    for code in ("0", "1", "2"):
+        state.write_text(code)
+        status = await AntigravityRuntime(config(str(agy))).probe()
+        seen[code] = (status.version, status.logged_in)
+    assert seen == {"0": ("1.9.0", True), "1": ("1.9.0", False), "2": ("1.9.0", None)}
+
+
+@pytest.mark.live
+def test_t0607_37_runtime_management_live() -> None:
+    """`gw-admin runtimes check all` and `gw-admin runtimes update all` on the user's computer (LIVE_RUNTIME=all)."""

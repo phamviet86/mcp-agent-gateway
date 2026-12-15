@@ -44,8 +44,8 @@ def compare(cases: dict[str, str], test_names: set[str]) -> tuple[list[str], lis
         if case is None:
             unknown.append(base)
             continue
-        if case not in cases:
-            unknown.append(base)
+        if case not in cases or cases[case] == "retired":
+            unknown.append(base)   # a test of a retired case is flagged like a test of an unknown case
             continue
         per_case.setdefault(case, set()).add(base)
     missing = sorted(c for c, level in cases.items() if level in LOCAL_LEVELS and c not in per_case)

@@ -1,76 +1,105 @@
 # Troubleshooting
 
-Find the symptom, then apply the fix. Install and service problems are also covered step by step in [deployment/README.md](../deployment/README.md); tool error codes are listed in [tools.md](tools.md#error-codes).
+Find the symptom, then apply the fix. Install and service problems are also covered step by step in [deployment/README.md](../deployment/README.md); tool error codes are listed in [tools.md](tools.md#error-codes). Commands below are short for `~/agent-gateway/.venv/bin/<command>`.
 
 ## Contents
 
-- [Start and check](#start-and-check)
-- [Register clients](#register-clients)
+- [Install and setup](#install-and-setup)
+- [Service](#service)
+- [Connect clients](#connect-clients)
+- [Runtimes and contract checks](#runtimes-and-contract-checks)
 - [Assign and run jobs](#assign-and-run-jobs)
-- [Remote access through Cloudflare Tunnel](#remote-access-through-cloudflare-tunnel)
+- [Access from beyond the host](#access-from-beyond-the-host)
 - [Keys](#keys)
 
-## Start and check
+## Install and setup
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `mcp-gateway check` or `serve` exits 2 with `configuration error in <key>: ...` | The named key is missing, unknown, or invalid | Fix that key; [configuration.md](configuration.md) lists every rule |
-| `configuration error in <path>: configuration file not found` | No file at `--config`, `GW_CONFIG`, or the XDG path | Copy `app/config.example.toml` to `~/.config/mcp-gateway/config.toml` |
-| `configuration error in allowed_roots: ... may not be / or the home directory` | An allowed root is `/` or your home folder | List narrower folders, such as `~/code` |
-| `configuration error in runtimes.<name>.sandbox: removed in 0.3.0 ...` | A key from before 0.3.0 | Delete it; set sandbox and network in the CLI's own configuration |
-| `check` prints `fail runtime <name>: ... (not logged in)` and exits 1 | The CLI is not signed in as the user who runs the gateway | Sign in as that user (`claude`, then `/login`; `codex login`; `agy`), then rerun `check` |
-| `check` prints a `fail runtime <name>` line about a missing CLI and exits 1; `catalog` warns `<name>: CLI not found at <path>; the runtime is disabled` | `cli` points to no file | Set `cli` to the output of `command -v claude`, `command -v codex`, or `command -v agy`, or set `enabled = false` |
-| A runtime works in a terminal but fails under launchd or systemd | A service runs no login shell, so `PATH` lacks the folder of `node` when the CLI is a Node script | Add that folder to `PATH` in the service file ([deployment/README.md](../deployment/README.md#service-on-macos-launchd)) |
-| `fail database ...` in `check`, or `database error: ...` | `data_dir` is not writable or the database is damaged | Fix the folder permissions; restore the newest copy from `<data_dir>/backups/` |
+| `uv sync --locked` fails to find a `gw-*` package | The sync ran in `~/agent-gateway` instead of `app/` of the clone; the vendored packages resolve only inside the clone | Run the sync in `app/` of the clone with `UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv"` |
+| `uv sync --locked` says the lockfile needs to be updated | `uv.lock` and `pyproject.toml` disagree | Fix it in the repository, never on the host |
+| After an upgrade, the gateway still runs the old code | A plain `uv sync` keeps the local packages, whose version stays 1.0.0 | Sync again with `--reinstall-package` for the 8 local packages ([deployment/README.md](../deployment/README.md#upgrade-and-rollback)) |
+| `gw-admin setup` prints `error: no configuration file at <path>; pass --root <folder> for the first setup` | First setup without `--root` | Pass `--root <folder>` once per allowed root |
+| `gw-admin setup` exits 2 naming `allowed_roots` | A root is relative, missing, `/`, or your home folder | Pass narrower folders that exist, such as `~/code` |
+| `gw-admin setup` prints `fail <name> <reason>` | That CLI is missing, logged out, or failed a contract-check step | Install or sign in to the CLI as the user who runs the gateway, then run `setup` again; the runtime stays `enabled = false` until it passes |
+| `mcp-gateway check` or `serve` exits 2 naming a key | The named key is missing, unknown, or invalid | Fix that key; [configuration.md](configuration.md) lists every rule |
+| `configuration error` naming `public` | A `[public]` table from an older file | Delete it; set `public_hostname` only when the host adds a front proxy |
+| A warning names `depth`, `fanout`, `concurrent_per_root`, or `root_budget_s` | 0.5.0 `[limits]` keys | Delete them, or run `gw-admin setup`, which removes them; team limits replace them |
+| `serve` refuses the database as from an older version | The data folder holds a 0.x database | Point `data_dir` at the 1.0.0 data folder; 1.0.0 never upgrades a 0.x database |
 
-## Register clients
+## Service
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `gw-admin register` prints `error: an active key is already named <name> (revoke it with gw-admin key revoke <name>, or pass --name)` | A key with that name exists and is not the key of this client entry | Run `gw-admin key revoke <name>`, or pass `--name <other>` |
-| `gw-admin register` prints `error: an active key is already named <name> (gwk_<key id> is the key of the current <client> entry ...; pass --name <another name> ...)` | The key of the same entry holds the name | Pass `--name` with another name; `gw-admin` revokes the earlier key once the client accepts the new one |
-| `gw-admin register claude` prints `error: Claude Code already has an MCP server named gateway; no key was created. ... pass --replace ...` | `claude mcp get gateway` found an entry; no key was created | Pass `--replace` to remove the entry and add the gateway with a new key, run `claude mcp remove --scope user gateway`, or pass `--server-name <other>` |
-| `gw-admin register claude` prints `error: this shell runs inside a Claude Code session (CLAUDECODE=1) ...` and exits 2 | `claude mcp add-json ... -` refuses stdin inside a Claude Code session; no key was created | Run it in your own terminal, or `env -u CLAUDECODE gw-admin register claude` in an IDE terminal that sets the variable |
-| `gw-admin register claude` fails and prints `hint: if gateway is already registered, run claude mcp remove --scope user gateway or pass --server-name` | Claude Code already has a server named `gateway` | Remove it as the hint says, or pass `--server-name <other>`; the new key was already revoked (the earlier key stays active) |
+| `gw-admin service install` prints `error: template ... not found` | `service/` was not copied into `~/agent-gateway` | Copy `service/` from `app/` of the clone into `~/agent-gateway`, then run `service install` again |
+| `gw-admin service install` prints `error: /healthz did not answer 200 within 15 s; log: <path>` | The gateway did not start; the log names the cause | Read the log; a port in use means another program holds `port`, such as a 0.5.0 gateway when `port` is 8765. Set a free `port` and run `service install` again |
+| `linger is off: run loginctl enable-linger <user> once` | Linux user units stop at logout without linger | Run the printed command once |
+| A runtime works in a terminal but fails under launchd or systemd | A service runs no login shell, so `PATH` lacks a folder the CLI needs, such as the folder of `node` | Run `gw-admin service install` again, which puts each configured CLI's folder on `PATH`; add any other folder to the service file by hand |
+| Logs | | macOS: `~/Library/Logs/agent-gateway.out.log` and `agent-gateway.err.log`. Linux: `journalctl --user -u agent-gateway` |
+
+## Connect clients
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `gw-admin connect claude-code` prints `error: this shell runs inside a Claude Code session (CLAUDECODE=1) ...` and exits 2 | `claude mcp add-json ... -` refuses stdin inside a Claude Code session; no key was created | Run it in your own terminal; `--dry-run` works anywhere |
+| `error: Claude Code already has an MCP server named agent-gateway; no key was created` | An earlier connection exists | Pass `--name <new key name> --replace` to remove the entry and add it with a new key |
+| `error: an active key is already named <name> ...` | The earlier key of this client entry, or another key, holds the name | Pass `--name <new key name>`; `gw-admin` revokes the earlier key of the same entry once the client accepts the new one |
+| `error: <client> exited with status <code>; the new key gwk_<id> is revoked` | The client's add command failed | Read the client output above the line, fix it, and run `connect` again |
 | `error: <client> CLI not found; install it or pass --cli <path>` | `claude` or `codex` is not on `PATH` and not in the `[runtimes.<client>]` table | Pass `--cli` with the absolute path |
-| `claude mcp add-json` rejects `-` | Claude Code is older than v2.1.327 | Update Claude Code (`claude update`) and rerun |
-| Codex from a terminal sees the gateway, but the Codex desktop app or IDE gets 401 | The key lives in `MCP_GATEWAY_API_KEY`, which only a shell that sources `gateway-codex.env` sets; an app started from the desktop reads no shell profile | Start Codex from a shell whose profile sources the file, or make the variable available to the app the way your OS sets environment variables for desktop apps (unverified per platform) |
-| Codex gets 401 even from a new shell | The profile line `[ -f <file> ] && . <file>` was not added, or the shell was not restarted | Add the line `gw-admin register codex` printed to `~/.zshrc` or `~/.bashrc`, open a new shell, and check `echo ${MCP_GATEWAY_API_KEY:+set}` prints `set` |
+| `claude mcp add-json` rejects `-` | Claude Code is older than v2.1.327 | Update Claude Code and run `connect` again |
+| Codex gets 401 | `AGENT_GATEWAY_API_KEY` is not set in the shell that started Codex | Add the profile line `connect codex` printed to `~/.zshrc` or `~/.bashrc`, open a new shell, and check that `echo ${AGENT_GATEWAY_API_KEY:+set}` prints `set`; a Codex started from a desktop app reads no shell profile |
+| `connect claude-ai` refuses the URL | No `--url`, an `http://` URL, or a `127.0.0.1` or `localhost` host | Pass the public `https://` URL that your host's front proxy serves |
+| `gw-admin register` exits 2 | `register` was removed in 1.0.0 | Use `gw-admin connect claude-code` or `connect codex` |
+| The client shows two gateways | The 0.5.0 entry `gateway` and the 1.0.0 entry `agent-gateway` both exist | Expected while both installs run; the tools of 1.0.0 are those of `agent-gateway` |
+
+## Runtimes and contract checks
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Jobs of one runtime stay `queued` for a while after a CLI update | The gateway runs that runtime's contract check before the first job on the new version | Wait; `runtimes` shows `activity: "checking"` |
+| Jobs end `failed` with `contract_failed`, or calls return `disabled_runtime` naming `contract check failed on <version>` | The installed CLI version failed a contract step | Run `gw-admin runtimes check <runtime>` to see the step; roll the CLI back with the vendor's method, or wait for a fixed adapter, then check again |
+| Calls return `runtime_updating` | `gw-admin runtimes update` holds the runtime | Wait for it to finish |
+| `gw-admin runtimes update` prints the vendor's commands and runs nothing | The install method of that CLI is unknown | Run the command that fits your install, or pass `--method <method>`, then run `gw-admin runtimes check <runtime>` |
+| `gw-admin runtimes update` stops with jobs still running | The drain timed out (`--timeout`, default 600 s) | Wait for the jobs, or pass `--force` to stop them |
+| `error: do not run gw-admin runtimes as root` | The command ran as root | Run it as the user who owns the gateway and the CLIs |
+| `runtimes` shows `contract_state: "unchecked"` | No check covers the installed version yet | Run `gw-admin runtimes check <runtime>`, or let the next job trigger the check |
+| A runtime is `disabled` with `not logged in` | The CLI's login check failed as the service user | Sign in as that user, then run `gw-admin runtimes check <runtime>` |
 
 ## Assign and run jobs
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `cwd_not_allowed` with `reason: "outside allowed roots"` | `cwd` is not under any `allowed_roots` entry (symlinks are resolved first) | Use a folder under an allowed root, or add its parent to `allowed_roots` and restart |
+| `cwd_not_allowed` with `reason: "outside allowed roots"` | `cwd` is not under any `allowed_roots` entry (symlinks are resolved first) | Use a folder under an allowed root, or run `gw-admin setup --root` with the parent added and restart |
 | `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under the configuration folder or `data_dir` | Move the configuration and data folders outside every allowed root, or pick another `cwd` |
 | `cwd_not_allowed` with `reason: "not a directory"` | The folder does not exist | Create it first |
-| `invalid_argument` with `field: "cwd"` | `cwd` is relative | Pass an absolute path |
-| `conflict` with `reason: "name taken"` | You already have a session with that name | Pick a new `name`, or continue the old one with `session` |
-| `conflict` with `reason: "session busy"` on `archive` or `delete` | The session has a queued or running job (also a job waiting for background tasks) | `interrupt` it, then retry |
-| `invalid_argument` naming `model` or `effort` | The value is not in `catalog` | Pick one from `catalog`, or leave it out for the default |
-| `disabled_runtime` | The runtime is off, its CLI is missing, or it is not logged in (`reason` says which) | Fix the cause, then call `catalog` |
+| `invalid_argument` with `field: "team"` | The `team` label conflicts with the session's team, or has a bad form | Pass the team from the session's first receipt, or leave `team` out for a new session |
+| `not_found` for a job or team you started from another conversation | The simple tools see only the teams of your key, and only those you name | Pass `team` with that label, or use a `full` key |
+| `conflict` with `reason: "name taken"` | You already have a session with that name | Pick a new `name`, or continue the old one with `session` or `reply` |
+| `invalid_argument` naming `model` or `effort` | The value is not in `runtimes` | Pick one from `runtimes`, or leave it out for the default |
 | Every job ends `needs_input` with a question naming an action | `approvals = "cli"` and the CLI's own configuration asks for that action | Allow it in the CLI's configuration, or set `approvals = "auto"` for that runtime and restart ([usage.md](usage.md#answer-a-job-that-needs-input)) |
-| A job ends `failed` with `gateway_restart` | The gateway restarted while the job was unfinished | Send a follow-up `assign`; pause with `gw-admin pause` before planned restarts |
-| A job ends `interrupted` with `timeout` | It ran past `timeout_s` or the root budget | Raise `timeout_s` (up to `limits.job_timeout_s`) or split the work |
-| `limit_exceeded` | A delegation limit was reached (`limit` names it) | See the limits in [usage.md](usage.md#lead-and-worker-delegation) |
-| `rate_limited` | More than `calls_per_min` calls or `assign_per_min` assigns in a minute | Wait `retry_after_s` seconds |
+| A job ends `failed` with `gateway_restart` | The gateway restarted while the job was unfinished | `reply` to continue; run `gw-admin pause` before planned restarts |
+| A job ends `interrupted` with `timeout` | It ran past `timeout_s` or the chain budget | Raise `timeout_s` (up to `limits.job_timeout_s`) or split the work |
+| `limit_exceeded` | A team limit was reached (`limit` names it) | See the limits in [usage.md](usage.md#peers) |
+| `rate_limited` | More than `calls_per_min` calls or `assign_per_min` job starts in a minute | Wait `retry_after_s` seconds |
 | `paused` | `gw-admin pause` is in effect | Run `gw-admin resume` |
-| `unsupported` on `steer` | The runtime (`antigravity`) cannot steer | Send the text with a follow-up `assign` |
-| A `claude` job stays `running` after its answer appeared | Its background tasks are still running | Wait, or `interrupt` the session |
-| No Codex completion message arrives | The request went through the tunnel, came from `codex exec` (`turn_trigger` `exec`), the request has neither a `codex-mcp-client/` User-Agent nor `codex-mcp-client` client info, or its `x-codex-turn-metadata` has no `thread_id`, the job was a child or ended `interrupted`, `notify_codex` is `false`, or the gateway restarted | Poll `result`; look for a `notification_error` event in `transcript` |
+| A `claude` job stays `running` after its answer appeared | Its background tasks are still running | Wait, or `stop` the job |
+| No Codex completion message arrives | The call came from `codex exec`, through a front proxy, or from a worker; the job ended `interrupted`; `notify_codex` is `false`; or the gateway restarted | Use `wait` or `status`; a failed message is a `notification_error` event in the full set's `transcript` |
 
-## Remote access through Cloudflare Tunnel
+## Access from beyond the host
+
+The gateway serves `127.0.0.1` only; a tunnel or reverse proxy in front is the host's job.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The connector gets 403 or 429 that the gateway did not log | The Cloudflare edge blocked it | Turn off Bot Fight Mode or add a WAF skip rule ([deployment/README.md](../deployment/README.md#vps-with-cloudflare-tunnel), step 8) |
-| Every request through the tunnel gets 421 | `public_hostname` is empty or differs from the tunnel hostname, or `httpHostHeader` is not set | Set `public_hostname = "<domain>"` and `httpHostHeader: <domain>` |
+| Every request through the front proxy gets 421 | `public_hostname` is empty or differs from the `Host` the proxy sends | Set `public_hostname` to that host name and restart |
 | A browser-based client gets 403 | Its `Origin` is not in `allowed_origins` | Add `https://<host>` of that client to `allowed_origins` |
+| 403 or 429 that the gateway did not log | The front proxy or its provider blocked the request | Check the proxy's own logs and bot or firewall settings |
+| A long `wait` breaks off | The front proxy closes responses held open for up to 110 seconds | Raise the proxy's read timeout |
 
 ## Keys
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| 401 on every call | The key is missing, mistyped, or revoked | Create a new key with `gw-admin key create --name <client>` or `gw-admin register` |
+| 401 on every call | The key is missing, mistyped, or revoked | Run `gw-admin connect` again for that client, or create a key with `gw-admin key create --name <client>` |
 | 429 with `Retry-After` before any tool runs | Repeated failed key attempts | Fix the key and wait for the `Retry-After` seconds |
-| A key appeared in chat, a ticket, a log, or a commit | The key is exposed | Run `gw-admin key revoke <name>` and register a new key |
+| A key appeared in chat, a ticket, a log, or a commit | The key is exposed | Run `gw-admin key revoke <name>` and connect the client again |

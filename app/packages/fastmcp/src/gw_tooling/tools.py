@@ -1,6 +1,13 @@
-"""The 12 tools of contract 0602: names, scopes, schemas, annotations, in the fixed `tools/list` order.
+"""The tools of contract 0602 version 7: the simple set and the full set, with names, scopes, schemas,
+annotations, and descriptions, in the fixed `tools/list` order.
 
-Contract: https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0602-agent-tooling.md
+Contract: stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/contracts/0602-agent-tooling.md
+
+The simple set (ADR 0020) is one runtime tool per configured runtime, named after its `[runtimes.<name>]`
+table, then `wait`, `status`, `stop`, `reply`, and, for client keys only, `runtimes` (ADR 0024). The full set
+is the 12 tools of ADR 0007. A key sees one set; a worker's capability token always sees the simple set
+without `runtimes`. The descriptions explain the lead workflow to the
+client model: the gateway is a pool of workers, the client session is the team lead.
 """
 
 from __future__ import annotations
@@ -12,8 +19,13 @@ from typing import Any
 
 NAME = r"^[a-z0-9][a-z0-9-]{0,39}$"
 JOB = r"^job_[0-9a-f]{16}$"
+TEAM = r"^[0-9]+\.[0-9]+$"
 PRODUCTION_RUNTIMES = ("claude", "codex", "antigravity")
-WORKER_ASSIGN_FIELDS = ("text", "session", "name", "cwd", "runtime", "model", "effort", "timeout_s")
+SIMPLE_TOOLS = ("wait", "status", "stop", "reply", "runtimes")   # `runtimes`: client keys only (ADR 0024)
+RUNTIME_TITLES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity",
+                  "fake": "the fake test agent", "fake-bare": "the bare fake test agent"}
+WAIT_MAX_S = 110
+WAIT_DEFAULT_S = 100
 
 
 def obj(properties: dict[str, Any] | None = None, required: list[str] | None = None) -> dict[str, Any]:
@@ -30,13 +42,21 @@ JOB_RECORD_PROPS = {
     "state": {"type": "string"}, "answer": {"type": ["string", "null"]}, "questions": {"type": "array"},
     "error": {"type": ["object", "null"]}, "runtime": {"type": ["string", "null"]},
     "model": {"type": ["string", "null"]}, "effort": {"type": ["string", "null"]}, "cwd": {"type": ["string", "null"]},
-    "root_job": {"type": "string"}, "parent_job": {"type": ["string", "null"]}, "depth": {"type": "integer"},
+    "label": {"type": ["string", "null"]}, "team": {"type": ["string", "null"]},
+    "started_by": {"type": ["object", "null"]}, "peer_jobs": {"type": "array"},
+    "root_job": {"type": "string"}, "parent_job": {"type": ["string", "null"]},
     "created_at": {"type": ["string", "null"]}, "started_at": {"type": ["string", "null"]},
     "finished_at": {"type": ["string", "null"]}, "deadline_at": {"type": ["string", "null"]},
     "seconds_since_last_event": {"type": ["number", "null"]}, "latest_message": {"type": ["string", "null"]},
     "usage": {"type": "object"}, "jobs": {"type": "array", "items": {"type": "string"}},
     "warnings": {"type": "array"}, "next": {"type": "string"}, "notification": {"type": "string"},
+    "method": {"type": "string"},
 }
+TEAM_JOB_PROPS = {"job": {"type": "string"}, "label": {"type": ["string", "null"]}, "session": {"type": "string"},
+                  "name": {"type": ["string", "null"]}, "runtime": {"type": ["string", "null"]},
+                  "state": {"type": "string"}, "started_by": {"type": ["string", "null"]},
+                  "summary": {"type": "string", "maxLength": 80},
+                  "created_at": {"type": ["string", "null"]}, "updated_at": {"type": ["string", "null"]}}
 
 
 def out(props: dict[str, Any]) -> dict[str, Any]:
@@ -49,11 +69,13 @@ class ToolDef:
     name: str
     scope: str            # read | run
     task_capable: bool
-    worker: bool          # a capability token may call it
+    worker: bool          # a capability token may call it (exactly the simple set)
     annotations: dict[str, Any]
     description: str
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
+    tool_set: str = "full"            # simple | full (contract 0602 version 5, ADR 0020)
+    runtime: str | None = None        # set on a runtime tool: the runtime it starts
 
     def listing(self, revision: str) -> dict[str, Any]:
         entry: dict[str, Any] = {"name": self.name, "description": self.description,
@@ -64,15 +86,109 @@ class ToolDef:
         return entry
 
 
-def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolDef]:
-    """The 12 tools in contract order; the `runtime` enum lists the configured runtimes."""
+def runtime_tool(name: str) -> ToolDef:
+    """The runtime tool `name`: `assign` with `runtime` fixed and `text` named `task`."""
+    title = RUNTIME_TITLES.get(name, name)
+    team = {"type": "string", "pattern": TEAM,
+            "description": "Team label from the first receipt of this session, such as 1.2; omit on the first "
+                           "call to open a team"}
+    description = (
+        f"Give a task to a {title} worker. The gateway is your pool of coding workers on its host and you are "
+        "the team lead: give each task to the worker that suits it, and run independent tasks in parallel, "
+        "one session per task. "
+        "First call of this conversation: omit team, and give name (a short kebab-case session name) and cwd "
+        "(an absolute project folder); the receipt opens your team and names its label, such as 1.2. "
+        "Pass team with that label in every later call of this conversation. "
+        "Continue a worker's session with session instead of name. "
+        "The call returns at once with a job handle and a label such as 1.2/3, while the worker runs in the "
+        "background: call wait(jobs) to block for the result, or keep working and read it later with "
+        "status(job). Send a running or finished worker more text with reply. "
+        "A worker that calls this tool starts a peer in its own team; its cwd defaults to the worker's.")
+    return ToolDef(name, "run", True, True, {"openWorldHint": True}, description,
+                   obj({
+                       "task": {"type": "string", "minLength": 1, "maxLength": 100000,
+                                "description": "What the worker should do; it sees nothing else of this "
+                                               "conversation, so include the context it needs"},
+                       "cwd": {"type": "string", "minLength": 1, "maxLength": 4096},
+                       "name": {"type": "string", "pattern": NAME},
+                       "session": {"type": "string",
+                                   "description": "Name or id of an existing session of this runtime; makes this "
+                                                  "a follow-up"},
+                       "model": {"type": "string", "maxLength": 100},
+                       "effort": {"type": "string", "maxLength": 20},
+                       "timeout_s": {"type": "integer", "minimum": 60},
+                       "team": team,
+                   }, ["task"]),
+                   out(JOB_RECORD_PROPS), tool_set="simple", runtime=name)
+
+
+def simple_tools() -> list[ToolDef]:
+    """`wait`, `status`, `stop`, `reply`, and `runtimes` (not for workers), in contract order."""
+    job = {"type": "string", "pattern": JOB}
+    team = {"type": "string", "pattern": TEAM, "description": "Team label"}
+    return [
+        ToolDef("wait", "read", False, True, {"readOnlyHint": True},
+                "Block until jobs end, for up to timeout_s seconds (default 100, at most 110). Give jobs (1 to 8 "
+                "job handles) or team (a team label: every job of the team, including jobs that start while you "
+                "wait). mode all returns when every job is final, mode any when the first one is. Returns the "
+                "finished job records with their answers, the handles still running, and timed_out. Call it "
+                "again while running is not empty, or work on and check later with status.",
+                obj({"jobs": {"type": "array", "minItems": 1, "maxItems": 8, "items": job},
+                     "team": team,
+                     "timeout_s": {"type": "integer", "minimum": 1, "maximum": WAIT_MAX_S,
+                                   "default": WAIT_DEFAULT_S},
+                     "mode": {"type": "string", "enum": ["all", "any"], "default": "all"}}),
+                out({"finished": {"type": "array", "items": {"type": "object"}},
+                     "running": {"type": "array", "items": {"type": "string"}},
+                     "timed_out": {"type": "boolean"}}),
+                tool_set="simple"),
+        ToolDef("status", "read", False, True, {"readOnlyHint": True},
+                "Read jobs without waiting. job: that job's record with its answer, questions, error, and the "
+                "peers it started. team: every job of the team, oldest first, with label, runtime, state, and "
+                "who started it. Neither: your teams, newest first, with their queued and running jobs, so you "
+                "can find a team label again.",
+                obj({"job": job, "team": team}),
+                out({**JOB_RECORD_PROPS, "team": {"type": ["string", "null"]},
+                     "jobs": {"type": "array", "items": {"type": ["object", "string"]}},
+                     "teams": {"type": "array", "items": {"type": "object"}}}),
+                tool_set="simple"),
+        ToolDef("stop", "run", False, True, {"destructiveHint": True},
+                "End one job (job), or every queued and running job of a team (team, client only). A queued job "
+                "is dropped and a running one interrupted; other jobs keep running. A worker can stop only the "
+                "peers it started.",
+                obj({"job": job, "team": team}),
+                out({"method": {"type": "string"}, "interrupted": {"type": "array", "items": {"type": "string"}},
+                     "dropped": {"type": "array", "items": {"type": "string"}}}),
+                tool_set="simple"),
+        ToolDef("reply", "run", False, True, {"destructiveHint": False},
+                "Send text to a worker: steer its running job when its runtime can steer, else queue a follow-up "
+                "turn in the same session, which keeps its context. Use it to answer a worker's questions, pass "
+                "one worker's result to another, or correct course. Give job or session.",
+                obj({"job": job, "session": {"type": "string"},
+                     "text": {"type": "string", "minLength": 1, "maxLength": 20000}}, ["text"]),
+                out(JOB_RECORD_PROPS),
+                tool_set="simple"),
+        ToolDef("runtimes", "read", False, False, {"readOnlyHint": True},
+                "List the worker runtimes: CLI path, installed version, login, whether each is enabled and why "
+                "not, the result of its contract check with the gateway (contract_state ok, failed, or "
+                "unchecked, when it ran, on which CLI version, and why it failed), and its models with their "
+                "efforts and default, read live from the CLI. Use it to pick a runtime and model before you "
+                "start a worker.",
+                obj(),
+                out({"runtimes": {"type": "object"}, "warnings": {"type": "array"}}),
+                tool_set="simple"),
+    ]
+
+
+def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolDef]:
+    """The 12 tools of the full set in contract order; the `runtime` enum lists the configured runtimes."""
     runtimes = list(runtime_names) or list(PRODUCTION_RUNTIMES)
     session = {"type": "string", "minLength": 1, "maxLength": 100}
     return [
-        ToolDef("assign", "run", True, True, {"openWorldHint": True},
-                "Submit a job to a new session (name and cwd required) or to an existing session (session). "
-                "Returns a receipt or a task at once; poll result(job) until the state is done, needs_input, "
-                "failed, or interrupted.",
+        ToolDef("assign", "run", True, False, {"openWorldHint": True},
+                "Submit a job to a new session (name and cwd required; opens a new team) or to an existing "
+                "session (session; joins its team). Returns a receipt or a task at once; poll result(job) until "
+                "the state is done, needs_input, failed, or interrupted.",
                 obj({
                     "text": {"type": "string", "minLength": 1, "maxLength": 100000},
                     "session": {**session, "description": "Name or id of an existing session; makes this a follow-up"},
@@ -86,13 +202,14 @@ def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[Tool
                     "caller_label": {"type": "string", "maxLength": 80},
                 }, ["text"]),
                 out(JOB_RECORD_PROPS)),
-        ToolDef("steer", "run", False, True, {"destructiveHint": False},
+        ToolDef("steer", "run", False, False, {"destructiveHint": False},
                 "Add a message to the running turn of a session.",
                 obj({"session": session, "text": {"type": "string", "minLength": 1, "maxLength": 20000}},
                     ["session", "text"]),
                 out({"job": {"type": "string"}, "method": {"type": "string"}})),
-        ToolDef("interrupt", "run", False, True, {"destructiveHint": True},
-                "Stop the running turn of a session and, with cascade, every running descendant; queued jobs stay.",
+        ToolDef("interrupt", "run", False, False, {"destructiveHint": True},
+                "Stop the running turn of a session and, with cascade, every running peer it started, directly or "
+                "through other peers; queued jobs stay.",
                 obj({"session": session, "cascade": {"type": "boolean", "default": True}}, ["session"]),
                 out({"job": {"type": "string"}, "method": {"type": "string"},
                      "interrupted": {"type": "array", "items": {"type": "string"}}})),
@@ -101,11 +218,11 @@ def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[Tool
                 obj({"all": {"type": "boolean", "default": False}, "archived": {"type": "boolean", "default": False},
                      "cwd": {"type": "string", "maxLength": 4096}}),
                 out({"sessions": {"type": "array", "items": {"type": "object"}}})),
-        ToolDef("result", "read", False, True, {"readOnlyHint": True},
+        ToolDef("result", "read", False, False, {"readOnlyHint": True},
                 "Return a job record by job id, or a session's latest job with all its job ids. Never waits.",
                 obj({"job": {"type": "string", "pattern": JOB}, "session": session}),
                 out(JOB_RECORD_PROPS)),
-        ToolDef("transcript", "read", False, True, {"readOnlyHint": True},
+        ToolDef("transcript", "read", False, False, {"readOnlyHint": True},
                 "Read a session's events, redacted; page with since.",
                 obj({"session": session, "since": {"type": "integer", "minimum": 0},
                      "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
@@ -128,21 +245,29 @@ def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[Tool
                 obj({"older_than": {"type": "number", "minimum": 0, "default": 24}}),
                 out({"archived": {"type": "array"}, "stopped_process_groups": {"type": "array"},
                      "warnings": {"type": "array"}})),
-        ToolDef("catalog", "read", False, True, {"readOnlyHint": True},
-                "List runtimes with version, login status, capabilities, models, efforts, limits, budget, "
-                "allowed roots, and the revision in use.",
+        ToolDef("catalog", "read", False, False, {"readOnlyHint": True},
+                "List runtimes with version, login status, contract check state, capabilities, models, efforts, "
+                "team limits, whether peers are on, allowed roots, and the revision in use.",
                 obj(),
-                out({"runtimes": {"type": "object"}, "limits": {"type": "object"}, "budget": {"type": "object"},
+                out({"runtimes": {"type": "object"}, "limits": {"type": "object"}, "peers": {"type": "boolean"},
                      "allowed_roots": {"type": "array"}, "revision": {"type": "string"}, "tasks": {"type": "boolean"},
                      "paused": {"type": "boolean"}, "warnings": {"type": "array"}})),
-        ToolDef("peers", "read", False, True, {"readOnlyHint": True},
-                "List the jobs of a root tree and the remaining delegation limits.",
-                obj({"job": {"type": "string", "pattern": JOB}}),
-                out({"root_job": {"type": "string"}, "jobs": {"type": "array"}, "remaining": {"type": "object"}})),
+        ToolDef("peers", "read", False, False, {"readOnlyHint": True},
+                "List the jobs of the peer chain that job belongs to, with who started each, and the remaining "
+                "team limits.",
+                obj({"job": {"type": "string", "pattern": JOB}}, ["job"]),
+                out({"root_job": {"type": "string"}, "team": {"type": ["string", "null"]},
+                     "jobs": {"type": "array"}, "remaining": {"type": "object"}})),
     ]
 
+def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolDef]:
+    """Every tool in contract order: the runtime tools, the rest of the simple set, then the full set."""
+    runtimes = list(runtime_names) or list(PRODUCTION_RUNTIMES)
+    return [runtime_tool(name) for name in runtimes] + simple_tools() + full_tools(runtimes)
 
-TOOL_ORDER = [t.name for t in build_tools()]
+
+TOOL_ORDER = [t.name for t in full_tools()]          # the full set, as in 0.5.0
+SIMPLE_ORDER = list(SIMPLE_TOOLS)                     # after the runtime tools
 
 
 class SchemaError(Exception):
@@ -186,6 +311,14 @@ def validate(schema: dict[str, Any], value: Any, path: str = "") -> None:
         raise SchemaError(where, f"{where} must be of type {schema['type']}")
     if "enum" in schema and value not in schema["enum"]:
         raise SchemaError(where, f"{where} must be one of {', '.join(map(str, schema['enum']))}")
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            raise SchemaError(where, f"{where} needs at least {schema['minItems']} items")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            raise SchemaError(where, f"{where} takes at most {schema['maxItems']} items")
+        if isinstance(schema.get("items"), dict):
+            for item in value:
+                validate(schema["items"], item, where)
     if isinstance(value, str):
         if "minLength" in schema and len(value) < schema["minLength"]:
             raise SchemaError(where, f"{where} is too short")

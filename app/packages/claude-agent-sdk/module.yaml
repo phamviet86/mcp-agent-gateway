@@ -1,7 +1,7 @@
 id: claude-agent-sdk
 type: "0607"
-version: 0.5.0
-status: written            # unit tests pass for 0.5.0 (background tracking, 2026-12-14); live cases T0607-19, T0607-25, and T0607-29 need a real Claude login (not-tested-for-real)
+version: 1.0.0
+status: written            # unit tests and contract-tests 0607 (version 7) pass for 1.0.0 (2026-12-15); live T0607-37 (runtimes check and update) not run; live cases T0607-19, T0607-25, T0607-29, T0607-31 need a real Claude login (not-tested-for-real)
 radar_ring: adopt
 subtopics: ["0903"]
 connection: M5

@@ -1,7 +1,9 @@
 """`gw-admin`: the operator CLI on the gateway host (contract 0401 key commands, kill-switch flow).
 
-`gw-admin register claude|codex` (stack decision 17) creates a client key and adds the gateway to the
-client CLI; see `mcp_gateway.register`.
+`gw-admin connect claude-code|codex|claude-ai` creates a client key and connects the client (contract 0401
+version 4); see `mcp_gateway.connect`. `gw-admin register` was removed in 1.0.0 and exits 2.
+`gw-admin setup` and `gw-admin service install|uninstall` (contract 0903 version 6) live in `mcp_gateway.setup`
+and `mcp_gateway.service`; `gw-admin runtimes check|update` (contract 0903 version 7) in `mcp_gateway.runtimes`.
 
 It opens the gateway's SQLite file directly; the running job core picks up `control.paused` and
 `principals.disabled` by polling. Every command writes an audit row with `actor: operator`.
@@ -21,8 +23,11 @@ from gw_auth.admin import add_key_parser, run_key_command
 from gw_store import Store, iso
 
 from mcp_gateway.clock import Clock
-from mcp_gateway.register import add_register_parser, register
+from mcp_gateway.connect import add_connect_parser, add_removed_register_parser, connect, removed_register
+from mcp_gateway.service import add_service_parser, service
+from mcp_gateway.setup import add_setup_parser, setup
 from mcp_gateway.registry import build_runtimes
+from mcp_gateway.runtimes import add_runtimes_parser, runtimes_command
 from mcp_gateway.settings import ConfigError, load_settings
 
 PAUSE_WAIT_S = 30.0
@@ -125,7 +130,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG or the XDG path)")
     sub = parser.add_subparsers(dest="command", required=True)
     add_key_parser(sub)
-    add_register_parser(sub)
+    add_connect_parser(sub)
+    add_removed_register_parser(sub)
+    add_setup_parser(sub)
+    add_service_parser(sub)
+    add_runtimes_parser(sub)
     sub.add_parser("pause", help="stop all agent work and refuse write tools")
     sub.add_parser("resume", help="accept write tools again")
     st = sub.add_parser("status", help="paused flag, running jobs, runtime probes")
@@ -139,17 +148,27 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, out: TextIO = sys.stdout, err: TextIO = sys.stderr) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "register":
+        return removed_register(args, err)
+    if args.command == "setup":
+        # setup runs before a valid configuration file exists, so it reads and writes the raw file itself
+        return setup(args, out, err)
     try:
         settings = load_settings(args.config)
     except ConfigError as exc:
         print(str(exc), file=err)
         return EXIT_USAGE
-    store = Store(settings.data_dir, clock=Clock().now)
+    clock = Clock().now
+    store = Store(settings.data_dir, clock=clock)
     try:
+        if args.command == "runtimes":
+            return runtimes_command(args, settings, store, out, err, clock)
         if args.command == "key":
             return run_key_command(args, store, out, err)
-        if args.command == "register":
-            return register(args, settings, store, out, err)
+        if args.command == "connect":
+            return connect(args, settings, store, out, err)
+        if args.command == "service":
+            return service(args, settings, out, err)
         if args.command == "pause":
             return pause(store, out)
         if args.command == "resume":

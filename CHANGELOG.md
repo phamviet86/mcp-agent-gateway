@@ -2,6 +2,47 @@
 
 Each release of `mcp-gateway` and the packages in `app/packages/`. Record changes under `## Unreleased`, and rename it to `## <version> - <date>` before pushing the tag `v<version>`.
 
+## 1.0.0 - 2026-12-15
+
+Taken from blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` at library commit `aa9ac0d` (stack ADRs 0017 to 0024). Version 1.0.0 is a new, separate install: it runs beside a 0.5.0 gateway and never reads or changes it. Upgrade notes are in [deployment/README.md](deployment/README.md#move-from-050).
+
+### Breaking changes
+
+- New install identity: install folder `~/agent-gateway`, configuration `~/.config/agent-gateway/config.toml`, data `~/.local/share/agent-gateway/`, default port 8766, launchd agent `local.agent-gateway`, systemd user unit `agent-gateway.service`. A 0.5.0 install keeps `~/mcp-gateway`, port 8765, and its own names.
+- New MCP server name in the clients: `agent-gateway` (0.5.0 used `gateway`). Claude Code shows the tools as `mcp__agent-gateway__<tool>`.
+- New Codex key variable: `AGENT_GATEWAY_API_KEY`, set by `~/.config/agent-gateway/agent-gateway-codex.env` (0.5.0 used `MCP_GATEWAY_API_KEY` and `gateway-codex.env`).
+- New database: one migration `0001-initial-schema.sql` replaces `0001` to `0004`, and `0002-runtime-checks.sql` adds the contract-check table. The gateway refuses a 0.x database before any write; 0.5.0 keys, sessions, and jobs do not carry over.
+- `gw-admin register` is removed: it exits 2 and names `gw-admin connect claude-code` or `connect codex`.
+- New keys get the `simple` tool set; the 12 tools of 0.5.0 need a key created with `--tools full`.
+- Delegation by depth is gone: the `[limits]` keys `depth`, `fanout`, `concurrent_per_root`, and `root_budget_s` are ignored with a warning, and team limits replace them.
+- The gateway serves `127.0.0.1` only. The `[public]` table is a configuration error, and the Cloudflare Tunnel runbook is gone; a tunnel or reverse proxy in front is the host's job.
+
+### Features
+
+- Teams and labels: one API key is one client, one client session is one team (`1.2`), and every job has a label (`1.2/3`). The first runtime-tool call of a session opens a team; later calls pass `team`.
+- Simple tool set: one tool per enabled runtime (`claude`, `codex`, `antigravity`), `wait`, `status`, `stop`, `reply`, and `runtimes`; 8 tools for a client key with three runtimes, 7 for a worker.
+- Background jobs by default: every job returns a receipt at once; `wait` blocks up to 110 seconds for up to 8 jobs or a whole team.
+- Peers: a worker starts a job of another runtime in its own team through the MCP server `agent-gateway-team`, at level 1, and reads, answers, or stops the peers it started. Team limits: `peer_jobs_per_hour` (12), `concurrent_per_team` (8), `job_timeout_s` (3600), `chain_budget_s` (7200). `[peers].enabled` and `gw-admin key create --no-peers` turn peers off.
+- Runtime management: the `runtimes` tool shows each CLI's path, version, login, contract state, and models; `gw-admin runtimes check [<runtime>|all]` runs the contract check; `gw-admin runtimes update [<runtime>|all]` drains the runtime's jobs, runs the vendor's update command, and checks the new version. Before the first job on a new CLI version the gateway runs the check once and refuses the runtime's jobs while it fails (`contract_failed`). `[runtimes].daily_check = true` adds one check per runtime a day.
+- `gw-admin setup --root <folder>`: finds each CLI, checks its login, runs the contract check, and writes the configuration file with mode `0600`.
+- `gw-admin service install` and `service uninstall`: write and load, or unload and remove, the launchd agent or systemd user unit, and wait for `/healthz`.
+- `gw-admin connect claude-code`, `connect codex`, and `connect claude-ai --url <https URL>`: create a key and connect the client; `connect claude-ai` prints the connector form values for a public URL that the host provides.
+- The job and team engine is its own package, `gw-jobs` (`app/packages/gateway-team-jobs/`).
+
+### Fixes before release
+
+- Codex workers: the adapter turns off only the gateway entries that `~/.codex/config.toml` holds, so Codex no longer refuses to start on an unknown entry name (blueprint live run 7, F1).
+- Upgrade: `uv sync` reinstalls the eight local packages with `--reinstall-package`, because their version stays 1.0.0 between builds (live run 8, F6).
+- `runtime_checks` ships as the new migration `0002-runtime-checks.sql`, and every shipped migration's hash is pinned, so an installed 1.0.0 database gets the table on upgrade (live run 9, F8).
+
+### Package versions
+
+- `mcp-gateway` and every package in `app/packages/`: 1.0.0. New package `gw-jobs` (`gateway-team-jobs`).
+
+### Documentation
+
+- README, `docs/`, `deployment/README.md`, `SECURITY.md`, and `CONTRIBUTING.md` rewritten for 1.0.0: install beside 0.5.0, `gw-admin setup`, `service install`, `connect`, the simple tools, teams and peers, and runtime updates.
+
 ## 0.5.0 - 2026-12-14
 
 Taken from blueprint `0705-mcp-agent-gateway-py@0.5.0/bp-01-default` (stack decisions 15 to 17, ADRs 0014 to 0016). Release 0.4.0 was never tagged; 0.5.0 is the first tag.

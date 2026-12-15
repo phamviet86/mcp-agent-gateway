@@ -5,7 +5,9 @@ group, exactly as a vendor adapter launches its CLI, so every contract case of p
 a vendor login. `fake` has every capability (narrow it with `GW_FAKE_CAPABILITIES`); `fake-bare` has none.
 
 Probe input, read in the gateway process: `GW_FAKE_LOGGED_IN` (default `1`); a runtime-specific variable
-such as `GW_FAKE_LOGGED_IN_FAKE_BARE` overrides it.
+such as `GW_FAKE_LOGGED_IN_FAKE_BARE` overrides it. `GW_FAKE_ASK_FIRST` and `GW_FAKE_SLEEP_FIRST` (with the same
+per-runtime override) are read here too and sent in the turn message, since `fake-agent` sees no `GW_*`
+variable.
 
 Permission requests: `fake-agent` runs `write` and `run` on its own, as a vendor CLI does when the user's own
 configuration allows them, and sends a permission request only for `request-run` and `request-write`. The
@@ -42,7 +44,9 @@ from gw_tooling.runtime_api import (
     Capability,
     EventQueue,
     JobSpec,
+    InvalidOption,
     JsonLinesProcess,
+    McpPlan,
     ModelSpec,
     RunResult,
     RuntimeAuthError,
@@ -52,6 +56,7 @@ from gw_tooling.runtime_api import (
     RuntimeStatus,
     RuntimeUnavailable,
     UnsupportedOperation,
+    UpdatePlan,
     background_event,
     check_cli,
     child_env,
@@ -155,7 +160,7 @@ class FakeRun:
                 status = "interrupted" if message.get("status") == "interrupted" else "completed"
                 usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
                 answer = with_questions(str(message.get("answer", "")), self.questions)
-                result = RunResult(status, answer, self.vendor_session_id, dict(usage))  # type: ignore[arg-type]
+                result = RunResult(status, answer, self.vendor_session_id, dict(usage))  # type: ignore[arg-type, call-overload]
                 if self.background:   # decision 15: the worker's background work goes on; hold the turn open
                     self.held = result
                     continue
@@ -277,9 +282,16 @@ class FakeRuntime:
         self.runs.add(run)
         run.done.add_done_callback(lambda _f: self.runs.discard(run))
         try:
-            await proc.send({"type": "turn", "job": spec.job_id, "session": spec.session_id, "text": spec.text,
-                             "resume": spec.vendor_session_id, "model": spec.model, "effort": spec.effort,
-                             "capabilities": sorted(self.capabilities)})
+            turn: dict[str, Any] = {"type": "turn", "job": spec.job_id, "session": spec.session_id,
+                                    "text": spec.text, "resume": spec.vendor_session_id, "model": spec.model,
+                                    "effort": spec.effort, "capabilities": sorted(self.capabilities)}
+            # GW_FAKE_ASK_FIRST and GW_FAKE_SLEEP_FIRST (contract 0607 version 5, smoke run cases) are read here,
+            # because the child environment drops every GW_* variable of the gateway.
+            if self._env("GW_FAKE_ASK_FIRST", ""):
+                turn["ask_first"] = self._env("GW_FAKE_ASK_FIRST", "")
+            if self._env("GW_FAKE_SLEEP_FIRST", ""):
+                turn["sleep_first"] = float(self._env("GW_FAKE_SLEEP_FIRST", "0"))
+            await proc.send(turn)
             await asyncio.wait_for(asyncio.shield(run.started), 15)
         except (TimeoutError, AdapterError) as exc:
             await proc.kill(grace=1.0)
@@ -299,6 +311,17 @@ class FakeRuntime:
         proc = await asyncio.create_subprocess_exec(self.config.cli, "--delete", vendor_session_id,
                                                     env=child_env(None))
         await proc.wait()
+
+    def update_plan(self, method: str | None = None) -> UpdatePlan:
+        """`fake-agent update` (contract 0607 version 7): the fake has one install method, `native`."""
+        if method not in (None, "native"):
+            raise InvalidOption(f"{self.name} has no install method {method}; the only method is native")
+        return UpdatePlan("native", (self.config.cli, "update"), f"run {self.config.cli} update")
+
+    def mcp_plan(self, spec: JobSpec) -> McpPlan:
+        """The fake passes only the job's own entry to `fake-agent` and loads no user configuration."""
+        own = (spec.mcp.name,) if spec.mcp is not None and spec.env.get(spec.mcp.token_env) else ()
+        return McpPlan(own, True, "fake-agent reads no MCP configuration of its own")
 
     async def close(self) -> None:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)

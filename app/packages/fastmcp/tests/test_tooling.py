@@ -15,18 +15,40 @@ from gw_tooling.runtime_api import (
     permission_request,
     with_questions,
 )
-from gw_tooling.tools import TOOL_ORDER, SchemaError, build_tools, validate
+from gw_tooling.tools import TOOL_ORDER, SchemaError, build_tools, full_tools, validate
 
 pytestmark = pytest.mark.unit
 
 
 def test_twelve_tools_in_fixed_order() -> None:
-    tools = build_tools()
-    assert len(tools) == 12 and [t.name for t in tools] == TOOL_ORDER
+    tools = full_tools()
+    assert len(tools) == 12 and [t.name for t in tools] == TOOL_ORDER and {t.tool_set for t in tools} == {"full"}
+    assert not any(t.worker for t in tools)
     assert TOOL_ORDER[0] == "assign" and {"catalog", "peers", "prune"} <= set(TOOL_ORDER)
     assert {t.scope for t in tools} == {"read", "run"}
     for tool in tools:
         assert tool.input_schema["type"] == "object" and tool.input_schema.get("additionalProperties") is False
+
+
+def test_simple_set_in_contract_order() -> None:
+    # contract 0602 version 7: one runtime tool per runtime in configuration order, then wait, status, stop, reply,
+    # and runtimes, which workers do not get
+    tools = [t for t in build_tools(["fake", "fake-bare"]) if t.tool_set == "simple"]
+    assert [t.name for t in tools] == ["fake", "fake-bare", "wait", "status", "stop", "reply", "runtimes"]
+    assert [t.name for t in tools if t.worker] == ["fake", "fake-bare", "wait", "status", "stop", "reply"]
+    assert tools[-1].annotations == {"readOnlyHint": True} and tools[-1].scope == "read"
+    assert [t.runtime for t in tools[:2]] == ["fake", "fake-bare"]
+    fake = tools[0]
+    assert fake.task_capable and fake.listing("2025-11-25")["execution"] == {"taskSupport": "optional"}
+    assert fake.input_schema["required"] == ["task"] and "team" in fake.input_schema["properties"]
+    assert "team" in fake.description and "wait" in fake.description
+    wait = tools[2]
+    validate(wait.input_schema, {"jobs": ["job_0123456789abcdef"], "timeout_s": 110, "mode": "any"})
+    for bad in ({"timeout_s": 111}, {"jobs": ["job_0123456789abcdef"] * 9}, {"team": "x"}):
+        with pytest.raises(SchemaError):
+            validate(wait.input_schema, bad)
+    assert {t.name: t.scope for t in tools[2:]} == {"wait": "read", "status": "read", "stop": "run", "reply": "run",
+                                                    "runtimes": "read"}
 
 
 def test_schema_validation_names_field() -> None:
@@ -45,6 +67,29 @@ def test_guard_hosts() -> None:
     assert config.local_hosts == {"127.0.0.1:8765", "localhost:8765"}
     assert "gw.example.test" in config.allowed_hosts
     assert GuardConfig(port=8765).allowed_hosts == config.local_hosts
+
+
+async def test_guard_refuses_a_key_in_the_query_string() -> None:
+    # contract 0602 version 5, step 5: 400 before the key check, with no WWW-Authenticate
+    from gw_tooling.guard import GatewayGuard
+
+    class Verifier:
+        calls = 0
+
+        async def verify(self, authorization, local_host):  # noqa: ANN001, ANN201
+            Verifier.calls += 1
+            raise AssertionError("the key check must not run")
+
+    async def health() -> bool:
+        return True
+
+    guard = GatewayGuard(None, GuardConfig(port=8765), Verifier(), health)  # type: ignore[arg-type]
+    for query in (b"key=x", b"token=x", b"api_key=x", b"access_token=x"):
+        scope = {"type": "http", "path": "/mcp", "method": "POST", "query_string": query,
+                 "headers": [(b"host", b"127.0.0.1:8765")]}
+        response = await guard.check(scope)
+        assert response.status_code == 400 and "www-authenticate" not in response.headers
+    assert Verifier.calls == 0
 
 
 def test_permission_request_is_declined_with_a_question() -> None:
@@ -74,10 +119,12 @@ def test_approvals_mode_and_allowed_event() -> None:
 
 def test_child_env_strips_gateway_variables() -> None:
     spec = JobSpec("job_0000000000000001", "ses_1", None, "/w", "t", "", "m", None,
-                   McpServerEntry("gateway", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN"),
+                   McpServerEntry("agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN"),
                    {"GW_CAP_TOKEN": "gwc_00000000_x"})
-    env = child_env(spec, {"GW_CONFIG": "/c", "PATH": "/bin"})
-    assert env["PATH"] == "/bin" and "GW_CONFIG" not in env
+    env = child_env(spec, {"GW_CONFIG": "/c", "PATH": "/bin", "MCP_GATEWAY_API_KEY": "gwk_00000000_x",
+                           "AGENT_GATEWAY_API_KEY": "gwk_00000001_y"})
+    assert env["PATH"] == "/bin" and "GW_CONFIG" not in env and "MCP_GATEWAY_API_KEY" not in env
+    assert "AGENT_GATEWAY_API_KEY" not in env
     assert env["GW_INSIDE"] == env["WORKER_HUB_INSIDE"] == "1"
     assert env["GW_MCP_URL"].endswith("/mcp") and env["GW_CAP_TOKEN"] == "gwc_00000000_x"
     bare = child_env(JobSpec("j", "s", None, "/w", "t", "", "m", None, None, {"GW_CAP_TOKEN": "x"}), {})

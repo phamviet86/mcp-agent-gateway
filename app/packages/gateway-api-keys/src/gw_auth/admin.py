@@ -2,7 +2,7 @@
 
 The gateway's `gw-admin` entry point registers these subcommands with `add_key_parser` and runs them with
 `run_key_command`; this module never opens the database itself. `create_key` is the shared create step that
-`key create` and the gateway's `gw-admin register` both use (stack decision 17).
+`key create` and the gateway's `gw-admin connect` use; 1.0.0 has no `register` subcommand.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from gw_auth.keys import NAME_PATTERN, NewKey, generate, valid_scopes
 from gw_store import Store, iso
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_NO_MATCH = 0, 1, 2, 3
+TOOL_SETS = ("simple", "full")
 
 
 def add_key_parser(subparsers: Any) -> None:
@@ -27,11 +28,20 @@ def add_key_parser(subparsers: Any) -> None:
     create.add_argument("--name", required=True)
     create.add_argument("--scopes", default="read,run")
     create.add_argument("--principal", default="owner")
+    add_tool_set_arguments(create)
     listing = sub.add_parser("list", help="list keys without secrets")
     listing.add_argument("--all", action="store_true", help="include revoked keys")
     listing.add_argument("--json", action="store_true")
     revoke = sub.add_parser("revoke", help="revoke a key by key id or name")
     revoke.add_argument("ref")
+
+
+def add_tool_set_arguments(parser: argparse.ArgumentParser) -> None:
+    """`--tools simple|full` (default `simple`) and `--no-peers`, shared by `key create` and `connect`."""
+    parser.add_argument("--tools", choices=TOOL_SETS, default="simple",
+                        help="tool set of the key: simple (default) or full")
+    parser.add_argument("--no-peers", dest="peers", action="store_false",
+                        help="give the workers of this key's jobs no gateway tools")
 
 
 def _audit(store: Store, action: str, outcome: str, target: str | None, detail: dict[str, Any]) -> None:
@@ -49,12 +59,16 @@ class Created:
     message: str = ""
 
 
-def create_key(store: Store, name: str, principal: str, scopes_text: str, *, action: str = "admin:key-create",
-               detail: dict[str, Any] | None = None, registration: str | None = None) -> Created:
+def create_key(store: Store, name: str, principal: str, scopes_text: str, *, tool_set: str = "simple",
+               peers: bool = True, action: str = "admin:key-create", detail: dict[str, Any] | None = None,
+               registration: str | None = None) -> Created:
     """Validate, create, and audit one client key; the caller decides where the secret goes.
 
-    `registration` (`<client>:<server-name>`) records the `gw-admin register` entry the key is for.
+    `tool_set` is `simple` (default) or `full`; `peers` False is `--no-peers`. `registration`
+    (`<client>:<server-name>`) records the `gw-admin connect` entry the key is for.
     """
+    if tool_set not in TOOL_SETS:
+        return Created(EXIT_USAGE, message="error: --tools must be simple or full")
     if not NAME_PATTERN.match(name):
         return Created(EXIT_USAGE, message=f"error: --name must match {NAME_PATTERN.pattern}")
     if not NAME_PATTERN.match(principal):
@@ -64,18 +78,19 @@ def create_key(store: Store, name: str, principal: str, scopes_text: str, *, act
         return Created(EXIT_USAGE, message="error: --scopes must be a non-empty subset of read, run, admin")
     key = generate()
     if not store.create_api_key(key_id=key.key_id, name=name, principal=principal, scopes=" ".join(scopes),
-                                sha256=key.sha256, registration=registration):
+                                sha256=key.sha256, registration=registration, tool_set=tool_set, peers=peers):
         _audit(store, action, "conflict", name, {"name": name, **(detail or {})})
         return Created(EXIT_ERROR, message=f"error: an active key is already named {name}")
     _audit(store, action, "ok", f"gwk_{key.key_id}",
-           {"name": name, "principal": principal, "scopes": list(scopes), **(detail or {})})
+           {"name": name, "principal": principal, "scopes": list(scopes), "tool_set": tool_set, "peers": peers,
+            **(detail or {})})
     return Created(EXIT_OK, key, tuple(scopes))
 
 
 def run_key_command(args: argparse.Namespace, store: Store, out: TextIO = sys.stdout,
                     err: TextIO = sys.stderr) -> int:
     if args.key_command == "create":
-        created = create_key(store, args.name, args.principal, args.scopes)
+        created = create_key(store, args.name, args.principal, args.scopes, tool_set=args.tools, peers=args.peers)
         if created.key is None:
             print(created.message, file=err)
             return created.code
@@ -84,16 +99,20 @@ def run_key_command(args: argparse.Namespace, store: Store, out: TextIO = sys.st
         return EXIT_OK
     if args.key_command == "list":
         rows = store.list_api_keys(include_revoked=args.all)
-        items = [{"key_id": f"gwk_{r['key_id']}", "name": r["name"], "principal": r["principal"],
-                  "scopes": r["scopes"].split(), "created_at": iso(r["created_at"]),
+        items = [{"key_id": f"gwk_{r['key_id']}", "number": r["number"], "name": r["name"],
+                  "principal": r["principal"], "scopes": r["scopes"].split(), "tool_set": r["tool_set"],
+                  "peers": bool(r["peers"]), "registration": r["registration"], "created_at": iso(r["created_at"]),
                   "last_used_at": iso(r["last_used_at"]), "revoked_at": iso(r["revoked_at"])} for r in rows]
         _audit(store, "admin:key-list", "ok", None, {"all": bool(args.all)})
         if args.json:
             print(json.dumps(items, indent=2), file=out)
         else:
-            header = ("KEY_ID", "NAME", "PRINCIPAL", "SCOPES", "CREATED_AT", "LAST_USED_AT", "REVOKED_AT")
-            lines = [header] + [(i["key_id"], i["name"], i["principal"], ",".join(i["scopes"]), i["created_at"] or "-",
-                                 i["last_used_at"] or "-", i["revoked_at"] or "-") for i in items]
+            header = ("KEY_ID", "NUMBER", "NAME", "PRINCIPAL", "SCOPES", "TOOL_SET", "PEERS", "REGISTRATION",
+                      "CREATED_AT", "LAST_USED_AT", "REVOKED_AT")
+            lines = [header] + [(i["key_id"], str(i["number"]), i["name"], i["principal"], ",".join(i["scopes"]),
+                                 i["tool_set"], "yes" if i["peers"] else "no", i["registration"] or "-",
+                                 i["created_at"] or "-", i["last_used_at"] or "-", i["revoked_at"] or "-")
+                                for i in items]
             widths = [max(len(str(line[c])) for line in lines) for c in range(len(header))]
             for line in lines:
                 print("  ".join(str(v).ljust(w) for v, w in zip(line, widths, strict=True)).rstrip(), file=out)

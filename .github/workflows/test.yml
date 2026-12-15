@@ -1,5 +1,5 @@
 # Test workflow: builds the test image and runs the vendored package tests and the contract suite
-# (unit and integration cases only; live and vps cases need the owner's CLI logins or a VPS).
+# (unit and integration cases only; live cases need the owner's CLI logins or a Mac).
 # Events: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
 # checkout: https://github.com/actions/checkout  upload-artifact: https://github.com/actions/upload-artifact
 # Runs on pushes to main and on pull requests (a branch push with an open pull request runs once, as the pull

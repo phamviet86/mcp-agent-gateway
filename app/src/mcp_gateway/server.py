@@ -18,17 +18,18 @@ from typing import Any
 
 import uvicorn
 from gw_auth import ApiKeyVerifier
-from gw_store import IntegrityFailure, MigrationError, Store
+from gw_jobs import TeamJobEngine
+from gw_store import IntegrityFailure, LegacyDatabase, MigrationError, Store
 from gw_tooling.front import McpFront
 from gw_tooling.guard import GatewayGuard, GuardConfig, build_app
 from gw_tooling.runtime_api import AgentRuntime
 
 from mcp_gateway import __version__
 from mcp_gateway.clock import Clock
-from mcp_gateway.core import JobCore
 from mcp_gateway.notifications import codex_cli
 from mcp_gateway.registry import build_runtimes
 from mcp_gateway.settings import ConfigError, Settings, load_settings
+from mcp_gateway.tool_layer import ToolLayer
 
 log = logging.getLogger("mcp_gateway")
 LISTEN_HOST = "127.0.0.1"
@@ -37,31 +38,36 @@ EXIT_OK, EXIT_RUNTIME, EXIT_CONFIG = 0, 1, 2
 
 
 def create_app(settings: Settings, runtimes: dict[str, AgentRuntime], clock: Clock | None = None,
-               store: Store | None = None) -> tuple[GatewayGuard, JobCore]:
+               store: Store | None = None) -> tuple[GatewayGuard, TeamJobEngine]:
+    """The gateway: the store (0301), the job engine (0203), and the tool face (0602) behind the guard.
+
+    The tool layer subscribes to the engine before `start()`, so it sees every job that restart recovery ends.
+    """
     clock = clock or Clock()
     store = store or Store(settings.data_dir, clock=clock.now)
-    core = JobCore(settings, store, runtimes, clock)
+    engine = TeamJobEngine(settings, store, runtimes, clock.now)
+    tools = ToolLayer(settings, store, engine, list(runtimes), clock)
     verifier = ApiKeyVerifier(store, clock=clock.now)
-    front = McpFront(core, server_version=__version__)
+    front = McpFront(tools, server_version=__version__)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Any) -> AsyncIterator[None]:
-        await core.start()
+        await engine.start()
         log.info("listening on http://%s:%d/mcp", LISTEN_HOST, settings.port)
         try:
             yield
         finally:
             log.info("stopping: interrupting running jobs")
             try:
-                await asyncio.wait_for(core.stop(), SHUTDOWN_S - 2)
+                await asyncio.wait_for(engine.close(), SHUTDOWN_S - 2)
             except TimeoutError:
                 log.error("shutdown did not finish in time")
             store.close()
 
     guard = GuardConfig(port=settings.port, public_hostname=settings.public_hostname,
                         allowed_origins=frozenset(settings.allowed_origins))
-    app = build_app(front, guard, verifier, core.health, core.audit_auth_failure, lifespan=lifespan)
-    return app, core
+    app = build_app(front, guard, verifier, tools.health, tools.audit_auth_failure, lifespan=lifespan)
+    return app, engine
 
 
 def _absorb(sig: int, frame: object) -> None:
@@ -96,11 +102,16 @@ def _serve(settings: Settings) -> int:
 async def _check(settings: Settings) -> int:
     failed = False
     print(f"ok config {settings.path}")
+    for warning in settings.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     try:
         store = Store(settings.data_dir)
         version = store.schema_version()
         store.close()
         print(f"ok database {settings.data_dir} schema {version}")
+    except LegacyDatabase as exc:
+        print(f"fail database {exc}")
+        return EXIT_RUNTIME
     except Exception as exc:  # noqa: BLE001
         print(f"fail database {settings.data_dir}: {exc}")
         failed = True
