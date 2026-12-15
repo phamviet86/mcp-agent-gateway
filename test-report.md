@@ -1,6 +1,6 @@
 # Test report: mcp-agent-gateway
 
-Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` (library commit `aa9ac0d`, which includes the F8 fix of migration `0002-runtime-checks.sql`). Result: pass. Every `real-local` and `simulated` contract case passed in Docker from the project folder alone: 198 cases as 249 tests, 0 failed, 16 `live` cases deselected. Every `live` case is `not-tested-for-real` from this checkout; the live results below are inherited from the blueprint, whose application code this project does not change. ISO/IEC 25010:2023 characteristics tested: functional suitability, security, reliability, compatibility (side by side with 0.5.0), maintainability, flexibility (installability).
+Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` (library commit `aa9ac0d`, which includes the F8 fix of migration `0002-runtime-checks.sql`). Result: pass. Every `real-local` and `simulated` contract case passed in Docker from the project folder alone: 198 cases as 249 tests, 0 failed, 16 `live` cases deselected. No `live` case ran in full from this repository; five ran in part on a Linux VPS ([Live run on Linux VPS](#live-run-on-linux-vps-2026-12-15)). The other live results below are inherited from the blueprint, whose application code this project does not change. ISO/IEC 25010:2023 characteristics tested: functional suitability, security, reliability, compatibility (side by side with 0.5.0), maintainability, flexibility (installability).
 
 ## Results per position
 
@@ -49,6 +49,23 @@ The application code is the blueprint's 1.0.0 code, so the blueprint's live runs
 - Live run 9 (2026-12-15): `T0607-37` (runtime management: `gw-admin runtimes check` and `update`, the `runtimes` tool, `agy login --status` under launchd) passed with a manual workaround for F8 (migration `0001` edited after release).
 - Live run 9b (2026-12-15): the F8 fix (migration `0002-runtime-checks.sql`) upgraded the run 9 install with `--reinstall-package` for all 8 local packages; every step passed.
 
+## Live run on Linux VPS, 2026-12-15
+
+Environment: Ubuntu 26.04.1 LTS aarch64, systemd 259, claude 2.1.347, codex 0.177.4, agy 1.5.31, uv 0.13.15, cloudflared 2026.12.0 (apt). The gateway ran 1.0.0 at commit `ebdc5e8`, then `7f29719`, as a systemd user service behind a remotely-managed Cloudflare Tunnel. The session that operated the VPS reported these results. No case ran in full, so none counts as passed.
+
+| Case | Result | Done | Not done |
+| --- | --- | --- | --- |
+| `T0401-17` | partial | A claude.ai custom connector with the gateway key listed tools and answered calls through a public HTTPS URL | Revoking the key; `catalog` |
+| `T0401-32` | partial | The connector worked and a `claude` job ran | A key made by `gw-admin connect claude-ai`; a second connect |
+| `T0602-50` | partial | claude.ai with a `simple` key; jobs collected with `wait`. The client first showed 7 tools because `antigravity` was disabled (see the `agy` finding) | Seeing the 8-tool list after the fix; a `full` key; the Claude Code and Codex clients |
+| `T0607-31` | partial | A `claude` job started an `antigravity` peer in the same team and got the right answer | The other two directions |
+| `T0903-10` | partial | Linger on, user unit enabled and running | Reboot; logout; a stop during a job |
+
+- **Setup:** `gw-admin setup` passed for all three CLIs. `claude` and `codex` jobs passed under the systemd user service.
+- **Upgrade:** `ebdc5e8` to `7f29719` (pull, `uv sync` with `--reinstall-package`, `mcp-gateway check`, restart) worked, and the key stayed valid. Rollback was not tested.
+- **`agy` login under a service:** the `runtimes` tool reported `antigravity` as not logged in and disabled it, though `agy` worked over SSH. `agy login --status` and `agy models` fail when `SSH_CLIENT` and `SSH_CONNECTION` are unset, also under `systemd-run --user`; unsetting `DBUS_SESSION_BUS_ADDRESS` changes nothing. With the drop-in of [deployment/README.md](deployment/README.md#antigravity-signed-in-over-ssh-linux), an `antigravity` job passed. `gw-admin setup` and `mcp-gateway check` over SSH do not show the problem.
+- **Tunnel:** `Authorization` passed unchanged, and a request without a key got the gateway's own 401. One `wait` of about a minute returned with an SSE comment every 15 seconds; the full 110 seconds was not tested.
+
 ## Earlier versions
 
 The 0.5.0 report (212 passed, 17 deselected; 73 package tests) and the 0.4.0 report are in the Git history of this file. [CHANGELOG.md](CHANGELOG.md) lists what 1.0.0 changed.
@@ -58,7 +75,7 @@ The 0.5.0 report (212 passed, 17 deselected; 73 package tests) and the 0.4.0 rep
 1. Gate 3 (owner approval of the preview in `project.yaml` and this report) has not happened.
 2. Release `v1.0.0` waits for the owner to push the tag (see [deployment/README.md](deployment/README.md#release)); the `test` workflow ran on GitHub for commit `339c353`: 111 package tests and 249 contract tests passed (16 `live` deselected), and only the JUnit upload failed because the report file had mode `0600`; the workflow now makes `out/` readable before the upload. The `release` workflow has not run.
 3. Live runs of this project's own checkout on the user's Mac: not done. Every live case in [Results per position](#results-per-position) is `not-tested-for-real` here.
-4. `T0401-32` (claude.ai connector through a front proxy the host provides) has no automated test and has not run live.
+4. `T0401-32` (claude.ai connector through a front proxy the host provides) has no automated test and ran live only in part. `T0401-17`, `T0602-50`, `T0607-31`, and `T0903-10` are partial too; [Live run on Linux VPS](#live-run-on-linux-vps-2026-12-15) lists what is left.
 5. Rollback from 1.0.0 to an earlier 1.0.x after a migration has not been tested; see [deployment/README.md](deployment/README.md#upgrade-and-rollback).
 6. The vendored package `README.md` files keep links into the library repository that do not resolve in the standalone repository, as in 0.5.0.
 7. The unverified points and gaps of the blueprint report (its sections "Gaps and deviations" and "Unverified points") still apply.

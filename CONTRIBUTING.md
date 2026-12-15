@@ -1,10 +1,10 @@
 # Contributing
 
-This repository has one owner and takes no outside contributions. These rules are for the owner and the coding agents that change it. The repository mirrors the project folder `projects/mcp-agent-gateway/` of the private library repository `phamviet86/viets-programming`; make every change there first, then mirror it here.
+This repository has one owner and takes no outside contributions. These rules are for the owner and the coding agents that change it. The code lives here: make every code change in this repository first. The folder `projects/mcp-agent-gateway/` of the private library repository `phamviet86/viets-programming` holds only the brief, the architecture, and a summary.
 
 ## Make a change
 
-1. Change application code only by taking a blueprint fix: copy the changed files from the library repository as [architecture.md](architecture.md#taking-blueprint-fixes) describes (`src/` to `app/src/`, a module to `app/packages/<module-id>/`, a contract-test table to `tests/cases/<xxyy>/`), and keep the project's path changes.
+1. Change application code here. Copy a blueprint fix in from the library repository as [architecture.md](architecture.md#taking-blueprint-fixes) describes, and keep the project's path changes. Report a feature made here, such as `public_path`, back to the library, so the blueprint can take it.
 2. Run the tests in Docker, never on the host (next section).
 3. Record the change under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), and update `project.yaml` `based_on` when the blueprint version changes.
 4. Update every document whose facts changed: [README.md](README.md), [docs/](docs/), [deployment/README.md](deployment/README.md), and [SECURITY.md](SECURITY.md). Check each parameter name, default, and command against the code.

@@ -12,5 +12,5 @@ preview: >-                 # commands the user runs at the project sign-off, on
   in a normal terminal, ~/agent-gateway/.venv/bin/gw-admin connect claude-code and gw-admin connect codex;
   expect each client to list the 8 simple tools of server agent-gateway (deployment/README.md)
 deployment: see deployment/ # the user's own host: launchd on macOS or a systemd user unit on Linux, 127.0.0.1 only
-repository: https://github.com/phamviet86/mcp-agent-gateway   # private; mirrors this folder
+repository: https://github.com/phamviet86/mcp-agent-gateway   # the code lives here; the library's projects/mcp-agent-gateway/ holds only brief, architecture, and summary
 release: null               # v1.0.0 pending: this session may not push tags or create releases; the user creates it (deployment/README.md "Release")

@@ -110,6 +110,28 @@ Install, replace, or remove the service with one command each, as the user who r
 - A service runs no login shell. When a runtime CLI is a Node script, the folder of `node` must be on the service `PATH`; edit the service file by hand when `service install` did not add it.
 - Fallback when user units are unavailable on Linux: a system unit with `User=<user>`; the CLIs must then be logged in under that user.
 
+### Antigravity signed in over SSH (Linux)
+
+Do this on a Linux host where you signed in to `agy` over SSH. Without it, the service reports `antigravity` as not logged in and disables it, although `agy` works in your SSH session ([cause and detection](../docs/troubleshooting.md#antigravity-login-under-a-linux-service)).
+
+1. Create the drop-in `~/.config/systemd/user/agent-gateway.service.d/antigravity-login.conf`:
+
+   ```ini
+   [Service]
+   Environment="SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22"
+   ```
+
+2. Load it and restart:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user restart agent-gateway
+   ```
+
+3. Call the `runtimes` tool from a client and expect `antigravity` enabled and logged in. Do not rely on `gw-admin setup` or `mcp-gateway check` over SSH: both pass without the drop-in.
+
+- The value is a placeholder that makes `agy` act as in an SSH session; it opens no connection. The workers of the other CLIs also see the variable.
+
 ## Connect clients
 
 Every client sends `Authorization: Bearer <key>`. Each connection is a new client with its own key, the `simple` tool set unless `--tools full`, and peers on unless `--no-peers`. One key reaches every enabled runtime.
@@ -142,7 +164,7 @@ claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that t
 
 - claude.ai cannot edit connector authentication: to change the key, run `connect claude-ai` again, remove the connector, and add it again; the new key revokes the earlier one. <https://claude.com/docs/connectors/building/authentication>
 - On Team and Enterprise plans every member shares that key; add `--principal team` when members must not see the owner's sessions.
-- The connector path is untested live until case `T0401-32` runs.
+- The connector listed tools and answered calls in a partial live run on 2026-12-15, with a key that `connect claude-ai` did not make; the `connect claude-ai` steps are untested live until case `T0401-32` runs in full ([test-report.md](../test-report.md#live-run-on-linux-vps-2026-12-15)).
 
 ### Manual entries
 
@@ -225,6 +247,23 @@ The gateway serves `127.0.0.1` only. Exposing it to other machines or to the cla
 - Keep inbound traffic on the port blocked in the host firewall; the front proxy reaches the gateway on `127.0.0.1`.
 - Allow responses held open for up to 110 seconds, with an SSE comment every `keepalive_s` seconds, for `wait` and task results.
 - Check from another machine: `curl -s -o /dev/null -w '%{http_code}' -X POST https://<public host>/mcp` prints `401`; with `public_path`, use that path instead of `/mcp`.
+
+### Cloudflare Tunnel
+
+Settings for a published route of a Cloudflare Tunnel that runs on the gateway host, checked with a remotely-managed tunnel and cloudflared 2026.12.0:
+
+| Setting | Value |
+| --- | --- |
+| Hostname | `mcp.<domain>` |
+| Path | An anchored regex, such as `^/agents$`. An unanchored `agents` matches anywhere in the path |
+| Service URL | `http://127.0.0.1:8766`, with no path |
+| HTTP Host Header (`httpHostHeader`) | `mcp.<domain>`, the public host name |
+| `public_hostname` in `config.toml` | `mcp.<domain>`, the same name |
+| `public_path` in `config.toml` | `/agents`, the path the regex matches; leave it empty when the route publishes `/mcp` |
+
+- The Path field only selects the route; the tunnel forwards the request path unchanged. `cloudflared tunnel ingress validate` rejects a service URL with a path (`ingress rules don't support proxying to a different path on the origin service`), so the gateway must serve the public path itself through `public_path`.
+- `Authorization` passes through the tunnel unchanged: a request without a key gets the gateway's own 401.
+- A `wait` of about one minute returned through the tunnel, with an SSE comment every 15 seconds. The full 110 seconds is untested.
 
 ## Release
 

@@ -64,6 +64,21 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | `error: do not run gw-admin runtimes as root` | The command ran as root | Run it as the user who owns the gateway and the CLIs |
 | `runtimes` shows `contract_state: "unchecked"` | No check covers the installed version yet | Run `gw-admin runtimes check <runtime>`, or let the next job trigger the check |
 | A runtime is `disabled` with `not logged in` | The CLI's login check failed as the service user | Sign in as that user, then run `gw-admin runtimes check <runtime>` |
+| On Linux, `runtimes` shows `antigravity` disabled with `not logged in`, though `agy` works over SSH | `agy` was signed in over SSH, and the service has no SSH variables; see [Antigravity login under a Linux service](#antigravity-login-under-a-linux-service) | Add the drop-in of that section and restart |
+
+### Antigravity login under a Linux service
+
+Seen on a Linux VPS with `agy` 1.5.31, signed in over SSH, with no keyring daemon on the host. `agy login --status` and `agy models` exit 0 in an SSH session and fail when `SSH_CLIENT` and `SSH_CONNECTION` are unset, as they are in a systemd user service. The likely reason, which the vendor does not state: `agy` reads its login file under `~/.gemini/antigravity-cli/` only when it detects SSH, and looks for a keyring otherwise.
+
+1. Detect it. `gw-admin setup` and `mcp-gateway check` pass when you run them over SSH, so they hide the problem. Call the `runtimes` tool from a client, or run the login check without the SSH variables:
+
+   ```bash
+   env -u SSH_CLIENT -u SSH_CONNECTION agy login --status; echo "exit $?"
+   ```
+
+   A non-zero exit here, with exit 0 for a plain `agy login --status` over SSH, confirms the cause.
+2. Work around it with the systemd drop-in in [deployment/README.md](../deployment/README.md#antigravity-signed-in-over-ssh-linux), then restart the service.
+3. Call `runtimes` again and expect `antigravity` enabled and logged in.
 
 ## Assign and run jobs
 
@@ -95,6 +110,7 @@ The gateway serves `127.0.0.1` only; a tunnel or reverse proxy in front is the h
 | The front proxy's path gets 404 | The proxy forwards a path other than `/mcp`, and `public_path` is empty or differs | Set `public_path` to that path, such as `/agents`, and restart |
 | A browser-based client gets 403 | Its `Origin` is not in `allowed_origins` | Add `https://<host>` of that client to `allowed_origins` |
 | 403 or 429 that the gateway did not log | The front proxy or its provider blocked the request | Check the proxy's own logs and bot or firewall settings |
+| `cloudflared` rejects the ingress rule: `ingress rules don't support proxying to a different path on the origin service` | The service URL of the rule holds a path | Remove the path from the service URL and set `public_path` ([deployment/README.md](../deployment/README.md#cloudflare-tunnel)) |
 | A long `wait` breaks off | The front proxy closes responses held open for up to 110 seconds | Raise the proxy's read timeout |
 
 ## Keys
