@@ -56,7 +56,7 @@ The 0.5.0 report (212 passed, 17 deselected; 73 package tests) and the 0.4.0 rep
 ## Open items
 
 1. Gate 3 (owner approval of the preview in `project.yaml` and this report) has not happened.
-2. Release `v1.0.0` waits for the owner to push the tag (see [deployment/README.md](deployment/README.md#release)); neither workflow has run on GitHub for 1.0.0.
+2. Release `v1.0.0` waits for the owner to push the tag (see [deployment/README.md](deployment/README.md#release)); the `test` workflow ran on GitHub for commit `339c353`: 111 package tests and 249 contract tests passed (16 `live` deselected), and only the JUnit upload failed because the report file had mode `0600`; the workflow now makes `out/` readable before the upload. The `release` workflow has not run.
 3. Live runs of this project's own checkout on the user's Mac: not done. Every live case in [Results per position](#results-per-position) is `not-tested-for-real` here.
 4. `T0401-32` (claude.ai connector through a front proxy the host provides) has no automated test and has not run live.
 5. Rollback from 1.0.0 to an earlier 1.0.x after a migration has not been tested; see [deployment/README.md](deployment/README.md#upgrade-and-rollback).

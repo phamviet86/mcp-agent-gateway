@@ -44,6 +44,12 @@ jobs:
           mkdir -p out && chmod 777 out
           docker compose run --rm tests
 
+      - name: Make the JUnit report readable
+        # The tests container (uid 1000, umask 077) writes out/junit.xml with mode 0600, which the
+        # runner user cannot read for the upload.
+        if: always()
+        run: sudo chmod -R a+rX out || true
+
       - name: Upload the JUnit report
         if: always()
         uses: actions/upload-artifact@v7
