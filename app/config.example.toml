@@ -18,6 +18,14 @@ notify_codex = true
 # runtime, keeping every other value. There is no [public] table: `gw-admin connect claude-ai --url <https URL>`
 # takes the public address that the host's own tunnel or reverse proxy provides.
 
+# Team folders: a new session without cwd works in <root>/<team label>, shared by the team's workers. The hourly
+# cleanup deletes a folder idle_days after the team's last activity (0: never). root defaults to
+# <first allowed root>/agent-gateway-workspaces and must lie inside an allowed root.
+[workspaces]
+enabled = true
+# root = "/Users/me/code/agent-gateway-workspaces"
+idle_days = 7
+
 [peers]
 enabled = true                       # false: no worker gets a capability token or gateway tools
 

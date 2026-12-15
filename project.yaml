@@ -5,11 +5,11 @@ based_on: 0705-mcp-agent-gateway-py@1.0.0/bp-01-default   # approved blueprint t
 brief: brief.md             # full feature list and acceptance criteria
 test_report: test-report.md
 preview: >-                 # commands the user runs at the project sign-off, on the gateway host; installs beside a 0.5.0 gateway and leaves it untouched
-  cd <clone>/app && UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv" uv sync --locked --no-dev --no-editable,
-  then copy service/, config.example.toml, pyproject.toml, uv.lock, and .python-version into ~/agent-gateway;
-  ~/agent-gateway/.venv/bin/gw-admin setup --root <folder>; ~/agent-gateway/.venv/bin/mcp-gateway check;
-  ~/agent-gateway/.venv/bin/gw-admin service install (expect /healthz ok on 127.0.0.1:8766);
-  in a normal terminal, ~/agent-gateway/.venv/bin/gw-admin connect claude-code and gw-admin connect codex;
+  cd <clone>/app && UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable,
+  then copy service/, config.example.toml, pyproject.toml, uv.lock, and .python-version into ~/.agent-gateway;
+  ~/.agent-gateway/.venv/bin/gw-admin setup --root <folder>; ~/.agent-gateway/.venv/bin/mcp-gateway check;
+  ~/.agent-gateway/.venv/bin/gw-admin service install (expect /healthz ok on 127.0.0.1:8766);
+  in a normal terminal, ~/.agent-gateway/.venv/bin/gw-admin connect claude-code and gw-admin connect codex;
   expect each client to list the 8 simple tools of server agent-gateway (deployment/README.md)
 deployment: see deployment/ # the user's own host: launchd on macOS or a systemd user unit on Linux, 127.0.0.1 only
 repository: https://github.com/phamviet86/mcp-agent-gateway   # the code lives here; the library's projects/mcp-agent-gateway/ holds only brief, architecture, and summary

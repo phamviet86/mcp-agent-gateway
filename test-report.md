@@ -2,6 +2,10 @@
 
 Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` (library commit `aa9ac0d`, which includes the F8 fix of migration `0002-runtime-checks.sql`). Result: pass. Every `real-local` and `simulated` contract case passed in Docker from the project folder alone: 198 cases as 249 tests, 0 failed, 16 `live` cases deselected. No `live` case ran in full from this repository; five ran in part on a Linux VPS ([Live run on Linux VPS](#live-run-on-linux-vps-2026-12-15)). The other live results below are inherited from the blueprint, whose application code this project does not change. ISO/IEC 25010:2023 characteristics tested: functional suitability, security, reliability, compatibility (side by side with 0.5.0), maintainability, flexibility (installability).
 
+## Unreleased: team folders (2026-12-15)
+
+Team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) and the install folder `~/.agent-gateway`. Run in Docker from the project folder: contract suite 254 passed, 16 deselected, 0 failed, 708.4 s (0203 73, 0903 32, the other positions as below); package unit tests 112 passed (`fastmcp` 12). `T0701-02` found every case id. The 1.0.0 counts below are unchanged.
+
 ## Results per position
 
 | Position | Package in `app/packages/` | Cases passed | Tests | Live cases (`not-tested-for-real` here) |

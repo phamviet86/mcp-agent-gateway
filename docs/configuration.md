@@ -9,6 +9,7 @@ Every key of the gateway's `config.toml`, with its default and the check `mcp-ga
 - [Validation](#validation)
 - [Top-level keys](#top-level-keys)
 - [peers table](#peers-table)
+- [workspaces table](#workspaces-table)
 - [limits table](#limits-table)
 - [results table](#results-table)
 - [runtimes table](#runtimes-table)
@@ -61,6 +62,20 @@ Keep the configuration folder and `data_dir` outside every allowed root: a `cwd`
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | `false`: no worker gets a capability token or gateway tools, so no worker can start a peer. A key created with `--no-peers` turns peers off for the teams it opens |
+
+## workspaces table
+
+Team folders: each team gets its own folder under `root`, and a new session called without `cwd` works there (unless the team's newest session works in a project folder that the client named: then the team keeps working there until the client names its team folder again), so the workers of one team read and write the same files.
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | `false`: no team folders; a new session needs `cwd` again (`invalid_argument` with `field: "cwd"`) |
+| `root` | absolute path | `<first allowed root>/agent-gateway-workspaces` | Parent folder of the team folders, such as `~/code/agent-gateway-workspaces/1.3`. It must lie strictly inside an allowed root and outside `data_dir` and the configuration folder |
+| `idle_days` | integer, 0 or more | `7` | The hourly cleanup deletes a team folder this many days after the team's last activity; `0` turns the cleanup off |
+
+The gateway makes a team folder (mode `0700`) with a marker file `.agent-gateway-team` on the team's first job without `cwd`, and again when a follow-up finds it gone. The last activity of a team is the latest of its opening, its jobs' events, and the sessions that work in its folder.
+
+The cleanup deletes only a folder that is a direct child of `root`, is named like a team label, is no symlink, holds the marker file, and belongs to a team with no queued or running job. It archives the sessions that worked in the folder and writes a `workspace:clean` audit row. A folder that a client named as `cwd` is never deleted. Run the cleanup by hand with [`gw-admin teams clean`](usage.md#team-folders).
 
 ## limits table
 

@@ -1,6 +1,6 @@
 # Deploy mcp-agent-gateway
 
-Install gateway 1.0.0 natively on its host into `~/agent-gateway`, run it as a service on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. The host is a Mac with a launchd agent or a Linux machine with a systemd user unit. Version 1.0.0 installs beside a 0.5.0 gateway and never touches it.
+Install gateway 1.0.0 natively on its host into `~/.agent-gateway`, run it as a service on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. The host is a Mac with a launchd agent or a Linux machine with a systemd user unit. Version 1.0.0 installs beside a 0.5.0 gateway and never touches it.
 
 The facts below come from the stack documents of the library repository `phamviet86/viets-programming` (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/`: `system-design/flows/deployment-and-client-setup.md` and the contracts 0401 and 0903). Steps those documents mark `unverified` keep the mark here. Library documents are named by their path in that repository.
 
@@ -34,7 +34,7 @@ Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 09
 
 | Item | 1.0.0 | 0.5.0, left untouched |
 | --- | --- | --- |
-| Install folder | `~/agent-gateway` | `~/mcp-gateway` or the 0.5.0 checkout |
+| Install folder | `~/.agent-gateway` | `~/mcp-gateway` or the 0.5.0 checkout |
 | Configuration file | `~/.config/agent-gateway/config.toml` (or under `$XDG_CONFIG_HOME`) | `~/.config/mcp-gateway/config.toml` |
 | Data folder | `~/.local/share/agent-gateway` (or under `$XDG_DATA_HOME`) | `~/.local/share/mcp-gateway` |
 | Default port | `8766` | `8765` |
@@ -44,7 +44,7 @@ Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 09
 | MCP server name in clients | `agent-gateway` | `gateway` |
 | Codex key variable and file | `AGENT_GATEWAY_API_KEY`, `~/.config/agent-gateway/agent-gateway-codex.env` | `MCP_GATEWAY_API_KEY`, `~/.config/mcp-gateway/gateway-codex.env` |
 
-- Both versions name their commands `mcp-gateway` and `gw-admin`. Call each by its absolute path, such as `~/agent-gateway/.venv/bin/gw-admin`, and link neither into `~/.local/bin` while both installs exist.
+- Both versions name their commands `mcp-gateway` and `gw-admin`. Call each by its absolute path, such as `~/.agent-gateway/.venv/bin/gw-admin`, and link neither into `~/.local/bin` while both installs exist.
 
 ## Install
 
@@ -54,25 +54,25 @@ Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 09
    git clone <repository-url> ~/src/mcp-agent-gateway
    ```
 
-2. Install the production environment into `~/agent-gateway` from `app/` of the clone:
+2. Install the production environment into `~/.agent-gateway` from `app/` of the clone:
 
    ```bash
    cd ~/src/mcp-agent-gateway/app
-   UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv" uv sync --locked --no-dev --no-editable
+   UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable
    ```
 
-   Expect `~/agent-gateway/.venv/bin/mcp-gateway` and `~/agent-gateway/.venv/bin/gw-admin` to exist. `--locked` fails when `uv.lock` and `pyproject.toml` disagree; `--no-dev` skips the test packages; `--no-editable` installs every package into the environment, so it works without the clone. <https://docs.astral.sh/uv/concepts/projects/sync/>, <https://docs.astral.sh/uv/reference/environment/>
+   Expect `~/.agent-gateway/.venv/bin/mcp-gateway` and `~/.agent-gateway/.venv/bin/gw-admin` to exist. `--locked` fails when `uv.lock` and `pyproject.toml` disagree; `--no-dev` skips the test packages; `--no-editable` installs every package into the environment, so it works without the clone. <https://docs.astral.sh/uv/concepts/projects/sync/>, <https://docs.astral.sh/uv/reference/environment/>
 3. Copy the service templates and the version records into the install folder:
 
    ```bash
-   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/agent-gateway/
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.agent-gateway/
    ```
 
    `gw-admin service install` reads the templates from `service/` of the folder that holds `.venv`.
 4. Set up the host, once per folder where clients may send work:
 
    ```bash
-   ~/agent-gateway/.venv/bin/gw-admin setup --root ~/code --root ~/work
+   ~/.agent-gateway/.venv/bin/gw-admin setup --root ~/code --root ~/work
    ```
 
    It finds each CLI (the configured path, then `claude`, `codex`, `agy` on `PATH`), checks its login, runs the contract check per runtime (version, login, models, a smoke run, an interrupt, and the isolation of the gateway entries), records each result, and writes `~/.config/agent-gateway/config.toml` with mode `0600`. Expect exit code 0, one `pass <name> <version> approvals <mode>` line per working runtime, and a note on the vendors' terms. Fix each `fail <name> <reason>` line and run `setup` again. `--check` runs the checks and writes nothing. Each check spends a little model usage.
@@ -80,7 +80,7 @@ Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 09
 6. Check the installation:
 
    ```bash
-   ~/agent-gateway/.venv/bin/mcp-gateway check
+   ~/.agent-gateway/.venv/bin/mcp-gateway check
    ```
 
    Expect exit code 0, one `ok` line each for `config`, `database`, and `notify_codex`, and one line per runtime that ends with `approvals <mode>`.
@@ -88,7 +88,7 @@ Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 09
 
 End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 8 tools of `agent-gateway`.
 
-- Running `uv sync` in `~/agent-gateway` instead of `app/` of the clone fails: the vendored packages under `app/packages/` resolve only inside the clone.
+- Running `uv sync` in `~/.agent-gateway` instead of `app/` of the clone fails: the vendored packages under `app/packages/` resolve only inside the clone.
 - Keep the Mac logged in: whether a launchd agent reads Keychain logins with no console login is unverified (stack gap G4).
 
 ## Service
@@ -96,8 +96,8 @@ End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, an
 Install, replace, or remove the service with one command each, as the user who runs the gateway:
 
 ```bash
-~/agent-gateway/.venv/bin/gw-admin service install
-~/agent-gateway/.venv/bin/gw-admin service uninstall
+~/.agent-gateway/.venv/bin/gw-admin service install
+~/.agent-gateway/.venv/bin/gw-admin service uninstall
 ```
 
 - `service install` renders `service/local.agent-gateway.plist.template` (macOS) or `service/agent-gateway.service.template` (Linux) with your home folder, the install folder, and a `PATH` that holds each configured CLI's folder; writes it to `~/Library/LaunchAgents/local.agent-gateway.plist` or `~/.config/systemd/user/agent-gateway.service`; loads it; and waits up to 15 seconds for `/healthz`. Exit 0 means the service answers. An existing 1.0.0 service file is unloaded and replaced; a 0.5.0 service file has another name and is never touched.
@@ -141,9 +141,9 @@ Every client sends `Authorization: Bearer <key>`. Each connection is a new clien
 On the gateway host, in a terminal of your own, not inside a Claude Code session:
 
 ```bash
-~/agent-gateway/.venv/bin/gw-admin connect claude-code --dry-run   # print the steps, key redacted
-~/agent-gateway/.venv/bin/gw-admin connect claude-code             # key "claude-code", server "agent-gateway", user scope
-~/agent-gateway/.venv/bin/gw-admin connect codex                   # key "codex", env file + codex mcp add
+~/.agent-gateway/.venv/bin/gw-admin connect claude-code --dry-run   # print the steps, key redacted
+~/.agent-gateway/.venv/bin/gw-admin connect claude-code             # key "claude-code", server "agent-gateway", user scope
+~/.agent-gateway/.venv/bin/gw-admin connect codex                   # key "codex", env file + codex mcp add
 ```
 
 - Claude Code: the command runs `claude mcp get agent-gateway` first and stops on an existing entry, then `claude mcp add-json --scope user agent-gateway -` with the JSON on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
@@ -158,7 +158,7 @@ On the gateway host, in a terminal of your own, not inside a Claude Code session
 
 claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that the host's own front proxy serves ([Reach beyond the host](#reach-beyond-the-host)).
 
-1. On the gateway host, in a terminal, run `~/agent-gateway/.venv/bin/gw-admin connect claude-ai --url https://<public host>/mcp`. It refuses a missing URL, `http://`, `127.0.0.1`, and `localhost`, and prints the form values: name `agent-gateway`, the URL, authentication "Static headers", header `Authorization`, value `Bearer <key>`.
+1. On the gateway host, in a terminal, run `~/.agent-gateway/.venv/bin/gw-admin connect claude-ai --url https://<public host>/mcp`. It refuses a missing URL, `http://`, `127.0.0.1`, and `localhost`, and prints the form values: name `agent-gateway`, the URL, authentication "Static headers", header `Authorization`, value `Bearer <key>`.
 2. In claude.ai, add a custom connector with those values, then clear the key from the terminal scrollback.
 3. Open a chat, enable the connector, and ask it to list its tools. Expect the 8 tools.
 
@@ -168,7 +168,7 @@ claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that t
 
 ### Manual entries
 
-For other clients, other scopes, and other machines. Create a key with `~/agent-gateway/.venv/bin/gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once; add `--scopes read` for a read-only client or `--tools full` for the 12 tools. Supply the key in the variable `GW_API_KEY`, never as a literal value in a committed file.
+For other clients, other scopes, and other machines. Create a key with `~/.agent-gateway/.venv/bin/gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once; add `--scopes read` for a read-only client or `--tools full` for the 12 tools. Supply the key in the variable `GW_API_KEY`, never as a literal value in a committed file.
 
 - Claude Code: `claude mcp add --transport http --scope user agent-gateway http://127.0.0.1:8766/mcp --header 'Authorization: Bearer ${GW_API_KEY}'`, or an entry with `"type": "http"`, the URL, and `"headers": {"Authorization": "Bearer ${GW_API_KEY}"}` in a project's `.mcp.json`. Whether `claude mcp add --header` expands `${VAR}` at add time is unverified; confirm with `claude mcp get agent-gateway`.
 - Codex: a table `[mcp_servers.agent-gateway]` with `url = "http://127.0.0.1:8766/mcp"` and `bearer_token_env_var = "GW_API_KEY"` in `~/.codex/config.toml`. Name the entry `agent-gateway` and keep it out of project `.codex/config.toml` files, so Codex workers turn it off and never hold its key.
@@ -183,13 +183,13 @@ Claude Code and the Antigravity CLI update themselves by default, and a new CLI 
 1. See each CLI's version and contract state: call the `runtimes` tool from a client, or run:
 
    ```bash
-   ~/agent-gateway/.venv/bin/gw-admin runtimes check all
+   ~/.agent-gateway/.venv/bin/gw-admin runtimes check all
    ```
 
 2. Update one runtime or all, as the user who owns the gateway, never as root:
 
    ```bash
-   ~/agent-gateway/.venv/bin/gw-admin runtimes update all
+   ~/.agent-gateway/.venv/bin/gw-admin runtimes update all
    ```
 
    For each runtime it refuses new jobs (`runtime_updating`), waits up to `--timeout` seconds (default 600) for running jobs (`--force` stops them), prints and runs the vendor's update command for the detected install method, and runs the contract check. When the install method is unknown, it prints the vendor's commands and runs nothing: run the one that fits your install, or pass `--method <method>`.
@@ -202,26 +202,36 @@ End state: `gw-admin runtimes check all` exits 0, and `runtimes` shows `contract
 
 ## Upgrade and rollback
 
-Upgrade a 1.0.x install to a later 1.x version. A 0.x install is never upgraded; see [Move from 0.5.0](#move-from-050).
+Upgrade a 1.0.x install to a later 1.x version. An install still in `~/agent-gateway` moves first: see [Move the install folder](#move-the-install-folder-to-agent-gateway). A 0.x install is never upgraded; see [Move from 0.5.0](#move-from-050).
 
-1. Pause and wait for running jobs when they matter: `~/agent-gateway/.venv/bin/gw-admin pause`, then `gw-admin status`. A restart fails every running job with `gateway_restart`.
+1. Pause and wait for running jobs when they matter: `~/.agent-gateway/.venv/bin/gw-admin pause`, then `gw-admin status`. A restart fails every running job with `gateway_restart`.
 2. Update the clone: `git -C ~/src/mcp-agent-gateway pull`, or check out the release tag.
 3. Sync with a reinstall of the 8 local packages, because their version stays the same between builds and a plain sync keeps the installed code:
 
    ```bash
    cd ~/src/mcp-agent-gateway/app
-   UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv" uv sync --locked --no-dev --no-editable \
+   UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable \
      --reinstall-package mcp-gateway --reinstall-package gw-jobs --reinstall-package gw-store \
      --reinstall-package gw-auth --reinstall-package gw-tooling --reinstall-package gw-runtime-claude \
      --reinstall-package gw-runtime-codex --reinstall-package gw-runtime-antigravity
-   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/agent-gateway/
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.agent-gateway/
    ```
 
-4. Run `~/agent-gateway/.venv/bin/mcp-gateway check`; expect exit code 0.
+4. Run `~/.agent-gateway/.venv/bin/mcp-gateway check`; expect exit code 0.
 5. Restart: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux. A new migration runs at start, after a `gateway-pre-migrate-*.db` backup in the data folder.
 6. Run `gw-admin resume` if you paused in step 1.
 
 - Roll back by checking out the previous tag in the clone and repeating steps 3 to 5. A database already migrated forward stays at its version; when the older code cannot open it, stop the service and restore the `gateway-pre-migrate-*.db` backup (unverified: no test covers a rollback across a migration). <https://docs.astral.sh/uv/concepts/projects/sync/>
+
+### Move the install folder to ~/.agent-gateway
+
+Earlier 1.0.0 builds installed into `~/agent-gateway`; the install folder is now the hidden `~/.agent-gateway`. A virtual environment cannot be moved, so install again and point the service at the new folder. The configuration, the data folder, the keys, and the client entries stay as they are.
+
+1. Pause and wait for running jobs when they matter: `~/agent-gateway/.venv/bin/gw-admin pause`.
+2. Do steps 2 and 3 of [Install](#install) into `~/.agent-gateway`.
+3. Run `~/.agent-gateway/.venv/bin/gw-admin service install`: it replaces the service file with one that runs from the new folder, and waits for `/healthz`.
+4. Run `~/.agent-gateway/.venv/bin/gw-admin resume` if you paused, then `gw-admin status`.
+5. Remove the old folder: `rm -rf ~/agent-gateway`.
 
 ## Move from 0.5.0
 

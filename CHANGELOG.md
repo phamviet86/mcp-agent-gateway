@@ -7,6 +7,11 @@ Each release of `mcp-gateway` and the packages in `app/packages/`. Record change
 ### Features
 
 - `public_path` in the configuration file: a second endpoint path beside `/mcp`, such as `/agents`, for a tunnel or reverse proxy that shares one host name between services by path. Default empty: only `/mcp` is served, as before. This is a change of this repository; blueprint 1.0.0 does not have it.
+- Team folders: a new session called without `cwd` works in its team's folder, `<workspaces root>/<team label>`, so the workers of one team share files. The `[workspaces]` table sets `enabled` (default `true`), `root` (default `agent-gateway-workspaces` in the first allowed root), and `idle_days` (default 7). The hourly cleanup deletes a team folder after that many idle days and archives its sessions; `gw-admin teams clean` runs it by hand. `catalog` reports `workspace_root`, and workers in a team folder get instructions about it. A team keeps working where its newest client-opened session works: name a project `cwd` to move the team there, and name its team folder to move it back. A call without `cwd` used to fail with `invalid_argument`. This is a change of this repository.
+
+### Breaking changes
+
+- Install folder `~/.agent-gateway` (hidden) in place of `~/agent-gateway`. Move an existing install as [deployment/README.md](deployment/README.md#move-the-install-folder-to-agent-gateway) shows.
 
 ### Documentation
 

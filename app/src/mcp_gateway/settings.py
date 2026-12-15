@@ -19,7 +19,7 @@ REGISTRY = {
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
 TOP_KEYS = {"port", "public_hostname", "public_path", "allowed_origins", "allowed_roots", "data_dir",
-            "keepalive_s", "limits", "results", "runtimes", "notify_codex", "peers"}
+            "keepalive_s", "limits", "results", "runtimes", "notify_codex", "peers", "workspaces"}
 # Contract 0903 version 6 (stack 1.0.0): the team limits of contract 0203 replace the 0.5.0 delegation limits.
 LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeout_s": 3600, "chain_budget_s": 7200,
                   "max_running": 4, "calls_per_min": 60, "assign_per_min": 10}
@@ -28,6 +28,11 @@ OLD_LIMITS = {"depth": "peer_jobs_per_hour (peers run at level 1)", "fanout": "p
               "concurrent_per_root": "concurrent_per_team", "root_budget_s": "chain_budget_s"}
 RESULT_DEFAULTS = {"ttl_s": 604800, "poll_interval_ms": 10000, "audit_retention_days": 90}
 RUNTIME_KEYS = {"enabled", "cli", "approvals"}
+# [workspaces]: one shared folder per team under `root`, the cwd of a new session that names none, removed after
+# `idle_days` without activity (0 keeps it). The default root is a folder of the first allowed root.
+WORKSPACE_KEYS = {"enabled", "root", "idle_days"}
+WORKSPACE_DIR = "agent-gateway-workspaces"
+DEFAULT_IDLE_DAYS = 7
 # Contract 0903 version 7 (ADR 0024): keys of the [runtimes] table itself, beside the [runtimes.<name>] tables.
 RUNTIMES_TABLE_KEYS = {"daily_check"}
 # Removed in 0.3.0 (stack decision 11): sandbox and network belong to each runtime CLI's own config.
@@ -77,6 +82,8 @@ class Settings:
     peers_enabled: bool = True  # [peers].enabled: false gives no worker a capability token (version 4)
     public_path: str = ""       # a second endpoint path beside /mcp, for a front proxy that routes by path
     daily_check: bool = False   # [runtimes].daily_check: one contract check per runtime a day (ADR 0024)
+    workspace_root: str | None = None   # [workspaces]: the folder that holds one folder per team; None when off
+    workspace_idle_s: int = DEFAULT_IDLE_DAYS * 86400   # 0: team folders are never removed
 
     @property
     def config_dir(self) -> Path:
@@ -197,6 +204,8 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     limits = {k: _int(limits_raw.get(k, v), f"limits.{k}", 1) for k, v in LIMIT_DEFAULTS.items()}
     results_raw = _table(raw, "results", set(RESULT_DEFAULTS))
     results = {k: _int(results_raw.get(k, v), f"results.{k}", 1) for k, v in RESULT_DEFAULTS.items()}
+    workspace_root, workspace_idle_s = parse_workspaces(_table(raw, "workspaces", WORKSPACE_KEYS), resolved,
+                                                        data_dir, path.parent)
     runtimes_raw = raw.get("runtimes", {})
     if not isinstance(runtimes_raw, dict) or not runtimes_raw:
         raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
@@ -237,7 +246,41 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     return Settings(path=path, port=port, public_hostname=public_hostname.lower(), allowed_origins=tuple(origins),
                     allowed_roots=tuple(resolved), data_dir=data_dir, keepalive_s=keepalive, limits=limits,
                     results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex,
-                    peers_enabled=peers_enabled, public_path=public_path, daily_check=daily_check)
+                    peers_enabled=peers_enabled, public_path=public_path, daily_check=daily_check,
+                    workspace_root=workspace_root, workspace_idle_s=workspace_idle_s)
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def parse_workspaces(table: dict[str, Any], roots: list[str], data_dir: Path, config_dir: Path
+                     ) -> tuple[str | None, int]:
+    """Validate `[workspaces]`; return the resolved root (None when off) and the idle time in seconds.
+
+    The root must lie strictly inside one allowed root, so a team folder passes the cwd rules and the cleanup
+    never scans an allowed root itself, and must not overlap the gateway's data or configuration folder.
+    """
+    enabled = table.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError("workspaces.enabled", "must be true or false")
+    idle_days = _int(table.get("idle_days", DEFAULT_IDLE_DAYS), "workspaces.idle_days", 0)
+    root_value = table.get("root", "")
+    if not isinstance(root_value, str):
+        raise ConfigError("workspaces.root", "must be a string")
+    if root_value and not os.path.isabs(root_value):
+        raise ConfigError("workspaces.root", "must be an absolute path or empty")
+    if not enabled:
+        return None, idle_days * 86400
+    root = os.path.realpath(root_value or os.path.join(roots[0], WORKSPACE_DIR))
+    if not any(_inside(root, r) and root != r for r in roots):
+        raise ConfigError("workspaces.root", f"{root} must be a folder inside one of allowed_roots, not a root itself")
+    for gateway_dir in (os.path.realpath(data_dir), os.path.realpath(config_dir)):
+        if _inside(root, gateway_dir) or _inside(gateway_dir, root):
+            raise ConfigError("workspaces.root", f"{root} overlaps the gateway's own folder {gateway_dir}")
+    if os.path.exists(root) and not os.path.isdir(root):
+        raise ConfigError("workspaces.root", f"{root} exists and is not a directory")
+    return root, idle_days * 86400
 
 
 def public_url_ok(url: str) -> bool:

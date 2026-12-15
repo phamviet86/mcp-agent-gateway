@@ -357,7 +357,8 @@ class ToolLayer:
         self._note_catalog(catalog)
         runtimes = catalog["runtimes"]
         return {"runtimes": runtimes, "limits": catalog["limits"], "peers": catalog["peers"],
-                "allowed_roots": catalog["allowed_roots"], "revision": ctx.revision, "tasks": True,
+                "allowed_roots": catalog["allowed_roots"], "workspace_root": catalog.get("workspace_root"),
+                "revision": ctx.revision, "tasks": True,
                 "paused": catalog["paused"], "warnings": catalog["warnings"]}
 
     async def t_runtimes(self, ctx: CallContext, caller: Caller, args: dict[str, Any]) -> Any:

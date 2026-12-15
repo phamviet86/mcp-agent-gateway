@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Find the symptom, then apply the fix. Install and service problems are also covered step by step in [deployment/README.md](../deployment/README.md); tool error codes are listed in [tools.md](tools.md#error-codes). Commands below are short for `~/agent-gateway/.venv/bin/<command>`.
+Find the symptom, then apply the fix. Install and service problems are also covered step by step in [deployment/README.md](../deployment/README.md); tool error codes are listed in [tools.md](tools.md#error-codes). Commands below are short for `~/.agent-gateway/.venv/bin/<command>`.
 
 ## Contents
 
@@ -16,7 +16,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `uv sync --locked` fails to find a `gw-*` package | The sync ran in `~/agent-gateway` instead of `app/` of the clone; the vendored packages resolve only inside the clone | Run the sync in `app/` of the clone with `UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv"` |
+| `uv sync --locked` fails to find a `gw-*` package | The sync ran in `~/.agent-gateway` instead of `app/` of the clone; the vendored packages resolve only inside the clone | Run the sync in `app/` of the clone with `UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv"` |
 | `uv sync --locked` says the lockfile needs to be updated | `uv.lock` and `pyproject.toml` disagree | Fix it in the repository, never on the host |
 | After an upgrade, the gateway still runs the old code | A plain `uv sync` keeps the local packages, whose version stays 1.0.0 | Sync again with `--reinstall-package` for the 8 local packages ([deployment/README.md](../deployment/README.md#upgrade-and-rollback)) |
 | `gw-admin setup` prints `error: no configuration file at <path>; pass --root <folder> for the first setup` | First setup without `--root` | Pass `--root <folder>` once per allowed root |
@@ -31,7 +31,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `gw-admin service install` prints `error: template ... not found` | `service/` was not copied into `~/agent-gateway` | Copy `service/` from `app/` of the clone into `~/agent-gateway`, then run `service install` again |
+| `gw-admin service install` prints `error: template ... not found` | `service/` was not copied into `~/.agent-gateway` | Copy `service/` from `app/` of the clone into `~/.agent-gateway`, then run `service install` again |
 | `gw-admin service install` prints `error: /healthz did not answer 200 within 15 s; log: <path>` | The gateway did not start; the log names the cause | Read the log; a port in use means another program holds `port`, such as a 0.5.0 gateway when `port` is 8765. Set a free `port` and run `service install` again |
 | `linger is off: run loginctl enable-linger <user> once` | Linux user units stop at logout without linger | Run the printed command once |
 | A runtime works in a terminal but fails under launchd or systemd | A service runs no login shell, so `PATH` lacks a folder the CLI needs, such as the folder of `node` | Run `gw-admin service install` again, which puts each configured CLI's folder on `PATH`; add any other folder to the service file by hand |

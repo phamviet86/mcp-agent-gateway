@@ -11,12 +11,14 @@ TEAM_LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "chai
 
 def worker_instructions(background: bool, peers: bool, *, limits: Mapping[str, int] | None = None,
                         label: str | None = None, team: str | None = None,
-                        runtimes: Sequence[str] = ("claude", "codex", "antigravity")) -> str:
+                        runtimes: Sequence[str] = ("claude", "codex", "antigravity"),
+                        team_folder: bool = False) -> str:
     """The worker instructions of contract 0607, parts 1 to 6 in order.
 
     `background` is the runtime's `background` capability; `peers` says whether the job has the gateway entry
     (`spec.mcp` set). `limits` gives the configured team limits; `label` and `team` name the job and its team
-    so the worker knows its place as a team member.
+    so the worker knows its place as a team member. `team_folder` says the working folder is the team's shared
+    folder under `[workspaces].root`, which the gateway removes after the team goes idle.
     """
     parts = [
         # 1. folder rule (ADR 0013)
@@ -26,6 +28,14 @@ def worker_instructions(background: bool, peers: bool, *, limits: Mapping[str, i
         f"If you cannot go on without an answer, end your final message with the heading '{QUESTION_HEADING}' and "
         "one question per list item.",
     ]
+    if team_folder:
+        # 1a. the team's shared folder ([workspaces])
+        where = f" of team {team}" if team else ""
+        parts.insert(1, f"Your working folder is the shared folder{where}: every worker of the team reads and "
+                        "writes here, so read the files your teammates made when the task builds on them, and "
+                        "write the files you produce here, not in a temporary folder. Name each file you made, "
+                        "by its path relative to this folder, in your final answer. The gateway deletes this "
+                        "folder some days after the team's last job, so it is not long-term storage.")
     # 3. background work (stack decision 15)
     if background:
         parts.append("You may run native subagents and shell commands in the foreground or in the background; the "

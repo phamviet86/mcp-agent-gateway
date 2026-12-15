@@ -3,7 +3,7 @@
 An MCP server for one person that lets Claude Code, Codex, or any MCP client open a team per session and hand background coding jobs to the `claude`, `codex`, and `agy` CLIs of one host, whose workers call each other as peers.
 
 - 8 MCP tools for a client: one per runtime (`claude`, `codex`, `antigravity`), `wait`, `status`, `stop`, `reply`, and `runtimes`. Keys created with `--tools full` get the 12 tools of 0.5.0 instead.
-- Every job runs in the background, natively with the CLI's own login, in a folder you choose under `allowed_roots`, and keeps its vendor session for follow-ups.
+- Every job runs in the background, natively with the CLI's own login, in its team's shared folder or a folder you choose under `allowed_roots`, and keeps its vendor session for follow-ups.
 - Each client session is a team; a worker can start a peer of another runtime in its team through the gateway, within team limits.
 - The gateway checks each CLI against its contract before the first job on a new version; `gw-admin runtimes update` updates the CLIs safely.
 - One command each to set up the host (`gw-admin setup`), install the service (`gw-admin service install`), and connect Claude Code or Codex (`gw-admin connect`).
@@ -18,39 +18,39 @@ An MCP server for one person that lets Claude Code, Codex, or any MCP client ope
 
 ## Install
 
-Install into `~/agent-gateway` from a clone. Keep the clone and `~/agent-gateway` outside every folder you will list in `allowed_roots`.
+Install into `~/.agent-gateway` from a clone. Keep the clone and `~/.agent-gateway` outside every folder you will list in `allowed_roots`.
 
 ```bash
 git clone <repository-url> ~/src/mcp-agent-gateway
 cd ~/src/mcp-agent-gateway/app
-UV_PROJECT_ENVIRONMENT="$HOME/agent-gateway/.venv" uv sync --locked --no-dev --no-editable
-cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/agent-gateway/
+UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable
+cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.agent-gateway/
 ```
 
-Expect `~/agent-gateway/.venv/bin/mcp-gateway` and `~/agent-gateway/.venv/bin/gw-admin` to exist. Run the sync in `app/` of the clone, not in `~/agent-gateway`: the vendored packages resolve only inside the clone. While a 0.5.0 gateway is installed, call every command by its absolute path, because both versions name them `mcp-gateway` and `gw-admin`.
+Expect `~/.agent-gateway/.venv/bin/mcp-gateway` and `~/.agent-gateway/.venv/bin/gw-admin` to exist. Run the sync in `app/` of the clone, not in `~/.agent-gateway`: the vendored packages resolve only inside the clone. While a 0.5.0 gateway is installed, call every command by its absolute path, because both versions name them `mcp-gateway` and `gw-admin`.
 
 ## Quick start
 
 1. Set up the host for each folder where jobs may run. The command finds each CLI, checks its login, runs a short contract check per runtime (it spends a little model usage), and writes `~/.config/agent-gateway/config.toml`:
 
    ```bash
-   ~/agent-gateway/.venv/bin/gw-admin setup --root ~/code
+   ~/.agent-gateway/.venv/bin/gw-admin setup --root ~/code
    ```
 
    Expect exit code 0 and one `pass <name> <version> approvals auto` line per working runtime.
 2. Check, then install and start the service (launchd on macOS, systemd user unit on Linux):
 
    ```bash
-   ~/agent-gateway/.venv/bin/mcp-gateway check
-   ~/agent-gateway/.venv/bin/gw-admin service install
+   ~/.agent-gateway/.venv/bin/mcp-gateway check
+   ~/.agent-gateway/.venv/bin/gw-admin service install
    ```
 
    Expect `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`.
 3. In a terminal of your own, not one inside a Claude Code session, connect Claude Code and Codex. Each command creates its own key and adds the server `agent-gateway`; the key is never printed:
 
    ```bash
-   ~/agent-gateway/.venv/bin/gw-admin connect claude-code
-   ~/agent-gateway/.venv/bin/gw-admin connect codex
+   ~/.agent-gateway/.venv/bin/gw-admin connect claude-code
+   ~/.agent-gateway/.venv/bin/gw-admin connect codex
    ```
 
 4. For Codex, add the profile line that `connect codex` prints to your shell profile and start Codex from a new shell; Codex reads the key from `AGENT_GATEWAY_API_KEY`.
@@ -91,6 +91,7 @@ Show the agent-gateway status of my current team. If a job needs input, show me 
 `gw-admin setup` writes `~/.config/agent-gateway/config.toml` (or `$XDG_CONFIG_HOME/agent-gateway/config.toml`, or the path in `GW_CONFIG`). The settings most readers change:
 
 - `allowed_roots`: the folders where jobs may run; `setup --root` replaces the list.
+- `[workspaces]`: each team's shared folder, used when a new session has no `cwd` and the team never named one; by default `agent-gateway-workspaces/<team>` in the first allowed root, deleted 7 days after the team's last job ([docs/usage.md](docs/usage.md#team-folders)).
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
 - `port`: 8766 by default; the listener is always `127.0.0.1`.
 

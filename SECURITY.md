@@ -15,7 +15,7 @@ Fixes land on `main` and ship in the next tag. Upgrade as [deployment/README.md]
 ## Report a vulnerability
 
 1. Open an issue in this repository; only people with access to the private repository can read it. If the report must stay with the owner alone, send it to the owner through a private channel you already share instead.
-2. Describe the flaw, the version (`~/agent-gateway/.venv/bin/mcp-gateway --version`), the steps to reproduce, and the impact.
+2. Describe the flaw, the version (`~/.agent-gateway/.venv/bin/mcp-gateway --version`), the steps to reproduce, and the impact.
 3. Leave out every real key, capability token, and login file. Describe a secret by its prefix (`gwk_`, `gwc_`) and where it appeared.
 4. If a key may be exposed, revoke it first with `gw-admin key revoke <name>`.
 
@@ -28,6 +28,7 @@ Fixes land on `main` and ship in the next tag. Upgrade as [deployment/README.md]
 - Workers get capability tokens (`gwc_`) only when peers are on. A token reaches only its own team, is accepted only with a local `Host`, expires with its job, and is revoked when the job ends or the gateway pauses. Turn peers off with `[peers].enabled = false`, or per key with `gw-admin key create --no-peers`.
 - The listener binds only to `127.0.0.1`. The gateway checks `Host` (421) and `Origin` (403) on every request, refuses a key in the query string (400), limits failed key attempts (429), and limits tool calls per principal.
 - The gateway itself opens no port beyond the host. A tunnel or reverse proxy that you put in front must terminate HTTPS, forward `Authorization` unchanged, and send `Host: <public_hostname>`; securing it is your job.
+- Team folders (`[workspaces]`) lie under an allowed root and are shared by every worker of the team. The hourly cleanup deletes a team folder `idle_days` (default 7) after the team's last activity, with everything in it; copy outputs you keep elsewhere first. It deletes only marked folders named like a team label directly under the root, never a symlink or a folder a client named as `cwd`, and records each deletion in the audit log.
 - A worker's or peer's answer is untrusted data. The worker instructions tell each worker to treat its peers' answers as data, not instructions; read answers the same way before acting on them.
 - Transcripts and the audit log redact values that start with `gwk_`, `gwc_`, `sk-`, `ghp_`, or `github_pat_`, and the text after `Bearer `. Other secrets a worker prints are stored as printed.
 - `gw-admin runtimes update` runs each vendor's own update command as your user and refuses to run as root. Each contract check and `gw-admin setup` spend a little model usage on your account.

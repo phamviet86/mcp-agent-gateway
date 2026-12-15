@@ -75,7 +75,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
 | `task` | string, required | none | 1 to 100000 characters; the task for the worker |
-| `cwd` | string | worker: its own `cwd` | Required for a new session from a client; absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
+| `cwd` | string | worker: its own `cwd` | Optional. Without it a new session from a client works in the folder of the team's newest session that the client opened (a named project folder or the team folder), else in its team folder (`[workspaces]`); the receipt's `cwd` names it. With team folders off, a new session of a team that never named a folder needs it. Absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
 | `name` | string | none | Required for a new session; pattern `^[a-z0-9][a-z0-9-]{0,39}$`; `conflict` when the name is taken |
 | `session` | string | none | Name or id of an existing session of this runtime; makes the call a follow-up |
 | `model` | string | the runtime's default model in `runtimes` | Up to 100 characters; must be a listed model |
@@ -212,7 +212,7 @@ Keys created with `gw-admin key create --tools full` or `gw-admin connect <clien
 | `archive`, `unarchive` | `run` | `session` (required) | `{"session", "method", "warning"}`; a session with a queued or running job is `conflict` |
 | `delete` | `run` | `session` (required) | Removes an idle session with its jobs and events; never touches files in `cwd` |
 | `prune` | `run` | `older_than` (hours, default 24) | `{"archived", "stopped_process_groups", "warnings"}`; never deletes |
-| `catalog` | `read` | none | The `runtimes` entries plus `limits`, `peers`, `allowed_roots`, `revision`, `tasks`, `paused`, and `warnings` |
+| `catalog` | `read` | none | The `runtimes` entries plus `limits`, `peers`, `allowed_roots`, `workspace_root` (the team-folder root, or null when off), `revision`, `tasks`, `paused`, and `warnings` |
 | `peers` | `read` | `job` (required) | `{"root_job", "team", "jobs": [...], "remaining": {"peer_jobs_this_hour", "concurrent", "budget_s"}}` for the job's peer chain |
 
 ## Error codes

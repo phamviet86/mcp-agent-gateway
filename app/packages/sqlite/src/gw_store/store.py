@@ -111,6 +111,12 @@ def migration_files(directory: Path | None = None) -> list[tuple[int, str, str]]
     return out
 
 
+def _like_prefix(path: str) -> str:
+    """A LIKE pattern for every path below `path`, with `%`, `_`, and the escape character escaped."""
+    escaped = path.rstrip("/").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped + "/%"
+
+
 def _decode(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
@@ -536,11 +542,7 @@ class Store:
         """
         with self.transaction() as db:
             if new_team_key is not None:
-                team_number = int(db.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM teams WHERE key_id = ?",
-                                             (new_team_key,)).fetchone()[0])
-                cur = db.execute("INSERT INTO teams (principal, key_id, number, created_at) VALUES (?, ?, ?, ?)",
-                                 (job["principal"], new_team_key, team_number, job["created_at"]))
-                job["team_id"] = int(cur.lastrowid or 0)
+                job["team_id"] = self._open_team(db, job["principal"], new_team_key, job["created_at"])
             if job.get("team_id") is None:
                 raise ValueError("every job belongs to a team: give team_id or new_team_key")
             row = db.execute("UPDATE teams SET last_job_number = last_job_number + 1 WHERE id = ? "
@@ -582,6 +584,61 @@ class Store:
         return self._q("SELECT * FROM jobs WHERE started_by = ? ORDER BY created_at, rowid", (job_id,))
 
     # ---- teams --------------------------------------------------------------------------------
+
+    @staticmethod
+    def _open_team(db: sqlite3.Connection, principal: str, key_id: str, created_at: float) -> int:
+        """Insert a team of `key_id` with the key's next number, from 1; return its id."""
+        team_number = int(db.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM teams WHERE key_id = ?",
+                                     (key_id,)).fetchone()[0])
+        cur = db.execute("INSERT INTO teams (principal, key_id, number, created_at) VALUES (?, ?, ?, ?)",
+                         (principal, key_id, team_number, created_at))
+        return int(cur.lastrowid or 0)
+
+    def open_team(self, principal: str, key_id: str, created_at: float) -> int:
+        """Open a team before its first job, so the engine knows its label (the team folder) first."""
+        with self.transaction() as db:
+            return self._open_team(db, principal, key_id, created_at)
+
+    def team_by_numbers(self, client_number: int, team_number: int) -> dict[str, Any] | None:
+        """The team labelled `<client_number>.<team_number>`, whichever key opened it."""
+        row = self._one("SELECT t.*, k.number AS client_number FROM teams t JOIN api_keys k ON k.key_id = t.key_id "
+                        "WHERE k.number = ? AND t.number = ?", (client_number, team_number))
+        if row is not None:
+            row["label"] = f"{client_number}.{team_number}"
+        return row
+
+    def team_activity(self, team_id: int, cwd: str) -> tuple[int, float]:
+        """(queued plus running jobs, newest activity) of a team and of the sessions working in `cwd`.
+
+        The newest activity is the latest of the team's creation, its jobs' timestamps, and the `last_activity`
+        of every session whose cwd is `cwd` or a folder below it.
+        """
+        team = self._one("SELECT created_at FROM teams WHERE id = ?", (team_id,))
+        jobs = self._one("SELECT COUNT(CASE WHEN state IN ('queued', 'running') THEN 1 END) AS active, "
+                         "MAX(MAX(created_at, COALESCE(started_at, 0), COALESCE(finished_at, 0), "
+                         "COALESCE(last_runtime_event_at, 0))) AS last FROM jobs WHERE team_id = ?", (team_id,))
+        sessions = self._one("SELECT MAX(last_activity) AS last FROM sessions WHERE cwd = ? OR cwd LIKE ? ESCAPE '\\'",
+                             (cwd, _like_prefix(cwd)))
+        stamps = [float(v) for v in ((team or {}).get("created_at"), (jobs or {}).get("last"),
+                                     (sessions or {}).get("last")) if v is not None]
+        return int((jobs or {}).get("active") or 0), max(stamps, default=0.0)
+
+    def team_current_cwd(self, team_id: int) -> str | None:
+        """The team's current folder: the cwd of the newest session that the team's client opened.
+
+        Sessions count by their creation, through their client jobs (no `started_by`); peers' sessions do not
+        count. None for a team without such a session.
+        """
+        row = self._one("SELECT s.cwd FROM sessions s JOIN jobs j ON j.session = s.id WHERE j.team_id = ? "
+                        "AND j.started_by IS NULL ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1", (team_id,))
+        return str(row["cwd"]) if row else None
+
+    def archive_sessions_under(self, cwd: str) -> list[str]:
+        """Archive every session whose cwd is `cwd` or a folder below it; return their ids."""
+        with self.transaction() as db:
+            rows = db.execute("UPDATE sessions SET archived = 1 WHERE archived = 0 AND (cwd = ? OR cwd LIKE ? "
+                              "ESCAPE '\\') RETURNING id", (cwd, _like_prefix(cwd))).fetchall()
+        return [str(r[0]) for r in rows]
 
     def team(self, team_id: int) -> dict[str, Any] | None:
         """The team row with its client number and its label `<client>.<team>`."""

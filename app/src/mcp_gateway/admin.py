@@ -20,6 +20,8 @@ import time
 from typing import Any, TextIO
 
 from gw_auth.admin import add_key_parser, run_key_command
+from gw_jobs.workspaces import LABEL_DIR
+from gw_jobs.workspaces import clean as clean_workspaces
 from gw_store import Store, iso
 
 from mcp_gateway.clock import Clock
@@ -125,6 +127,40 @@ def principal_command(store: Store, command: str, principal: str, out: TextIO, e
     return EXIT_OK
 
 
+def teams_clean(store: Store, settings: Any, args: argparse.Namespace, out: TextIO, err: TextIO,
+                now: float) -> int:
+    """`gw-admin teams clean`: remove idle team folders now, as the gateway's hourly pass does.
+
+    `--idle-days` overrides `[workspaces].idle_days` for this run; `--team` limits it to one team; `--force`
+    removes the folder whatever its idle time, never while the team has a queued or running job.
+    """
+    root = settings.workspace_root
+    if root is None:
+        print("team folders are off ([workspaces].enabled = false)", file=err)
+        return EXIT_USAGE
+    if args.team is not None and not LABEL_DIR.match(args.team):
+        print(f"--team must be a team label such as 1.3, not {args.team}", file=err)
+        return EXIT_USAGE
+    idle_s = settings.workspace_idle_s if args.idle_days is None else args.idle_days * 86400
+    results = clean_workspaces(store, root, now, idle_s, team=args.team, force=args.force, dry_run=args.dry_run)
+    for result in results:
+        if result.removed:
+            _audit(store, "admin:workspace-clean", "ok", result.team, result.as_dict())
+    if args.json:
+        print(json.dumps({"root": root, "teams": [r.as_dict() for r in results]}, indent=2), file=out)
+    else:
+        print(f"team folders under {root}", file=out)
+        for r in results:
+            idle = "" if r.idle_s is None else f", idle {r.idle_s / 86400:.1f} days"
+            print(f"  {'removed' if r.removed else 'kept'} {r.team}: {r.reason}{idle}", file=out)
+        if not results:
+            print("  none", file=out)
+    if args.team is not None and not results:
+        print(f"no team folder {args.team} under {root}", file=err)
+        return EXIT_NO_MATCH
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gw-admin", description="Operator commands of the MCP agent gateway")
     parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG or the XDG path)")
@@ -139,6 +175,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("resume", help="accept write tools again")
     st = sub.add_parser("status", help="paused flag, running jobs, runtime probes")
     st.add_argument("--json", action="store_true")
+    teams = sub.add_parser("teams", help="team folders under [workspaces].root")
+    teams_sub = teams.add_subparsers(dest="teams_command", required=True)
+    tc = teams_sub.add_parser("clean", help="remove the folders of idle teams now")
+    tc.add_argument("--team", help="only this team label, such as 1.3")
+    tc.add_argument("--idle-days", type=int, help="idle days before removal for this run (default: idle_days)")
+    tc.add_argument("--force", action="store_true", help="remove whatever the idle time; never a busy team")
+    tc.add_argument("--dry-run", action="store_true", help="report what would be removed, remove nothing")
+    tc.add_argument("--json", action="store_true")
     pr = sub.add_parser("principal", help="disable or enable a principal")
     pr.add_argument("action", choices=["disable", "enable"])
     pr.add_argument("principal")
@@ -175,6 +219,8 @@ def main(argv: list[str] | None = None, out: TextIO = sys.stdout, err: TextIO = 
             return resume(store, out)
         if args.command == "status":
             return status(store, settings, args.json, out)
+        if args.command == "teams":
+            return teams_clean(store, settings, args, out, err, clock())
         return principal_command(store, args.action, args.principal, out, err)
     finally:
         store.close()

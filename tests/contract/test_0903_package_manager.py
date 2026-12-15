@@ -15,6 +15,7 @@ import json
 import os
 import plistlib
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -31,7 +32,7 @@ from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, ROOT, WORK, Ga
 
 PROD_VENV = Path(os.environ.get("GW_PROD_VENV", "/opt/prod-venv"))
 TESTER_HOME = "/home/tester"
-PROJECT_DIR = f"{TESTER_HOME}/agent-gateway"  # the install folder that holds .venv (contract 0903, Install identity)
+PROJECT_DIR = f"{TESTER_HOME}/.agent-gateway"  # the install folder that holds .venv (contract 0903, Install identity)
 KEY_SHAPED = re.compile(r"gwk_[0-9a-f]{8}_|gwc_[0-9a-f]{8}_|sk-[A-Za-z0-9]{16,}|[A-Za-z0-9+_-]{40,}")
 DEV_ONLY = ("pytest", "pytest-asyncio", "pytest-timeout", "mypy", "pglast", "gw-testkit")
 
@@ -703,3 +704,21 @@ def test_t0903_24_runtimes_update_refusals(gateway_factory, monkeypatch: pytest.
         store.close()
     audit = gw.query("SELECT outcome FROM audit WHERE action = 'admin:runtimes-update' ORDER BY id")
     assert [r["outcome"] for r in audit] == ["invalid_argument", "skipped"]
+
+
+@pytest.mark.integration
+def test_t0903_25_workspaces_config(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    data_dir = WORK / f"gwdata-{secrets.token_hex(3)}"
+    cases = [
+        ({"workspaces": {"enabled": "yes"}}, "workspaces.enabled"),
+        ({"workspaces": {"idle_days": -1}}, "workspaces.idle_days"),
+        ({"workspaces": {"root": "teams"}}, "workspaces.root"),
+        ({"workspaces": {"root": "/tmp/gw-teams"}}, "workspaces.root"),
+        ({"workspaces": {"root": str(WORK)}}, "workspaces.root"),
+        ({"data_dir": str(data_dir), "workspaces": {"root": str(data_dir / "teams")}}, "workspaces.root"),
+        ({"workspaces": {"ttl": 3}}, "workspaces.ttl"),
+    ]
+    for change, key in cases:
+        gw = gateway_factory(config=change, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)

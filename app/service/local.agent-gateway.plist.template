@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- launchd agent of contract 0903. `gw-admin service install` renders it: {{HOME}} is the user's home (for
-     example /Users/me), {{PROJECT_DIR}} the install folder that holds .venv (~/agent-gateway, or the app/ folder inside the
+     example /Users/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.agent-gateway, or the app/ folder inside the
      repository checkout, because the module path dependencies resolve from it), and {{PATH}} each configured
      runtime CLI's folder, then {{HOME}}/.local/bin, /opt/homebrew/bin, /usr/local/bin, /usr/bin, and /bin.
      It writes ~/Library/LaunchAgents/local.agent-gateway.plist. Add the folder that holds node to PATH when a

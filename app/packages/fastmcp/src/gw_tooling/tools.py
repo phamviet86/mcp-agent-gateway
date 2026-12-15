@@ -96,8 +96,11 @@ def runtime_tool(name: str) -> ToolDef:
         f"Give a task to a {title} worker. The gateway is your pool of coding workers on its host and you are "
         "the team lead: give each task to the worker that suits it, and run independent tasks in parallel, "
         "one session per task. "
-        "First call of this conversation: omit team, and give name (a short kebab-case session name) and cwd "
-        "(an absolute project folder); the receipt opens your team and names its label, such as 1.2. "
+        "First call of this conversation: omit team, and give name (a short kebab-case session name); the "
+        "receipt opens your team and names its label, such as 1.2. Give cwd (an absolute project folder) to work "
+        "on an existing project; later new sessions of the team without cwd keep working in that folder until "
+        "you name another, such as the team folder to go back. A team that never named one works in its shared folder, which the receipt's cwd names and every worker of "
+        "the team shares, and which the gateway deletes some days after the team's last job. "
         "Pass team with that label in every later call of this conversation. "
         "Continue a worker's session with session instead of name. "
         "The call returns at once with a job handle and a label such as 1.2/3, while the worker runs in the "
@@ -109,7 +112,9 @@ def runtime_tool(name: str) -> ToolDef:
                        "task": {"type": "string", "minLength": 1, "maxLength": 100000,
                                 "description": "What the worker should do; it sees nothing else of this "
                                                "conversation, so include the context it needs"},
-                       "cwd": {"type": "string", "minLength": 1, "maxLength": 4096},
+                       "cwd": {"type": "string", "minLength": 1, "maxLength": 4096,
+                               "description": "Absolute project folder of a new session; omit it to use the "
+                                              "team's current folder: the last one named, else its shared folder"},
                        "name": {"type": "string", "pattern": NAME},
                        "session": {"type": "string",
                                    "description": "Name or id of an existing session of this runtime; makes this "
@@ -186,7 +191,8 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
     session = {"type": "string", "minLength": 1, "maxLength": 100}
     return [
         ToolDef("assign", "run", True, False, {"openWorldHint": True},
-                "Submit a job to a new session (name and cwd required; opens a new team) or to an existing "
+                "Submit a job to a new session (name required; opens a new team; without cwd it works in "
+                "the team's shared folder) or to an existing "
                 "session (session; joins its team). Returns a receipt or a task at once; poll result(job) until "
                 "the state is done, needs_input, failed, or interrupted.",
                 obj({
@@ -247,10 +253,12 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
                      "warnings": {"type": "array"}})),
         ToolDef("catalog", "read", False, False, {"readOnlyHint": True},
                 "List runtimes with version, login status, contract check state, capabilities, models, efforts, "
-                "team limits, whether peers are on, allowed roots, and the revision in use.",
+                "team limits, whether peers are on, allowed roots, the folder of the team folders, and the revision "
+                "in use.",
                 obj(),
                 out({"runtimes": {"type": "object"}, "limits": {"type": "object"}, "peers": {"type": "boolean"},
-                     "allowed_roots": {"type": "array"}, "revision": {"type": "string"}, "tasks": {"type": "boolean"},
+                     "allowed_roots": {"type": "array"}, "workspace_root": {"type": ["string", "null"]},
+                     "revision": {"type": "string"}, "tasks": {"type": "boolean"},
                      "paused": {"type": "boolean"}, "warnings": {"type": "array"}})),
         ToolDef("peers", "read", False, False, {"readOnlyHint": True},
                 "List the jobs of the peer chain that job belongs to, with who started each, and the remaining "

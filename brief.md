@@ -24,7 +24,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
   - `auto`, the default (stack ADR 0013): the gateway starts the CLI in its own unattended mode and sets no limit on the worker. Workers start in `cwd` and write and run commands anywhere the task needs. Only the user's own CLI deny rules stop an action.
   - `cli`: the CLI's configuration decides. When a CLI asks for approval at run time, the job ends `needs_input` with a question naming the action, and the client answers with `reply`.
 - The gateway listens on `127.0.0.1` only. Exposing it to other machines or to the claude.ai connector is the host's job: a tunnel or reverse proxy the host adds, outside this project.
-- Version 1.0.0 is a new, separate install beside any 0.5.0 gateway: its own folder `~/agent-gateway`, port 8766, service names, database, and client entry `agent-gateway`. It never reads or changes the 0.5.0 install.
+- Version 1.0.0 is a new, separate install beside any 0.5.0 gateway: its own folder `~/.agent-gateway`, port 8766, service names, database, and client entry `agent-gateway`. It never reads or changes the 0.5.0 install.
 
 ## Users
 
