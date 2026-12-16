@@ -36,6 +36,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | `gw-admin service install` prints `error: /healthz did not answer 200 within 15 s; log: <path>` | The gateway did not start; the log names the cause | Read the log; a port in use means another program holds `port`, such as the Docker install of this project on 8766. Stop it, or set a free `port` and run `service install` again |
 | `linger is off: run loginctl enable-linger <user> once` | Linux user units stop at logout without linger | Run the printed command once |
 | A runtime works in a terminal but fails under launchd or systemd | A service runs no login shell, so `PATH` lacks a folder the CLI needs, such as the folder of `node` | Run `gw-admin service install` again, which puts each configured CLI's folder on `PATH`; add any other folder to the service file by hand |
+| `~/.local/state/mcp-agent-gateway` is a symlink to `~/.config/mcp-agent-gateway` | systemd 254 and later made the link at the first start of an earlier build's unit, or after the state folder was deleted | Do not delete its contents, which are your configuration and secrets. Run `gw-admin service install` again ([deployment/README.md](../deployment/README.md#state-folder-linked-to-the-configuration-folder-linux)) |
 | Logs | | macOS: `~/Library/Logs/mcp-agent-gateway/out.log` and `err.log`. Linux: `journalctl --user -u mcp-agent-gateway`. Docker: `docker compose logs gateway` |
 
 ## Connect clients

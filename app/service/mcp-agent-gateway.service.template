@@ -12,10 +12,11 @@
 # $XDG_CACHE_HOME/mcp-agent-gateway (cache), $XDG_STATE_HOME/log/mcp-agent-gateway (file logs), and
 # $XDG_RUNTIME_DIR/mcp-agent-gateway (runtime files, removed when the unit stops). systemd has no directive for
 # $XDG_DATA_HOME, so the gateway creates its data folder ~/.local/share/mcp-agent-gateway itself.
+# `service install` makes the state folder before the first start: systemd 254 and later otherwise take the existing
+# configuration folder of the same name for an upgrade from systemd 253 or older, and link the state folder to it.
+# No network-online.target: the user manager has no such unit, and the gateway listens on 127.0.0.1 by default.
 [Unit]
 Description=MCP agent gateway
-Wants=network-online.target
-After=network-online.target
 
 [Service]
 Type=simple

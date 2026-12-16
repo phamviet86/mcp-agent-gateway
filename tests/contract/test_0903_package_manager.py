@@ -230,6 +230,8 @@ def test_t0903_06_systemd_template(tmp_path: Path) -> None:
     assert service["Restart"] == "on-failure" and service["KillMode"] == "control-group"
     assert int(service["TimeoutStopSec"]) > 30
     assert parser["Install"]["WantedBy"] == "default.target"
+    # the user manager has no such unit; the parser keeps only the last of repeated keys, so read the lines
+    assert not [line for line in text.splitlines() if "network-online.target" in line and not line.startswith("#")]
     # MCP service layout v3: the unit creates every folder but the data folder, each with mode 0700
     for kind in ("Configuration", "State", "Cache", "Logs", "Runtime"):
         assert service[f"{kind}Directory"] == "mcp-agent-gateway", kind
@@ -860,7 +862,7 @@ def test_t0903_31_setup_keeps_listen_host(tmp_path: Path) -> None:
     assert all(data["runtimes"][n]["enabled"] is True for n in ("claude", "codex", "antigravity"))
 
 
-# ---- MCP service layout v3 (T0903-32 to T0903-34, ADR 0027) ---------------------------------------------
+# ---- MCP service layout v3 (T0903-32 to T0903-35, ADR 0027) ---------------------------------------------
 
 LAYOUT_VARS = ("GW_CONFIG", "GW_DATA_DIR", "GW_SECRETS_DIR", "GW_STATE_DIR", "GW_CACHE_DIR", "GW_LOG_DIR", "GW_RUN_DIR",
                "GW_PLATFORM", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
@@ -1013,3 +1015,59 @@ def test_t0903_34_team_folders_are_data(gateway_factory) -> None:  # type: ignor
         proc = subprocess.run([MCP_GATEWAY, "serve"], env=bad.env(HOME=str(home)), capture_output=True, text=True,
                               timeout=60)
         assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)
+
+
+@pytest.mark.integration
+def test_t0903_35_state_folder(gateway: Gateway, tmp_path: Path) -> None:
+    """`service install` makes the state folder before systemd starts the unit, and replaces only systemd's link."""
+    log = launch_stand_ins(tmp_path / "bin")
+    home = gateway.root / "home"
+    config, state = (home / folder / "mcp-agent-gateway" for folder in (".config", ".local/state"))
+    # this systemctl also records what the state path is when the unit starts
+    (tmp_path / "bin" / "systemctl").write_text(
+        f"#!{os.path.realpath(sys.executable)}\nimport json, os, sys\n"
+        f"mode = oct(os.lstat({str(state)!r}).st_mode) if os.path.lexists({str(state)!r}) else None\n"
+        f"open({str(log)!r}, 'a').write(json.dumps([*sys.argv[1:], mode]) + '\\n')\n")
+    env = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "GW_INSTALL_DIR": str(APP_DIR),
+           "XDG_STATE_HOME": "", "XDG_CONFIG_HOME": ""}
+
+    def install(platform: str = "linux") -> tuple[int, str, str]:
+        log.unlink(missing_ok=True)
+        return gateway.admin("service", "install", env={**env, "GW_SERVICE_PLATFORM": platform})
+
+    started = ["--user", "enable", "--now", "mcp-agent-gateway", "0o40700"]
+    (config / "secrets").mkdir(parents=True, mode=0o700)
+    (config / "config.toml").write_text("kept")
+    code, out, errtext = install("darwin")
+    assert code == 0 and not os.path.lexists(state), out + errtext
+    code, out, errtext = install()
+    assert code == 0 and calls(log)[-1] == started, (out + errtext, calls(log))
+    (state / "note").write_text("kept")
+    code, out, errtext = install()
+    assert code == 0 and (state / "note").read_text() == "kept" and "removed the link" not in out, out + errtext
+    shutil.rmtree(state)
+    state.symlink_to("../../.config/mcp-agent-gateway")       # the link systemd 254 and later make
+    code, out, errtext = install()
+    assert code == 0 and calls(log)[-1] == started and f"removed the link {state}" in out, (out + errtext, calls(log))
+    assert list(state.iterdir()) == [] and (config / "config.toml").read_text() == "kept" and (config / "secrets").is_dir()
+    state.rmdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    state.symlink_to(other)
+    code, out, errtext = install()
+    assert code == 0 and state.is_symlink() and state.resolve() == other.resolve(), out + errtext
+    state.unlink()
+    # one entry for both paths: ~/.local/state is a link to ~/.config, and the configuration folder is a link too
+    real = tmp_path / "real"
+    config.rename(real)
+    config.symlink_to(real)
+    state.parent.rmdir()
+    state.parent.symlink_to(home / ".config")
+    code, out, errtext = install()
+    assert code == 0 and config.is_symlink() and (config / "config.toml").read_text() == "kept", out + errtext
+    state.parent.unlink()
+    state.parent.mkdir()
+    state.write_text("a file")
+    code, out, errtext = install()
+    assert code == 1 and "cannot make the state folder" in errtext and calls(log) == [], out + errtext
+    assert state.read_text() == "a file"

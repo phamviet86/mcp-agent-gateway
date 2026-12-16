@@ -11,8 +11,9 @@ creates with mode 0700 (rotate them with `newsyslog`, deployment/README.md); Lin
 The gateway writes no file log of its own.
 
 Layout v3 (ADR 0027): the systemd unit creates the configuration, state, cache, logs, and runtime folders with its
-directory directives, and `install` writes one `LoadCredential=<name>:<file>` line per file in the secrets folder,
-so the gateway reads each secret from `$CREDENTIALS_DIRECTORY`; with no secret file the unit has no such line.
+directory directives. `install` makes the state folder first (`make_state_dir`) and writes one
+`LoadCredential=<name>:<file>` line per file in the secrets folder, so the gateway reads each secret from
+`$CREDENTIALS_DIRECTORY`; with no secret file the unit has no such line.
 
 Seams: `GW_INSTALL_DIR` names the install folder (default: the folder that holds the virtual environment), and
 `GW_SERVICE_PLATFORM` (`darwin` or `linux`) picks the branch (default: `sys.platform`).
@@ -31,7 +32,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, TextIO
 
-from mcp_gateway.settings import INSTALL_NAME, SECRET_NAME, Settings, secrets_dir
+from mcp_gateway.settings import INSTALL_NAME, SECRET_NAME, Settings, _xdg, secrets_dir
 
 LABEL = "local.mcp-agent-gateway"
 UNIT = "mcp-agent-gateway"
@@ -87,6 +88,24 @@ def credential_lines() -> str:
         return ""
     names = sorted(e.name for e in folder.iterdir() if e.is_file() and SECRET_NAME.fullmatch(e.name))
     return "".join(f"LoadCredential={name}:{folder.resolve() / name}\n" for name in names)
+
+
+def make_state_dir(out: TextIO) -> None:
+    """Make the folder of the unit's `StateDirectory=` (mode 0700) before systemd starts the unit.
+
+    When the state folder is missing and the configuration folder of the same name exists, systemd 254 and later
+    assume an upgrade from systemd 253 or older and make the state folder a symlink to the configuration folder. A
+    link with exactly the text systemd writes is removed, the link only, unless both paths are one entry (a
+    linked parent folder); any other link and an existing folder stay as they are. `GW_STATE_DIR` and `GW_CONFIG`,
+    so they do not count here.
+    """
+    state = _xdg("XDG_STATE_HOME", ".local", "state") / INSTALL_NAME
+    config = _xdg("XDG_CONFIG_HOME", ".config") / INSTALL_NAME
+    if (state.is_symlink() and os.readlink(state) == os.path.relpath(config, state.parent) and config.is_dir()
+            and not os.path.samefile(state.parent, config.parent) and os.path.samefile(state, config)):
+        state.unlink()
+        print(f"removed the link {state} to the configuration folder; the state folder replaces it", file=out)
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
 
 
 def service_path(settings: Settings, plat: str, home: Path) -> str:
@@ -161,6 +180,12 @@ def install(args: argparse.Namespace, settings: Settings, out: TextIO, err: Text
         print(f"error: template {template} not found; run from the install folder or set GW_INSTALL_DIR",
               file=err)
         return EXIT_USAGE
+    if plat == "linux":
+        try:
+            make_state_dir(out)
+        except OSError as exc:
+            print(f"error: cannot make the state folder: {exc}", file=err)
+            return EXIT_FAIL
     uid = os.getuid()
     file = service_file(plat, home)
     if file.exists():
