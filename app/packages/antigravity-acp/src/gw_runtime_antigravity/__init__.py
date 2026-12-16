@@ -12,6 +12,15 @@ MCP entries (contract 0607, Process launch): `session/new` carries only the job'
 whether a gateway entry the user added there reaches a worker is unverified (live case T0607-31 records it).
 `gw-admin connect` never adds an Antigravity entry, and ACP offers no field that turns one off.
 
+Connectors (`[runtimes] connectors`) are not enforced. The CLI reads MCP servers from
+`~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json`, and plugins
+(https://antigravity.google/docs/settings?tab=cli); the only ways the docs give to turn a server off are
+`agy mcp disable` and `agy plugin disable`, which rewrite the user's own files
+(https://antigravity.google/docs/cli/reference), and `agy acp` takes no flag, environment variable, or `session/new`
+field that limits them (https://antigravity.google/docs/cli/acp). The gateway does not edit `~/.gemini`, so with
+connectors off the worker may still get the user's Antigravity MCP servers: `connectors_enforced` is False, the
+catalog says `not enforced`, and the gateway logs a warning at start.
+
 Runtime-owned safety (stack decision 11, 2026-12-13): no `--sandbox`, `--mode`, or full-access flag. The
 user's `~/.gemini/antigravity-cli/settings.json` (`enableTerminalSandbox`, the deny, ask, and allow lists)
 decides sandbox and approvals (https://antigravity.google/docs/sandbox,
@@ -455,6 +464,7 @@ class AntigravityRuntime:
 
     name = "antigravity"
     capabilities: frozenset[Capability] = frozenset({"interrupt", "delete", "resume", "delegate"})
+    connectors_enforced = False   # no flag, variable, or ACP field limits the user's MCP servers (module docstring)
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
@@ -510,7 +520,8 @@ class AntigravityRuntime:
     def mcp_plan(self, spec: JobSpec) -> McpPlan:
         """`session/new` gets `mcp_entries(spec)`; what `agy acp` loads from its own MCP files is unverified."""
         names = tuple(entry.name for entry in mcp_entries(spec))
-        return McpPlan(names, None, "unverified: what agy acp loads from the user's Antigravity MCP files")
+        return McpPlan(names, None, "unverified: what agy acp loads from the user's Antigravity MCP files; "
+                                    "connectors not enforced")
 
     async def close(self) -> None:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)

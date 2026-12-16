@@ -28,6 +28,17 @@ limit on the worker: an approval request that still arrives is accepted with `{"
 not named there, so reading it from `permissions` is unverified). Each accepted request records a `permission`
 event with `decision: allow`, which the job core writes to the audit log.
 
+Connectors (`[runtimes] connectors`, default off): with connectors off the adapter adds `-c features.apps=false`
+and `-c mcp_servers.<name>.enabled=false` for every `[mcp_servers.<name>]` entry of the user's configuration
+except the job's own team entry. `features.apps` off stops Codex from loading the ChatGPT apps (connectors) and
+the `codex_apps` MCP server; `enabled = false` "Disable[s] an MCP server without removing its configuration"
+(https://learn.chatgpt.com/docs/config-file/config-reference; source: `codex-rs/features` `apps_enabled_for_auth`,
+`codex-rs/codex-mcp` `effective_mcp_server`, read through Context7 on 2026-12-15). A name outside `SERVER_NAME`
+cannot be placed in a `-c` key path and stays on. MCP servers that a plugin bundles register below the user's
+configuration, and the adapter cannot name them (`features.plugins=false` would also drop the plugins' skills),
+so they stay on: the limit is in `mcp_plan()`'s detail and in docs/configuration.md. With connectors on, no
+override is added: the launch is what it was before the key existed.
+
 Delegation is on: live case T0607-20 and round-2 case X4c passed on 2026-12-13 (codex 0.174.0). Method and
 field names follow the library; regenerate the schema with `codex app-server generate-json-schema` on each
 upgrade.
@@ -125,7 +136,7 @@ def configured_servers(env: Mapping[str, str] | None = None) -> frozenset[str]:
 
 
 def server_argv(cli: str, spec: JobSpec | None = None, user_entries: Sequence[str] = (),
-                configured: AbstractSet[str] = frozenset()) -> list[str]:
+                configured: AbstractSet[str] = frozenset(), connectors: bool = True) -> list[str]:
     """`codex app-server` with the job's own team entry as `-c` overrides, and the user's gateway entries off.
 
     Contract 0607 version 6, Process launch: with `spec.mcp` the `mcp_servers.<spec.mcp.name>.*` overrides
@@ -138,6 +149,9 @@ def server_argv(cli: str, spec: JobSpec | None = None, user_entries: Sequence[st
     live run 7 on 2026-12-14). `enabled` "Disable[s] an MCP server without removing its configuration"
     (https://learn.chatgpt.com/docs/config-file/config-reference); that the override disables an existing
     entry for `codex app-server` is unverified until live case T0607-31 runs with such an entry.
+
+    With `connectors` False every other name in `configured` is disabled the same way, and
+    `features.apps=false` turns the ChatGPT apps off (module docstring, "Connectors").
     """
     argv = [cli, "app-server"]
     own = spec.mcp.name if DELEGATION and spec is not None and spec.mcp is not None else None
@@ -148,6 +162,9 @@ def server_argv(cli: str, spec: JobSpec | None = None, user_entries: Sequence[st
                  # client to approve each call and treats the adapter's -32601 answer as a rejection
                  "-c", f"mcp_servers.{own}.default_tools_approval_mode=\"approve\""]
     candidates = dict.fromkeys((*USER_GATEWAY_ENTRIES, *user_entries, TEAM_ENTRY))
+    if not connectors:
+        candidates = dict.fromkeys((*candidates, *sorted(configured)))
+        argv += ["-c", "features.apps=false"]
     off = [name for name in candidates if name != own and name in configured and SERVER_NAME.match(name)]
     for name in off:
         argv += ["-c", f"mcp_servers.{name}.enabled=false"]
@@ -290,10 +307,10 @@ def update_plan(cli: str, method: str | None = None) -> UpdatePlan:
                       "(gw-admin runtimes update codex --method installer)")
 
 
-def mcp_plan(cli: str, spec: JobSpec, user_entries: Sequence[str] = ()) -> McpPlan:
+def mcp_plan(cli: str, spec: JobSpec, user_entries: Sequence[str] = (), connectors: bool = True) -> McpPlan:
     """Read the `-c mcp_servers.*` overrides that `server_argv()` gives the job's `codex app-server`."""
     configured = configured_servers(child_env(spec))
-    argv = server_argv(cli, spec, user_entries, configured)
+    argv = server_argv(cli, spec, user_entries, configured, connectors)
     overrides = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-c"]
     own = tuple(dict.fromkeys(o.split(".")[1] for o in overrides if o.split("=", 1)[0].endswith(".url")))
     off = {o.split(".")[1] for o in overrides if o.endswith(".enabled=false")}
@@ -301,6 +318,10 @@ def mcp_plan(cli: str, spec: JobSpec, user_entries: Sequence[str] = ()) -> McpPl
             if n in configured and n not in own]
     left = [n for n in user if n not in off]
     detail = f"user gateway entries still on: {', '.join(left)}" if left else "user gateway entries off"
+    if not connectors:
+        rest = [n for n in sorted(configured) if n not in own and n not in off]
+        detail += (f"; apps off; user MCP servers still on: {', '.join(rest)}" if rest
+                   else "; apps off; user MCP servers off; plugin MCP servers not covered")
     return McpPlan(own, not left, detail)
 
 
@@ -319,9 +340,9 @@ class Connection:
 
     @classmethod
     async def open(cls, cli: str, cwd: str, spec: JobSpec | None = None,
-                   user_entries: Sequence[str] = ()) -> Connection:
+                   user_entries: Sequence[str] = (), connectors: bool = True) -> Connection:
         env = child_env(spec)
-        argv = server_argv(cli, spec, user_entries, configured_servers(env))
+        argv = server_argv(cli, spec, user_entries, configured_servers(env), connectors)
         proc = await JsonLinesProcess.spawn(argv, cwd=cwd, env=env)
         conn = cls(proc)
         try:
@@ -571,6 +592,7 @@ class CodexRuntime:
     capabilities: frozenset[Capability] = frozenset(
         ("steer", "interrupt", "archive", "delete", "resume", "delegate") if DELEGATION
         else ("steer", "interrupt", "archive", "delete", "resume"))
+    connectors_enforced = True   # features.apps=false plus enabled=false on every user MCP server
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
@@ -591,7 +613,8 @@ class CodexRuntime:
         return RuntimeStatus(self.config.cli, version, logged_in, method, detail)
 
     async def _home_conn(self) -> Connection:
-        return await Connection.open(self.config.cli, os.path.expanduser("~"), None, self.user_entries)
+        return await Connection.open(self.config.cli, os.path.expanduser("~"), None, self.user_entries,
+                                    self.config.connectors)
 
     async def models(self) -> dict[str, ModelSpec]:
         conn = await self._home_conn()
@@ -611,7 +634,7 @@ class CodexRuntime:
         missing = check_cli(self.config.cli)
         if missing:
             raise RuntimeUnavailable(missing)
-        conn = await Connection.open(self.config.cli, spec.cwd, spec, self.user_entries)
+        conn = await Connection.open(self.config.cli, spec.cwd, spec, self.user_entries, self.config.connectors)
         run = CodexRun(self, conn, spec)
         try:
             await run.begin()
@@ -645,7 +668,7 @@ class CodexRuntime:
         return update_plan(self.config.cli, method)
 
     def mcp_plan(self, spec: JobSpec) -> McpPlan:
-        return mcp_plan(self.config.cli, spec, self.user_entries)
+        return mcp_plan(self.config.cli, spec, self.user_entries, self.config.connectors)
 
     async def close(self) -> None:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)

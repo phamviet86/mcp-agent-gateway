@@ -95,6 +95,7 @@ Show the agent-gateway status of my current team. If a job needs input, show me 
 - `[workspaces]`: each team's shared folder, used when a new session has no `cwd` and the team never named one; by default `agent-gateway-workspaces/<team>` in the first allowed root, deleted 7 days after the team's last job ([docs/usage.md](docs/usage.md#team-folders)).
 - `[files]`: the file channel's limits: `max_upload_mb` (100), `inline_max_kb` (256), `ticket_ttl_s` (300), and `enabled` ([docs/configuration.md](docs/configuration.md#files-table)).
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
+- `[runtimes] connectors` and `[runtimes.<name>] connectors`: `false` (default) keeps each CLI's own MCP servers and connectors (claude.ai connectors, ChatGPT apps, your MCP servers) away from workers; `true` leaves them on. Antigravity cannot be limited ([docs/configuration.md](docs/configuration.md#connectors)).
 - `port`: 8766 by default; the listener is always `127.0.0.1`.
 
 Every key, default, and validation rule is in [docs/configuration.md](docs/configuration.md).

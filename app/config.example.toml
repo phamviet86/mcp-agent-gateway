@@ -66,17 +66,26 @@ audit_retention_days = 90
 #            "danger-full-access" and accepts every approval request, antigravity selects "allow once" or
 #            else "allow always". Only your own CLI deny rules can still stop an action.
 
+# connectors, one default in [runtimes] and one optional override per runtime; false when the key is absent.
+# false keeps the CLI's own MCP servers and connectors away from workers (the gateway's own team entry, skills,
+# and the built-in tools stay): claude starts in strict MCP mode with ENABLE_CLAUDEAI_MCP_SERVERS=false, codex
+# gets -c features.apps=false and enabled=false on each [mcp_servers.<name>] of ~/.codex/config.toml.
+# antigravity cannot be limited by the gateway (not enforced; it logs a warning at start). true leaves a
+# runtime's connectors as its CLI has them.
+
 # Contract checks (ADR 0024): before the first job on a new CLI version the gateway checks that runtime once and
 # refuses its jobs while the check fails; `gw-admin runtimes check` and `gw-admin runtimes update` run it by hand.
 # daily_check = true also checks each enabled runtime once a day. Default false.
 [runtimes]
 daily_check = false
+connectors = false
 
 # The table order sets the default runtime for assign.
 [runtimes.claude]
 enabled = true
 cli = "/Users/me/.local/bin/claude"  # absolute path, from `command -v claude`
 approvals = "auto"
+# connectors = true  # uncomment to keep the claude.ai connectors for Claude Code workers
 
 [runtimes.codex]
 enabled = true

@@ -597,6 +597,63 @@ async def test_t0607_36_agy_login_status(tmp_path: Path) -> None:
     assert seen == {"0": ("1.9.0", True), "1": ("1.9.0", False), "2": ("1.9.0", None)}
 
 
+async def test_t0607_38_connectors_launch_setting(workdir: Path) -> None:
+    """`RuntimeConfig.connectors` is off by default and the fake agent records what it was launched with."""
+    assert RuntimeConfig(cli=FAKE_AGENT).connectors is False
+    off = FakeRuntime(RuntimeConfig(cli=FAKE_AGENT))
+    on = FakeRuntime(RuntimeConfig(cli=FAKE_AGENT, connectors=True))
+    for runtime, expected in ((off, "off"), (on, "on")):
+        _, result = await collect(await runtime.start(spec(workdir, "probe-connectors")))
+        assert result.answer == expected, (runtime.config, result.answer)
+    assert FakeRuntime.connectors_enforced is True and FakeBareRuntime.connectors_enforced is False
+    from gw_runtime_antigravity import AntigravityRuntime
+    from gw_runtime_claude import ClaudeRuntime
+    from gw_runtime_codex import CodexRuntime
+
+    assert [c.connectors_enforced for c in (ClaudeRuntime, CodexRuntime, AntigravityRuntime)] == [True, True, False]
+
+
+def test_t0607_39_vendor_connector_launch(workdir: Path) -> None:
+    """Each vendor adapter's launch with connectors off and on, for a job with and without `spec.mcp`."""
+    from gw_runtime_antigravity import AntigravityRuntime, acp_argv, mcp_entries
+    from gw_runtime_claude import CONNECTORS_VAR, ClaudeRuntime, build_options
+    from gw_runtime_codex import CodexRuntime, server_argv
+
+    mcp = McpServerEntry(name="agent-gateway-team", url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
+    with_mcp = spec(workdir, "x", mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"})
+    without = spec(workdir, "x")
+    configured = frozenset({"agent-gateway", "gmail", "docs"})     # the user's ~/.codex/config.toml
+    for job in (with_mcp, without):
+        # Claude Code: strict MCP mode always; the claude.ai connectors off only when connectors are off
+        off = build_options(job, "/usr/local/bin/claude", connectors=False)
+        on = build_options(job, "/usr/local/bin/claude", connectors=True)
+        assert off.strict_mcp_config is True and on.strict_mcp_config is True
+        assert off.env[CONNECTORS_VAR] == "false" and CONNECTORS_VAR not in on.env
+        assert ("mcp__agent-gateway-team" in off.allowed_tools) == (job is with_mcp)
+        # Codex: apps off and every configured server but the team entry off; on adds neither
+        argv = server_argv("/usr/local/bin/codex", job, (), configured, connectors=False)
+        assert "features.apps=false" in argv
+        assert {a for a in argv if a.endswith(".enabled=false")} == {
+            f"mcp_servers.{n}.enabled=false" for n in configured}
+        assert any(a.startswith("mcp_servers.agent-gateway-team.url=") for a in argv) is (job is with_mcp)
+        argv = server_argv("/usr/local/bin/codex", job, (), configured, connectors=True)
+        assert "features.apps=false" not in argv and "mcp_servers.gmail.enabled=false" not in argv
+        assert "mcp_servers.agent-gateway.enabled=false" in argv    # the gateway entries stay off, as before
+    # the runtime objects pass the config value on, and the default config is off
+    assert "connectors off" in ClaudeRuntime(config()).mcp_plan(with_mcp).detail
+    assert "connectors on" in ClaudeRuntime(RuntimeConfig(cli="/x", connectors=True)).mcp_plan(with_mcp).detail
+    assert "apps off" in CodexRuntime(config()).mcp_plan(with_mcp).detail
+    # Antigravity: the same launch either way, and the team entry only in `session/new`
+    assert acp_argv("/usr/local/bin/agy") == ["/usr/local/bin/agy", "acp"]
+    assert [e.name for e in mcp_entries(with_mcp)] == ["agent-gateway-team"] and mcp_entries(without) == []
+    assert "not enforced" in AntigravityRuntime(config()).mcp_plan(with_mcp).detail
+
+
+@pytest.mark.live
+def test_t0607_40_connectors_off_live() -> None:
+    """Each vendor adapter with connectors off and on on the user's computer (LIVE_RUNTIME=claude, codex, antigravity)."""
+
+
 @pytest.mark.live
 def test_t0607_37_runtime_management_live() -> None:
     """`gw-admin runtimes check all` and `gw-admin runtimes update all` on the user's computer (LIVE_RUNTIME=all)."""

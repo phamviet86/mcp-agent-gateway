@@ -369,3 +369,32 @@ def test_mcp_plan_is_strict() -> None:
     plan = runtime.mcp_plan(spec(mcp=MCP, env={"GW_CAP_TOKEN": "t"}))
     assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
     assert runtime.mcp_plan(spec()).gateway_entries == ()
+
+
+@pytest.mark.parametrize("with_mcp", [True, False])
+def test_connectors_off_sets_the_claude_ai_variable(with_mcp: bool) -> None:
+    """Connectors off: `ENABLE_CLAUDEAI_MCP_SERVERS=false` and strict MCP mode, with and without a team entry."""
+    from gw_runtime_claude import CONNECTORS_VAR, connector_env
+
+    job = spec(mcp=MCP, env={"GW_CAP_TOKEN": "t"}) if with_mcp else spec()
+    off = build_options(job, "/tmp/claude", connectors=False)
+    assert off.env[CONNECTORS_VAR] == "false" and off.strict_mcp_config is True
+    assert off.allowed_tools == (["mcp__agent-gateway-team"] if with_mcp else [])
+    on = build_options(job, "/tmp/claude", connectors=True)
+    assert CONNECTORS_VAR not in on.env and on.strict_mcp_config is True
+    assert connector_env(False) == {CONNECTORS_VAR: "false"} and connector_env(True) == {}
+
+
+def test_connectors_follow_the_runtime_config() -> None:
+    """The runtime's `mcp_plan` reads the same options `start()` builds; the default config is off."""
+    from gw_runtime_claude import CONNECTORS_VAR
+
+    job = spec(mcp=MCP, env={"GW_CAP_TOKEN": "t"})
+    assert RuntimeConfig(cli="/x").connectors is False
+    assert ClaudeRuntime.connectors_enforced is True
+    off = ClaudeRuntime(RuntimeConfig(cli="/usr/local/bin/claude")).mcp_plan(job)
+    on = ClaudeRuntime(RuntimeConfig(cli="/usr/local/bin/claude", connectors=True)).mcp_plan(job)
+    assert off.gateway_entries == on.gateway_entries == ("agent-gateway-team",)
+    assert off.user_entries_off is True and on.user_entries_off is True
+    assert "connectors off" in off.detail and "connectors on" in on.detail
+    assert CONNECTORS_VAR == "ENABLE_CLAUDEAI_MCP_SERVERS"

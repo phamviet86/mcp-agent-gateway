@@ -1,6 +1,6 @@
 """Contract tests for position 0903 (package manager and service): tests/cases/0903/README.md.
 
-Cases 01 to 08, 11 to 16, 18, and 20 run in the test image: `uv` checks the lockfile offline, the image holds the
+Cases 01 to 08, 11 to 16, 18, 20, and 25 run in the test image: `uv` checks the lockfile offline, the image holds the
 production install `/opt/prod-venv` made with `uv sync --locked --no-dev --no-editable`, and the launchd and
 systemd templates are rendered for user `tester`. Cases 09, 10, 19, and 21 need a Mac or a Linux host with a real
 service manager and are skipped as not-tested-for-real. Case 17 is retired (ADR 0023) and has no test.
@@ -139,6 +139,39 @@ def test_t0903_12_invalid_approvals(gateway_factory, value: object) -> None:  # 
     proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
     assert proc.returncode == 2, proc.stderr
     assert "configuration error in runtimes.fake.approvals" in proc.stderr and '"cli" or "auto"' in proc.stderr
+
+
+@pytest.mark.integration
+def test_t0903_27_connectors_key(gateway_factory, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """`[runtimes] connectors` and `[runtimes.<name>] connectors`: booleans, default off, per-runtime override."""
+    from mcp_gateway.settings import load_settings
+
+    bad = [({"connectors": "yes", "fake": {"cli": FAKE_AGENT}}, "runtimes.connectors"),
+           ({"connectors": 1, "fake": {"cli": FAKE_AGENT}}, "runtimes.connectors"),
+           ({"fake": {"cli": FAKE_AGENT, "connectors": "on"}}, "runtimes.fake.connectors"),
+           ({"fake": {"cli": FAKE_AGENT, "connectors": ""}}, "runtimes.fake.connectors")]
+    for runtimes, key in bad:
+        gw = gateway_factory(config={"runtimes": runtimes}, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2, proc.stderr
+        assert f"configuration error in {key}: must be true or false" in proc.stderr, proc.stderr
+
+    def effective(runtimes: dict) -> dict[str, bool]:  # type: ignore[type-arg]
+        gw = gateway_factory(config={"runtimes": runtimes}, start=False)
+        return {n: r.connectors for n, r in load_settings(gw.config_path).runtimes.items()}
+
+    two = {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT}}
+    assert effective(two) == {"fake": False, "fake-bare": False}
+    assert effective({"connectors": True, **two}) == {"fake": True, "fake-bare": True}
+    assert effective({"connectors": True, "fake": {"cli": FAKE_AGENT, "connectors": False},
+                      "fake-bare": {"cli": FAKE_AGENT}}) == {"fake": False, "fake-bare": True}
+    assert effective({"fake": {"cli": FAKE_AGENT, "connectors": True},
+                      "fake-bare": {"cli": FAKE_AGENT}}) == {"fake": True, "fake-bare": False}
+    # one warning at start for a runtime that cannot enforce `off`; none when connectors are on
+    off = gateway_factory(config={"runtimes": two})
+    on = gateway_factory(config={"runtimes": {"connectors": True, **two}})
+    assert off.logs().count("fake-bare: connectors are off in the configuration") == 1
+    assert "fake: connectors are off" not in off.logs() and "connectors are off" not in on.logs()
 
 
 @pytest.mark.integration

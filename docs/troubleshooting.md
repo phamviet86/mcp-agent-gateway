@@ -92,6 +92,7 @@ Seen on a Linux VPS with `agy` 1.5.31, signed in over SSH, with no keyring daemo
 | `conflict` with `reason: "name taken"` | You already have a session with that name | Pick a new `name`, or continue the old one with `session` or `reply` |
 | `invalid_argument` naming `model` or `effort` | The value is not in `runtimes` | Pick one from `runtimes`, or leave it out for the default |
 | Every job ends `needs_input` with a question naming an action | `approvals = "cli"` and the CLI's own configuration asks for that action | Allow it in the CLI's configuration, or set `approvals = "auto"` for that runtime and restart ([usage.md](usage.md#answer-a-job-that-needs-input)) |
+| A worker says it has no Gmail, Drive, or other connector, or none of your MCP servers | `connectors = false`, the default, keeps each CLI's own connectors away from workers | Set `connectors = true` in `[runtimes]` or in that runtime's table and restart ([configuration.md](configuration.md#connectors)) |
 | A job ends `failed` with `gateway_restart` | The gateway restarted while the job was unfinished | `reply` to continue; run `gw-admin pause` before planned restarts |
 | A job ends `interrupted` with `timeout` | It ran past `timeout_s` or the chain budget | Raise `timeout_s` (up to `limits.job_timeout_s`) or split the work |
 | `limit_exceeded` | A team limit was reached (`limit` names it) | See the limits in [usage.md](usage.md#peers) |

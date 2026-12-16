@@ -27,7 +27,7 @@ LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeo
 OLD_LIMITS = {"depth": "peer_jobs_per_hour (peers run at level 1)", "fanout": "peer_jobs_per_hour",
               "concurrent_per_root": "concurrent_per_team", "root_budget_s": "chain_budget_s"}
 RESULT_DEFAULTS = {"ttl_s": 604800, "poll_interval_ms": 10000, "audit_retention_days": 90}
-RUNTIME_KEYS = {"enabled", "cli", "approvals"}
+RUNTIME_KEYS = {"enabled", "cli", "approvals", "connectors"}
 # [workspaces]: one shared folder per team under `root`, the cwd of a new session that names none, removed after
 # `idle_days` without activity (0 keeps it). The default root is a folder of the first allowed root.
 WORKSPACE_KEYS = {"enabled", "root", "idle_days"}
@@ -38,7 +38,7 @@ FILES_KEYS = {"enabled", "max_upload_mb", "inline_max_kb", "ticket_ttl_s"}
 FILES_DEFAULTS = {"max_upload_mb": 100, "inline_max_kb": 256, "ticket_ttl_s": 300}
 FILES_BOUNDS = {"max_upload_mb": (1, 10240), "inline_max_kb": (1, 2048), "ticket_ttl_s": (10, 3600)}
 # Contract 0903 version 7 (ADR 0024): keys of the [runtimes] table itself, beside the [runtimes.<name>] tables.
-RUNTIMES_TABLE_KEYS = {"daily_check"}
+RUNTIMES_TABLE_KEYS = {"daily_check", "connectors"}
 # Removed in 0.3.0 (stack decision 11): sandbox and network belong to each runtime CLI's own config.
 RUNTIME_OWNED = "removed in 0.3.0; set sandbox and network access in each runtime CLI's own configuration"
 # Stack decision 12 (2026-12-14): how each runtime CLI is launched and its permission requests answered.
@@ -67,6 +67,7 @@ class RuntimeSettings:
     cli: str
     missing: bool          # the configured CLI file does not exist; the runtime is disabled with a warning
     approvals: str = DEFAULT_APPROVALS   # "cli" or "auto" (decision 12)
+    connectors: bool = False   # the runtime's own MCP servers and connectors reach workers; default off
 
 
 @dataclass(frozen=True)
@@ -224,6 +225,9 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     daily_check = runtimes_raw.get("daily_check", False)
     if not isinstance(daily_check, bool):
         raise ConfigError("runtimes.daily_check", "must be true or false")
+    connectors_default = runtimes_raw.get("connectors", False)
+    if not isinstance(connectors_default, bool):
+        raise ConfigError("runtimes.connectors", "must be true or false")
     for name, table in runtimes_raw.items():
         key = f"runtimes.{name}"
         if name in RUNTIMES_TABLE_KEYS:
@@ -246,10 +250,13 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         approvals = table.get("approvals", DEFAULT_APPROVALS)
         if approvals not in APPROVAL_MODES:
             raise ConfigError(f"{key}.approvals", 'must be "cli" or "auto"')
+        connectors = table.get("connectors", connectors_default)
+        if not isinstance(connectors, bool):
+            raise ConfigError(f"{key}.connectors", "must be true or false")
         missing = bool(enabled and not os.path.isfile(cli))
         if missing:
             warnings.append(f"{name}: CLI not found at {cli}; the runtime is disabled")
-        runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals)
+        runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals, connectors)
     if not runtimes:
         raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
     return Settings(path=path, port=port, public_hostname=public_hostname.lower(), allowed_origins=tuple(origins),

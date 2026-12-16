@@ -236,6 +236,7 @@ class FakeRun:
 class FakeRuntime:
     name = "fake"
     default_capabilities: frozenset[Capability] = ALL_CAPABILITIES
+    connectors_enforced = True   # records its connectors setting in FAKE_AGENT_CONNECTORS; `fake-bare` does not
 
     def __init__(self, config: RuntimeConfig, name: str | None = None) -> None:
         self.config = config
@@ -277,7 +278,9 @@ class FakeRuntime:
             raise RuntimeUnavailable(missing)
         if self._env("GW_FAKE_LOGGED_IN", "1") == "0":
             raise RuntimeAuthError(f"{self.name}: not logged in")
-        proc = await JsonLinesProcess.spawn([self.config.cli], cwd=spec.cwd, env=child_env(spec))
+        env = child_env(spec)
+        env["FAKE_AGENT_CONNECTORS"] = "on" if self.config.connectors else "off"
+        proc = await JsonLinesProcess.spawn([self.config.cli], cwd=spec.cwd, env=env)
         run = FakeRun(self, proc, spec)
         self.runs.add(run)
         run.done.add_done_callback(lambda _f: self.runs.discard(run))
@@ -330,6 +333,7 @@ class FakeRuntime:
 class FakeBareRuntime(FakeRuntime):
     name = "fake-bare"
     default_capabilities: frozenset[Capability] = frozenset()
+    connectors_enforced = False   # stands in for a runtime that cannot limit its connectors (Antigravity)
 
 
 __all__ = ["ALL_CAPABILITIES", "MODELS", "FakeBareRuntime", "FakeRun", "FakeRuntime", "UnsupportedOperation",

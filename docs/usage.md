@@ -80,7 +80,7 @@ Rules to know:
 
 ## The core loop
 
-1. Check what is available: call `runtimes`. Expect each runtime with `disabled: false`, `contract_state: "ok"`, its models and efforts, and its `approvals` mode.
+1. Check what is available: call `runtimes`. Expect each runtime with `disabled: false`, `contract_state: "ok"`, its models and efforts, its `approvals` mode, and `connectors` (`off` by default: workers get none of the CLI account's MCP servers or connectors; see [Connectors](configuration.md#connectors)).
 2. Start a job: call the runtime tool (`claude`, `codex`, or `antigravity`) with `task`, a session `name`, and either no `cwd` (the team folder) or an absolute `cwd` under `allowed_roots`. Add `model` or `effort` to choose; otherwise the runtime's defaults apply. Expect a receipt with `state: "queued"`, a `label`, and a `team` at once.
 3. Wait or work on: call `wait` with the job ids or the `team` to block for up to 110 seconds per call, or keep working and call `status` with the `job` or `team` later.
 4. Read the answer: the job record's `answer` holds the worker's final message once `state` is `done`.

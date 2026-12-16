@@ -122,6 +122,12 @@ Project cases, not yet in the library's table, that continue the file channel ca
 | T0203-57 | A team opened without `cwd`; a team opened with a project `cwd`; then that team with a new session naming its team folder; then a worker writing a file in the shared folder | `upload` and `files` target the team folder for the first team and the project folder for the second, with no team folder made for it; after the move back the folder is the team folder, and the project file stays; the client downloads the worker's file | simulated |
 | T0203-58 | A ticket URL with `Host: evil.test`; with `Origin: https://evil.test`; an OPTIONS preflight and a GET with an allowed origin; a PUT with the page's own origin; `POST /mcp` without a key | 421; 403; 204 and 200 with `Access-Control-Allow-Origin` and an exposed `Content-Disposition`; 201 without a CORS grant; 401: the ticket URLs need no key, the MCP endpoint still does | simulated |
 
+## Connector cases
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0203-59 | Four gateways: no `connectors` key; `[runtimes] connectors = true`; `[runtimes] connectors = false` with `[runtimes.fake] connectors = true`; `[runtimes] connectors = true` with `[runtimes.fake] connectors = false`; each runs a `fake` job `probe-connectors`, `probe-env GW_CAP_TOKEN`, `probe-env GW_MCP_URL`, `peer fake echo x` | The first lines are `off`, `on`, `on`, `off` (the runtime key beats the shared key, and the default is off); `set` and `set` every time, and `peer: echo: x`: the worker's own gateway entry works with connectors off | simulated |
+
 ## Moved cases
 
 These cases moved from [contract-tests/0602](../0602/README.md) when the engine became its own position ([ADR 0022](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0022-split-the-job-and-team-engine-into-0203.md)). Each old id stays reserved in `0602` and is never reused. Cases `T0203-39` to `T0203-42` are new.
