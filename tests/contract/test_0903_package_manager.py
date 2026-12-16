@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -27,8 +28,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, ROOT, WORK, Gateway, assign, fake_client, group_alive,
-                      pid_alive, runs, wait_for)
+from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, PUBLIC, ROOT, WORK, Gateway, assign, fake_client,
+                      group_alive, pid_alive, runs, wait_for)
 
 PROD_VENV = Path(os.environ.get("GW_PROD_VENV", "/opt/prod-venv"))
 TESTER_HOME = "/home/tester"
@@ -776,3 +777,104 @@ def test_t0903_26_files_config(gateway_factory) -> None:  # type: ignore[no-unty
         assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)
     gateway_factory(config={"files": {"max_upload_mb": 1, "inline_max_kb": 1, "ticket_ttl_s": 10}})   # lowest values start
     gateway_factory(config={"files": {"max_upload_mb": 10240, "inline_max_kb": 2048, "ticket_ttl_s": 3600}})
+
+
+@pytest.mark.integration
+def test_t0903_28_listen_host_config(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    """`listen_host`: one of 127.0.0.1, ::1, 0.0.0.0, and ::; anything else exits 2 naming the key."""
+    from mcp_gateway.settings import load_settings
+
+    for bad in ("localhost", "10.0.0.5", "192.168.1.1", "", "0.0.0.0/0", "[::1]", 4, True, ["127.0.0.1"]):
+        gw = gateway_factory(config={"listen_host": bad}, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and "configuration error in listen_host: must be one of" in proc.stderr, (bad, proc.stderr)
+    gw = gateway_factory(config={"host": "0.0.0.0"}, start=False)    # the old top-level keys stay unknown
+    proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2 and "configuration error in host: unknown key; use listen_host" in proc.stderr
+    default = load_settings(gateway_factory(start=False).config_path)
+    assert default.listen_host == "127.0.0.1" and default.loopback and not default.warnings
+    for good, loopback in (("127.0.0.1", True), ("::1", True), ("0.0.0.0", False), ("::", False)):
+        settings = load_settings(gateway_factory(config={"listen_host": good}, start=False).config_path)
+        assert settings.listen_host == good and settings.loopback is loopback
+        assert bool([w for w in settings.warnings if "not loopback" in w]) is (not loopback)
+        assert settings.mcp_url == f"http://{'localhost' if good == '::1' else '127.0.0.1'}:{settings.port}/mcp"
+
+
+def other_address() -> str | None:
+    """An address of this container that is not loopback, or None."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))   # a route lookup; no packet is sent
+            address = str(sock.getsockname()[0])
+    except OSError:
+        return None
+    return None if address.startswith("127.") or address == "0.0.0.0" else address
+
+
+@pytest.mark.integration
+def test_t0903_29_listen_host_non_loopback(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    """A non-loopback `listen_host` binds all interfaces and warns; the Host and Origin checks stay as they are."""
+    warning = "listen_host 0.0.0.0 is not loopback"
+    loop = gateway_factory()
+    assert warning not in loop.logs() and f"listening on http://127.0.0.1:{loop.port}/mcp" in loop.logs()
+    gw = gateway_factory(config={"listen_host": "0.0.0.0"})
+    assert gw.logs().count(warning) == 1 and "TLS-terminating proxy" in gw.logs()
+    assert f"listening on http://0.0.0.0:{gw.port}/mcp" in gw.logs()
+    check = subprocess.run([MCP_GATEWAY, "check"], env=gw.env(), capture_output=True, text=True, timeout=120)
+    assert check.returncode == 0 and warning in check.stderr, check.stdout + check.stderr
+    addresses = ["127.0.0.1"] + ([other_address()] if other_address() else [])
+    for address in addresses:
+        base = f"http://{address}:{gw.port}"
+        # the request arrives on the published port with the Host of the host or of the public name: both pass
+        for host in (f"127.0.0.1:{gw.port}", f"localhost:{gw.port}", PUBLIC):
+            ok = httpx.get(f"{base}/healthz", headers={"Host": host}, trust_env=False, timeout=5)
+            assert ok.status_code == 200, (address, host, ok.status_code)
+        for host in (f"127.0.0.1:{gw.port + 1}", "evil.example", address):
+            for path in ("/healthz", "/mcp"):
+                bad = httpx.request("POST" if path == "/mcp" else "GET", f"{base}{path}", headers={"Host": host},
+                                    trust_env=False, timeout=5)
+                assert bad.status_code == 421, (address, host, path, bad.status_code)
+        origin = httpx.post(f"{base}/mcp", headers={"Host": f"127.0.0.1:{gw.port}", "Origin": "https://evil.example"},
+                            trust_env=False, timeout=5)
+        assert origin.status_code == 403
+        nokey = httpx.post(f"{base}/mcp", headers={"Host": f"127.0.0.1:{gw.port}"}, trust_env=False, timeout=5)
+        assert nokey.status_code == 401
+    if other_address():   # the default listener does not answer on the container's other address
+        with pytest.raises(httpx.HTTPError):
+            httpx.get(f"http://{other_address()}:{loop.port}/healthz", trust_env=False, timeout=3)
+
+
+@pytest.mark.integration
+def test_t0903_30_service_refused_in_container(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    """`GW_IN_CONTAINER=1` (set by the Docker image): `gw-admin service install|uninstall` exit 2 with a hint."""
+    gw = gateway_factory(start=False)
+    for sub in ("install", "uninstall"):
+        proc = subprocess.run([GW_ADMIN, "service", sub], env=gw.env(GW_IN_CONTAINER="1"), capture_output=True,
+                              text=True, timeout=60)
+        assert proc.returncode == 2 and "docker compose" in proc.stderr and "native install" in proc.stderr, proc.stderr
+    native = subprocess.run([GW_ADMIN, "service", "uninstall"], env=gw.env(HOME=str(gw.root / "home")),
+                            capture_output=True, text=True, timeout=60)
+    assert native.returncode == 0 and "nothing to remove" in native.stdout, native.stdout + native.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(600)
+def test_t0903_31_setup_keeps_listen_host(tmp_path: Path) -> None:
+    """The image seeds `listen_host`, `allowed_roots`, and three disabled runtimes; `setup` with no `--root` keeps
+    the first two and enables the runtimes that pass."""
+    bin_dir = stand_ins(tmp_path / "bin")
+    env = setup_env(tmp_path, bin_dir)
+    root = roots(tmp_path.name)[0]
+    config = Path(env["GW_CONFIG"])
+    config.parent.mkdir(parents=True)
+    seed = f'port = 8766\nlisten_host = "0.0.0.0"\nallowed_roots = ["{root}"]\n'
+    for name, cli in (("claude", "claude"), ("codex", "codex"), ("antigravity", "agy")):
+        seed += f'\n[runtimes.{name}]\nenabled = false\ncli = "{bin_dir / cli}"\napprovals = "auto"\n'
+    config.write_text(seed)
+    check = subprocess.run([MCP_GATEWAY, "check"], env=env, capture_output=True, text=True, timeout=120)
+    assert "skip runtime claude: disabled in configuration" in check.stdout and "not loopback" in check.stderr
+    proc = gw_admin(env, "setup")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    data = tomllib.loads(config.read_text())
+    assert data["listen_host"] == "0.0.0.0" and data["allowed_roots"] == [str(root)] and data["port"] == 8766
+    assert all(data["runtimes"][n]["enabled"] is True for n in ("claude", "codex", "antigravity"))

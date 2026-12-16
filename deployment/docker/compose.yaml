@@ -1,0 +1,62 @@
+# Docker install of mcp-agent-gateway for a Linux VPS (deployment/README.md, Docker install). Build and run from
+# the repository root; the image is built on this host, nothing goes to a registry:
+#
+#   docker compose -f deployment/docker/compose.yaml up -d --build
+#   docker compose -f deployment/docker/compose.yaml exec -it gateway claude auth login
+#   docker compose -f deployment/docker/compose.yaml exec -it gateway codex login --device-auth
+#   docker compose -f deployment/docker/compose.yaml exec -it gateway agy login --no-browser
+#   docker compose -f deployment/docker/compose.yaml exec gateway gw-admin setup
+#   docker compose -f deployment/docker/compose.yaml restart gateway
+#
+# Behind a TLS-inspecting proxy, set GW_EXTRA_CA_DIR to a folder with its *.crt and GW_BUILD_NETWORK=host
+# (the default, no-extra-ca/, is an empty folder).
+name: agent-gateway
+services:
+  gateway:
+    image: agent-gateway:local
+    build:
+      context: ../..
+      dockerfile: deployment/docker/Dockerfile
+      additional_contexts:
+        extra-ca: ${GW_EXTRA_CA_DIR:-./no-extra-ca}
+      network: ${GW_BUILD_NETWORK:-default}
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+        CODEX_VERSION: ${CODEX_VERSION:-latest}
+        NODE_VERSION: ${NODE_VERSION:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+    init: true
+    restart: unless-stopped
+    # The gateway ends its jobs within 30 s of SIGTERM.
+    stop_grace_period: 40s
+    # Only the host's own loopback reaches the gateway. Never write "8766:8766" or "0.0.0.0:8766:8766": the port
+    # would be open to the internet. Reach it from other machines through a TLS tunnel or reverse proxy that
+    # forwards to 127.0.0.1:8766 on this host (deployment/README.md, Reach beyond the host).
+    ports:
+      - "127.0.0.1:8766:8766"
+    volumes:
+      # Everything under /home/gw: the CLI logins (~/.claude, ~/.claude.json, ~/.codex, ~/.gemini), the gateway
+      # configuration (~/.config/agent-gateway) and data (~/.local/share/agent-gateway: database, keys, backups).
+      - home:/home/gw
+      # The allowed root. Team folders are /work/agent-gateway-workspaces/<team>. To give workers a host project
+      # folder, add a bind mount under /work (the folder must belong to uid 1000):
+      #   - /srv/code:/work/code
+      - work:/work
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8766/healthz', headers={'Host': '127.0.0.1:8766'}), timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Limits for the whole gateway, workers included. Uncomment and size them to the VPS.
+    # mem_limit: 4g
+    # cpus: 2
+    # pids_limit: 512
+volumes:
+  home: {}
+  work: {}

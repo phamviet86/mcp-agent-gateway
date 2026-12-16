@@ -1,7 +1,8 @@
 # agent-gateway 1.0.0 configuration (contract 0903, Install identity). Copy to $GW_CONFIG,
 # $XDG_CONFIG_HOME/agent-gateway/config.toml, or ~/.config/agent-gateway/config.toml and fill in the paths.
 # This file holds no secret. A 0.5.0 install keeps its own ~/.config/mcp-gateway/config.toml and port 8765.
-port = 8766                          # listener is always 127.0.0.1:<port>
+port = 8766                          # listener port
+listen_host = "127.0.0.1"            # bind address: 127.0.0.1 (default), ::1, 0.0.0.0, or ::; only the Docker image sets 0.0.0.0
 public_hostname = ""                 # Host that a front proxy on the host sends; empty when none
 public_path = ""                     # second endpoint path beside /mcp, such as "/agents"; empty when none
 allowed_origins = []                 # a present Origin must be listed; absent Origin passes

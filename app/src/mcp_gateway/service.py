@@ -4,7 +4,7 @@
 folder's `service/`, writes it, loads it with `launchctl` or `systemctl --user`, and waits up to 15 seconds for
 `/healthz`. `uninstall` unloads and removes the service file and keeps the configuration file and `data_dir`.
 
-There is no `--tunnel`: 1.0.0 listens on 127.0.0.1 only, and reaching it from beyond the host is the host's job
+There is no `--tunnel`: 1.0.0 listens on 127.0.0.1 unless `listen_host` says otherwise, and reaching it from beyond the host is the host's job
 (ADR 0023). The names follow the install identity of contract 0903, so 1.0.0 runs beside a 0.5.0 install.
 
 Seams: `GW_INSTALL_DIR` names the install folder (default: the folder that holds the virtual environment), and
@@ -108,12 +108,12 @@ def _load(plat: str, uid: int, file: Path) -> tuple[int, str, str]:
     return 0, "", ""
 
 
-def healthy(port: int, wait_s: float = HEALTH_WAIT_S) -> bool:
+def healthy(port: int, wait_s: float = HEALTH_WAIT_S, host: str = "127.0.0.1") -> bool:
     end = time.monotonic() + wait_s
-    url = f"http://127.0.0.1:{port}/healthz"
+    url = f"http://{host}:{port}/healthz"
     while True:
         try:
-            req = urllib.request.Request(url, headers={"Host": f"127.0.0.1:{port}"})
+            req = urllib.request.Request(url, headers={"Host": f"{host}:{port}"})
             with urllib.request.urlopen(req, timeout=2) as resp:  # noqa: S310 - fixed loopback URL
                 if resp.status == 200:
                     return True
@@ -156,8 +156,8 @@ def install(args: argparse.Namespace, settings: Settings, out: TextIO, err: Text
             if not Path(f"/var/lib/systemd/linger/{user}").exists():
                 print(f"linger is off: run `loginctl enable-linger {user}` once, so the service starts at boot "
                       "and keeps running after you log out", file=out)
-        if healthy(settings.port):
-            print(f"ok service healthy on http://127.0.0.1:{settings.port}/healthz", file=out)
+        if healthy(settings.port, host=settings.local_host):
+            print(f"ok service healthy on http://{settings.local_host}:{settings.port}/healthz", file=out)
         else:
             print(f"error: /healthz did not answer 200 within {int(HEALTH_WAIT_S)} s; log: {log_hint(plat, home)}",
                   file=err)
@@ -180,7 +180,17 @@ def uninstall(out: TextIO) -> int:
     return EXIT_OK
 
 
+def in_container() -> bool:
+    """True inside the Docker image, which sets `GW_IN_CONTAINER=1` (deployment/docker/Dockerfile)."""
+    return os.environ.get("GW_IN_CONTAINER") == "1"
+
+
 def service(args: argparse.Namespace, settings: Settings, out: TextIO, err: TextIO) -> int:
+    if in_container():
+        print("error: gw-admin service is for a native install; in the Docker image, Docker keeps the gateway "
+              "running: use `docker compose up -d`, `restart`, and `down` (deployment/README.md, Docker install)",
+              file=err)
+        return EXIT_USAGE
     if args.service_command == "install":
         return install(args, settings, out, err)
     return uninstall(out)

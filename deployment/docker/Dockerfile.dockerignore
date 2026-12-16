@@ -1,0 +1,17 @@
+# Build-context filter of deployment/docker/Dockerfile: only the application and the entrypoint go in.
+*
+!app
+!deployment/docker/entrypoint.sh
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/out
+**/data
+**/secrets
+**/dist
+**/.claude
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

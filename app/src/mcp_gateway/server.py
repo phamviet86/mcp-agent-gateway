@@ -1,7 +1,7 @@
 """`mcp-gateway serve | check | --version` (contract 0903, Commands).
 
 `serve` validates the configuration, migrates the database, recovers unfinished jobs, and listens on
-127.0.0.1 only. On SIGTERM it interrupts every running job, kills each job's process group, marks those
+`listen_host` (127.0.0.1 unless the configuration says otherwise). On SIGTERM it interrupts every running job, kills each job's process group, marks those
 jobs `interrupted`, and exits within 30 seconds.
 """
 
@@ -32,9 +32,12 @@ from mcp_gateway.settings import ConfigError, Settings, load_settings
 from mcp_gateway.tool_layer import ToolLayer
 
 log = logging.getLogger("mcp_gateway")
-LISTEN_HOST = "127.0.0.1"
 SHUTDOWN_S = 30
 EXIT_OK, EXIT_RUNTIME, EXIT_CONFIG = 0, 1, 2
+
+
+def _bracket(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
 
 
 def create_app(settings: Settings, runtimes: dict[str, AgentRuntime], clock: Clock | None = None,
@@ -53,7 +56,7 @@ def create_app(settings: Settings, runtimes: dict[str, AgentRuntime], clock: Clo
     @contextlib.asynccontextmanager
     async def lifespan(_app: Any) -> AsyncIterator[None]:
         await engine.start()
-        log.info("listening on http://%s:%d/mcp", LISTEN_HOST, settings.port)
+        log.info("listening on http://%s:%d/mcp", _bracket(settings.listen_host), settings.port)
         try:
             yield
         finally:
@@ -91,7 +94,7 @@ def _serve(settings: Settings) -> int:
     except (MigrationError, IntegrityFailure) as exc:
         log.error("database error: %s", exc)
         return EXIT_RUNTIME
-    config = uvicorn.Config(app, host=LISTEN_HOST, port=settings.port, log_level="info", access_log=False,
+    config = uvicorn.Config(app, host=settings.listen_host, port=settings.port, log_level="info", access_log=False,
                             timeout_graceful_shutdown=5, lifespan="on", proxy_headers=False, server_header=False)
     server = uvicorn.Server(config)
     # Uvicorn re-raises a captured SIGTERM or SIGINT after its graceful shutdown, which would end the process
