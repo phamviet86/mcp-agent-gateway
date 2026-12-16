@@ -1,9 +1,16 @@
-# systemd user unit of contract 0903. `gw-admin service install` renders it: {{HOME}} is the user's home
-# (for example /home/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.mcp-agent-gateway, or the app/ folder inside the
-# repository checkout), and {{PATH}} each configured runtime CLI's folder, then {{HOME}}/.local/bin,
-# /usr/local/bin, /usr/bin, and /bin. It writes ~/.config/systemd/user/mcp-agent-gateway.service and runs
-# `systemctl --user daemon-reload` and `systemctl --user enable --now mcp-agent-gateway`; run
-# `loginctl enable-linger <user>` once.
+# systemd user unit of contract 0903 (MCP service layout v3). `gw-admin service install` renders it: {{HOME}} is
+# the user's home (for example /home/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.mcp-agent-gateway,
+# or the app/ folder inside the repository checkout), {{PATH}} each configured runtime CLI's folder, then
+# {{HOME}}/.local/bin, /usr/local/bin, /usr/bin, and /bin, and the CREDENTIALS placeholder one LoadCredential= line per file in
+# the secrets folder ~/.config/mcp-agent-gateway/secrets/ (none when it holds no file). It writes
+# ~/.config/systemd/user/mcp-agent-gateway.service and runs `systemctl --user daemon-reload` and
+# `systemctl --user enable --now mcp-agent-gateway`; run `loginctl enable-linger <user>` once.
+#
+# Folders (contract 0903, Install layout): the directory directives create, with mode 0700,
+# $XDG_CONFIG_HOME/mcp-agent-gateway (config.toml, secrets/), $XDG_STATE_HOME/mcp-agent-gateway (state),
+# $XDG_CACHE_HOME/mcp-agent-gateway (cache), $XDG_STATE_HOME/log/mcp-agent-gateway (file logs), and
+# $XDG_RUNTIME_DIR/mcp-agent-gateway (runtime files, removed when the unit stops). systemd has no directive for
+# $XDG_DATA_HOME, so the gateway creates its data folder ~/.local/share/mcp-agent-gateway itself.
 [Unit]
 Description=MCP agent gateway
 Wants=network-online.target
@@ -15,6 +22,17 @@ WorkingDirectory={{PROJECT_DIR}}
 ExecStart={{PROJECT_DIR}}/.venv/bin/mcp-gateway serve
 Environment=HOME={{HOME}}
 Environment=PATH={{PATH}}
+ConfigurationDirectory=mcp-agent-gateway
+ConfigurationDirectoryMode=0700
+StateDirectory=mcp-agent-gateway
+StateDirectoryMode=0700
+CacheDirectory=mcp-agent-gateway
+CacheDirectoryMode=0700
+LogsDirectory=mcp-agent-gateway
+LogsDirectoryMode=0700
+RuntimeDirectory=mcp-agent-gateway
+RuntimeDirectoryMode=0700
+{{CREDENTIALS}}
 Restart=on-failure
 RestartSec=5
 KillMode=control-group

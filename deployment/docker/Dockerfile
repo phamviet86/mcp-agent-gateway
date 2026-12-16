@@ -6,6 +6,8 @@
 # The build context is the repository root (it uses only app/ and deployment/docker/entrypoint.sh; see
 # Dockerfile.dockerignore). Logins, data, and work folders live in volumes (compose.yaml), the programs in the
 # image (the gateway in /app), so an update is a rebuild: the volumes keep every login. The image runs as uid 10001,
+# Folders follow MCP service layout v3: team folders in /data/teams, secrets as files at /run/secrets (Compose
+# secrets), cache at /cache in the container layer, logs to stdout and stderr only. No secret is baked in.
 # or as the owner's uid and gid (GW_UID, GW_GID, from .env) because the container writes a bind-mounted workspace.
 #
 # Build arguments (all optional):
@@ -75,10 +77,12 @@ RUN mkdir -p /opt/agy && curl -fsSL https://antigravity.google/cli/install.sh | 
     && /opt/agy/agy --version
 
 # uid 10001 (MCP service layout), or the owner's uid and gid for a container that writes a bind-mounted workspace.
-# /data (database, keys) and the home folder (CLI logins) are owned by it, so a new named volume at each path
-# starts with that owner. /work (workspace root) and /config are bind mounts from the host.
+# /data (database, keys, team folders) and the home folder (CLI logins) are owned by it, so a new named volume at
+# each path starts with that owner. /work (the allowed root) and /config are bind mounts from the host; /cache and
+# /state stay in the container layer (the gateway writes no file there yet).
 RUN groupadd --gid "$GW_GID" gw && useradd --create-home --uid "$GW_UID" --gid "$GW_GID" --shell /bin/bash gw \
-    && mkdir -p /data /work /config && chown gw:gw /data /work /config
+    && mkdir -p /data /work /config /cache /state && chown gw:gw /data /work /config /cache /state \
+    && chmod 0700 /data /cache /state
 COPY --from=gateway /app /app
 COPY deployment/docker/entrypoint.sh /usr/local/bin/gw-entrypoint
 RUN chmod 0755 /usr/local/bin/gw-entrypoint
@@ -93,6 +97,10 @@ ENV PATH=/app/.venv/bin:/opt/agy:${PATH} \
     GW_IN_CONTAINER=1 \
     GW_CONFIG=/config/config.toml \
     GW_DATA_DIR=/data \
+    GW_SECRETS_DIR=/run/secrets \
+    GW_STATE_DIR=/state \
+    GW_CACHE_DIR=/cache \
+    GW_RUN_DIR=/tmp/mcp-agent-gateway \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 USER gw

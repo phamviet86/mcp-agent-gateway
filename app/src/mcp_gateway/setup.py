@@ -2,12 +2,13 @@
 
 Find each runtime CLI, check its login, prove it with the contract check (contract 0607 version 7, Contract
 check, which holds the smoke run), then write the configuration file (`config.toml`: seeded by setup, edited by the owner afterwards, so it stays config) with `allowed_roots` and each runtime's
-`cli`, `enabled`, and `approvals`, keeping every other value already in the file. `--check` runs the same checks
+`cli`, `enabled`, and `approvals`, keeping every other value already in the file. Since layout v3 `--root` is optional:
+without allowed roots every session works in its team folder in the data folder (ADR 0027). `--check` runs the same checks
 and writes no configuration file. Both store each check result in `runtime_checks`, so the gateway runs no
 second check before the first job on the same CLI version.
 
 The contract check is `gw_jobs.contract_check` of the 0203 module: it drives the adapter directly, with new
-temporary folders under the first allowed root, outside every session and job row, because the command runs
+temporary folders under the first allowed root (else under the default team-folder root `<data folder>/teams`), outside every session and job row, because the command runs
 before any service exists (contract 0903, gw-admin setup). Its smoke step follows the engine's end rules: the
 run must complete without a lead question and with no denied permission request.
 
@@ -40,6 +41,8 @@ from mcp_gateway.settings import (
     config_path,
     data_dir_of,
     gateway_folders,
+    secrets_dir,
+    teams_dir,
 )
 
 SETUP_RUNTIMES = {"claude": "claude", "codex": "codex", "antigravity": "agy"}   # runtime -> CLI name on PATH
@@ -189,17 +192,19 @@ def setup(args: argparse.Namespace, out: TextIO, err: TextIO, clock: Any = None)
     path = Path(args.config) if args.config else config_path()
     try:
         raw = read_raw(path)
-        if raw is None and not args.root:
-            print(f"error: no configuration file at {path}; pass --root <folder> for the first setup", file=err)
-            return EXIT_USAGE
         roots = check_roots(list(args.root) if args.root else list((raw or {}).get("allowed_roots") or []),
                             gateway_folders(data_dir_of(raw or {}), path.parent))
+        workspaces = (raw or {}).get("workspaces")
+        if not roots and isinstance(workspaces, dict) and workspaces.get("enabled") is False:
+            raise ConfigError("allowed_roots", "pass --root <folder>: team folders are off, so the gateway needs "
+                                               "at least one allowed root")
     except ConfigError as exc:
         print(str(exc), file=err)
         return EXIT_USAGE
     raw = raw or {}
+    work = roots[0] if roots else _team_root(raw)
     tables: dict[str, Any] = raw["runtimes"] if isinstance(raw.get("runtimes"), dict) else {}
-    outcomes = [asyncio.run(check_runtime(name, dict(tables.get(name) or {}), roots[0]))
+    outcomes = [asyncio.run(check_runtime(name, dict(tables.get(name) or {}), work))
                 for name in SETUP_RUNTIMES]
     for item in outcomes:
         print(item.line(), file=out)
@@ -208,8 +213,29 @@ def setup(args: argparse.Namespace, out: TextIO, err: TextIO, clock: Any = None)
         written = list(args.root) if args.root else list(raw.get("allowed_roots") or roots)
         write_config(path, dump_toml(merged(raw, written, outcomes)))
         print(f"wrote {path}", file=out)
+        _secrets_folder(out)
     _audit(raw, outcomes, args.check, clock)
     return EXIT_OK if any(item.passed for item in outcomes) else EXIT_NONE
+
+
+def _secrets_folder(out: TextIO) -> None:
+    """Create the native install's secrets folder with mode 0700 (layout v3, Direct install); the Docker image
+    sets `GW_SECRETS_DIR=/run/secrets`, which Compose owns, so nothing is made there."""
+    if os.environ.get("GW_SECRETS_DIR"):
+        return
+    folder = secrets_dir()
+    if not folder.is_dir():
+        folder.mkdir(parents=True, mode=0o700)
+        os.chmod(folder, 0o700)
+        print(f"made {folder} (mode 0700) for secret files", file=out)
+
+
+def _team_root(raw: dict[str, Any]) -> str:
+    """The default team-folder root `<data folder>/teams`, made with mode 0700: the contract check's folder when
+    the configuration lists no allowed root (ADR 0027)."""
+    root = str(teams_dir(data_dir_of(raw)))
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return root
 
 
 def _audit(raw: dict[str, Any], outcomes: list[Outcome], check: bool, clock: Any) -> None:

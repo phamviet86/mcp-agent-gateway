@@ -1104,3 +1104,22 @@ def test_t0203_51_team_named_folder(gateway_factory, workdir: Path) -> None:  # 
         later = run(client, None, "echo b", team=first["team"], name="t51-off-b")
         assert os.path.realpath(later["cwd"]) == project, later
         client.wait_job(later["job"])
+
+
+def test_t0203_60_stateless_handles(gateway: Gateway, workdir: Path) -> None:
+    """MCP service layout v3, Both modes: a job handle is a secure random value, its row is stored before the
+    receipt, the record is reached only by the verified client that owns it, and results carry a time to live."""
+    with gateway.client(gateway.key(tools="simple")) as a, gateway.client(gateway.key(tools="simple")) as b:
+        receipts = [run(a, workdir, f"echo h{n}", name=f"t60-{n}") for n in range(3)]
+        handles = [r["job"] for r in receipts]
+        assert all(re.fullmatch(r"job_[0-9a-f]{16}", h) for h in handles) and len(set(handles)) == 3
+        sessions = [r["session"] for r in receipts]
+        assert all(re.fullmatch(r"ses_[0-9a-f]{16}", s) for s in sessions)
+        for handle in handles:   # committed before the receipt returned
+            assert gateway.query("SELECT id FROM jobs WHERE id = ?", (handle,)), handle
+        for handle in handles:
+            assert a.wait_job(handle)["state"] == "done"
+            for tool, args in (("status", {"job": handle}), ("wait", {"jobs": [handle], "timeout_s": 1})):
+                assert err(b.call(tool, args))["code"] == "not_found", tool
+    ttl = int(load_settings(gateway.config_path).results["ttl_s"])
+    assert ttl == 604800   # results live 7 days by default ([results].ttl_s), then the job record expires

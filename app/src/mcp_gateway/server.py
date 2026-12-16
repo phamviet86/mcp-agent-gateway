@@ -28,7 +28,14 @@ from mcp_gateway import __version__
 from mcp_gateway.clock import Clock
 from mcp_gateway.notifications import codex_cli
 from mcp_gateway.registry import build_runtimes
-from mcp_gateway.settings import ConfigError, Settings, load_settings
+from mcp_gateway.settings import (
+    ConfigError,
+    Settings,
+    check_secret_file,
+    load_settings,
+    secret_files,
+    secrets_dir,
+)
 from mcp_gateway.tool_layer import ToolLayer
 
 log = logging.getLogger("mcp_gateway")
@@ -110,6 +117,24 @@ def _serve(settings: Settings) -> int:
     return EXIT_OK
 
 
+def _check_secrets() -> bool:
+    """Print the `secrets` line: each reachable secret file by name and source, never a value; True on a failure.
+
+    No gateway item reads a secret in layout v3; the line shows that the layout v3 mechanism finds the files that
+    `LoadCredential=` or Compose `secrets` pass, and that each has mode 0600 or stricter (contract 0903).
+    """
+    try:
+        files = secret_files()
+        for _name, path, source in files:
+            check_secret_file(path, source)
+    except (OSError, ConfigError) as exc:
+        print(f"fail secrets: {exc}")
+        return True
+    names = ", ".join(f"{name} ({source})" for name, _path, source in files) or "none"
+    print(f"ok secrets {secrets_dir()}: {names}")
+    return False
+
+
 async def _check(settings: Settings) -> int:
     failed = False
     print(f"ok config {settings.path}")
@@ -133,6 +158,7 @@ async def _check(settings: Settings) -> int:
         print(f"ok notify_codex true (codex queue through {codex.cli})")
     else:
         print("ok notify_codex true (no message is sent: [runtimes.codex].cli is not an executable file)")
+    failed = _check_secrets() or failed
     runtimes = build_runtimes(settings)
     for name, runtime in runtimes.items():
         conf = settings.runtimes[name]

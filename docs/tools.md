@@ -79,7 +79,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
 | `task` | string, required | none | 1 to 100000 characters; the task for the worker |
-| `cwd` | string | worker: its own `cwd` | Optional. Without it a new session from a client works in the folder of the team's newest session that the client opened (a named project folder or the team folder), else in its team folder (`[workspaces]`); the receipt's `cwd` names it. With team folders off, a new session of a team that never named a folder needs it. Absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
+| `cwd` | string | worker: its own `cwd` | Optional. Without it a new session from a client works in the folder of the team's newest session that the client opened (a named project folder or the team folder), else in its team folder (`[workspaces]`, by default `<data folder>/teams/<team label>`); the receipt's `cwd` names it. With team folders off, a new session of a team that never named a folder needs it. Absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
 | `name` | string | none | Required for a new session; pattern `^[a-z0-9][a-z0-9-]{0,39}$`; `conflict` when the name is taken |
 | `session` | string | none | Name or id of an existing session of this runtime; makes the call a follow-up |
 | `model` | string | the runtime's default model in `runtimes` | Up to 100 characters; must be a listed model |

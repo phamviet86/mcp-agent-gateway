@@ -33,7 +33,7 @@ Choose Docker for a VPS: the workers' files stay isolated and one image holds ev
 
 ### Native
 
-1. Clone the repository anywhere; the clone is source for install and upgrade only. Install the runtime into `~/.mcp-agent-gateway` (a disposable `.venv` and the service templates) from `app/` of the clone. Keep the clone, `~/.mcp-agent-gateway`, and the folders of step 3 outside every folder you will list in `allowed_roots`.
+1. Clone the repository anywhere; the clone is source for install and upgrade only. Install the runtime into `~/.mcp-agent-gateway` (a disposable `.venv` and the service templates) from `app/` of the clone. Keep the clone, `~/.mcp-agent-gateway`, and the gateway's own folders (step 3 and the list after step 4) outside every folder you will list in `allowed_roots`.
 
    ```bash
    git clone <repository-url> ~/src/mcp-agent-gateway
@@ -43,7 +43,7 @@ Choose Docker for a VPS: the workers' files stay isolated and one image holds ev
    ```
 
 2. Install each CLI you want and sign in to it yourself (`claude`, `codex`, `agy`).
-3. Set up the host for each folder where jobs may run. The command checks each CLI and writes `~/.config/mcp-agent-gateway/config.toml` (folder mode `0700`, file `0600`), which you then edit by hand:
+3. Set up the host. The command checks each CLI, writes `~/.config/mcp-agent-gateway/config.toml` (folder mode `0700`, file `0600`), which you then edit by hand, and makes the empty secrets folder `~/.config/mcp-agent-gateway/secrets/` (mode `0700`). `--root <folder>` is optional: add it, once per folder, to let clients name a project folder as `cwd`. Without it every session works in its own team folder in the data folder.
 
    ```bash
    ~/.mcp-agent-gateway/.venv/bin/gw-admin setup --root ~/code
@@ -55,7 +55,16 @@ Choose Docker for a VPS: the workers' files stay isolated and one image holds ev
    ~/.mcp-agent-gateway/.venv/bin/gw-admin service install
    ```
 
-Expect `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. Logs: `journalctl --user -u mcp-agent-gateway` on Linux, `~/Library/Logs/mcp-agent-gateway.{out,err}.log` on macOS. Back up `~/.local/share/mcp-agent-gateway/` (the data), and keep `~/.config/mcp-agent-gateway/` private.
+Expect `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. Where the files are:
+
+| Kind | Linux | macOS |
+| --- | --- | --- |
+| Configuration and secrets | `~/.config/mcp-agent-gateway/` (`config.toml`, `secrets/`) | `~/Library/Application Support/mcp-agent-gateway/config/` and `secrets/` |
+| Data: database, hashed keys, team folders | `~/.local/share/mcp-agent-gateway/` (team folders in `teams/`) | `~/Library/Application Support/mcp-agent-gateway/data/` (team folders in `teams/`) |
+| State and cache | `~/.local/state/mcp-agent-gateway/`, `~/.cache/mcp-agent-gateway/` | `~/Library/Application Support/mcp-agent-gateway/state/`, `~/Library/Caches/mcp-agent-gateway/` |
+| Logs | `journalctl --user -u mcp-agent-gateway` | `~/Library/Logs/mcp-agent-gateway/out.log` and `err.log` |
+
+Back up the configuration, secrets, and data folders, and keep the first two private. The state and cache folders can be lost. The team folders are data: the gateway deletes an idle one with every file in it after `[workspaces].idle_days` (default 7), so copy out what you keep and never put your own files there; set `idle_days = 0` to keep every folder.
 
 Run the native install or the Docker install of this project on a host, never both: both use `127.0.0.1:8766`.
 
@@ -83,7 +92,7 @@ Run the native install or the Docker install of this project on a host, never bo
    docker compose restart gateway
    ```
 
-Expect `setup` to print one `pass <name> <version> approvals auto` line per working runtime, and `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. On the VPS the workers see `/work`, the workspace folder you created. Mounts, volumes, backup, and update are in [deployment/README.md](deployment/README.md#docker-install-linux-vps).
+Expect `setup` to print one `pass <name> <version> approvals auto` line per working runtime, and `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. On the VPS the workers see `/work`, the workspace folder you created, for your own projects; sessions that name no `cwd` work in `/data/teams/<team label>` in the data volume. Mounts, volumes, backup, and update are in [deployment/README.md](deployment/README.md#docker-install-linux-vps).
 
 ## Quick start
 
@@ -118,15 +127,16 @@ Use mcp-agent-gateway: ask codex to find why the login test fails in <project fo
 and run the tests. Session name fix-login. Wait for the result and summarize it.
 ```
 
-In Docker, `cwd` is a path inside the container, such as `/work/code/app`. [docs/usage.md](docs/usage.md) covers teams, job states, peers, and files; [docs/tools.md](docs/tools.md) has every parameter.
+A session that names no `cwd` works in its team folder, `<data folder>/teams/<team label>` (in Docker, `/data/teams/<team label>`). In Docker, a `cwd` is a path inside the container, such as `/work/code/app`. [docs/usage.md](docs/usage.md) covers teams, job states, peers, and files; [docs/tools.md](docs/tools.md) has every parameter.
 
 ## Configuration
 
-`gw-admin setup` seeds `~/.config/mcp-agent-gateway/config.toml` (in Docker, `config/config.toml` of the clone, mounted at `/config`) and you edit it afterwards. The database and the hashed keys live in the data folder (`~/.local/share/mcp-agent-gateway/`; in Docker, the volume `mcp-agent-gateway-data`). A first run needs three settings:
+`gw-admin setup` seeds `~/.config/mcp-agent-gateway/config.toml` (in Docker, `config/config.toml` of the clone, mounted at `/config`) and you edit it afterwards. The database and the hashed keys live in the data folder (`~/.local/share/mcp-agent-gateway/`; in Docker, the volume `mcp-agent-gateway-data`). The data folder also holds the team folders (macOS paths are in the table under [Native](#native)). Two settings matter first:
 
-- `allowed_roots`: the folders where jobs may run; `gw-admin setup --root <folder>` replaces the list.
+- `allowed_roots`: the folders where a client may name a `cwd`; `gw-admin setup --root <folder>` replaces the list. It may be empty: then every session works in its team folder. Only an explicit `[workspaces].root` moves the team folders; `allowed_roots` alone does not.
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
-- `port` (default 8766) and `listen_host` (default `127.0.0.1`; only the Docker image sets `0.0.0.0`).
+
+Two more settings you may change: `port` (default 8766) and `listen_host` (default `127.0.0.1`; only the Docker image sets `0.0.0.0`).
 
 Restart the service after a change. Every key, default, and rule is in [docs/configuration.md](docs/configuration.md).
 
@@ -136,6 +146,8 @@ Restart the service after a change. Every key, default, and rule is in [docs/con
 > With the default `approvals = "auto"`, each worker runs with your full user access: it starts in `cwd` but may read, write, and run commands anywhere your user can. Set `approvals = "cli"` for a runtime to let its own configuration decide.
 
 - Anyone with a client key can start such workers. Issue one key per client (the gateway stores only its hash and shows it once), keep each key in `MCP_AGENT_GATEWAY_API_KEY` or your client's secret store, never in the gateway's folders, and revoke an exposed one with `gw-admin key revoke <name>`.
+- Secrets are files, never environment values: a secret goes in its own file (mode `0600`) in the secrets folder, `~/.config/mcp-agent-gateway/secrets/` natively or `./secrets/` granted as a Compose secret in Docker. The gateway issues its own client keys and reads no secret file yet; `mcp-gateway check` lists the files it finds, never a value.
+- The `cwd` and file-path checks limit where a client may point a job; they are no isolation. A worker runs as your user and can read the database beside its team folder.
 - A file ticket URL (`.../files/<token>`) works once, for 300 seconds by default, with no key. Change that with `[files] ticket_ttl_s`, or remove the file tools with `[files] enabled = false`.
 - The gateway listens on `127.0.0.1` only (Docker publishes the port on the host's `127.0.0.1` only). Securing anything that exposes it beyond the host is your job.
 - Run `gw-admin pause` to stop all agent work at once.
@@ -145,7 +157,7 @@ Report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 ## Troubleshooting
 
 - `gw-admin setup` prints `fail <name> <reason>`: fix that CLI's install or login, then run `setup` again.
-- `cwd_not_allowed`: the folder is outside `allowed_roots`, or under the configuration or data folder.
+- `cwd_not_allowed`: the folder is outside `allowed_roots` and the team folders, or is the configuration, data, state, cache, or secrets folder itself or inside it (a team folder in `<data folder>/teams` is the one exception).
 - `gw-admin connect claude-code` exits 2 with a `CLAUDECODE=1` hint: run it in your own terminal.
 - `service install` times out because the port is taken (for example by the Docker install of this project on 8766): stop that install, or set `port` to a free port, and run it again.
 

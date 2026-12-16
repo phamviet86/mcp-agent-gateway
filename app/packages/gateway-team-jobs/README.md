@@ -33,3 +33,5 @@ Contract: [0203-background-jobs.md](../../../../stacks/07-ai-apps/0705-mcp-agent
 - Job numbers come from the team's counter `teams.last_job_number` and are never reused, also after `delete` removes a job row.
 - A disabled runtime is refused with `disabled_runtime` naming the runtime.
 - Cases `T0203-01` to `T0203-38` drive the engine through a real gateway over HTTP, as they did as 0602 cases; only `T0203-39` to `T0203-42` build the engine in-process as the contract-test defaults say.
+- Team folders are data (MCP service layout v3): the default root is `<data folder>/teams`. `TeamJobEngine.in_team_area()` lets a `cwd` strictly inside that root pass the `cwd` rules, and `check_root()` gives the contract check the first allowed root, else the team-folder root (made with mode `0700`), so `allowed_roots` may be empty.
+- Job and session handles are `secrets.token_hex` values scoped to the caller's principal, stored before the receipt, and expiring with `[results].ttl_s` (case `T0203-60`); the engine never uses MCP roots.

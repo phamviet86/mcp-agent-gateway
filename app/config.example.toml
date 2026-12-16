@@ -1,14 +1,15 @@
-# mcp-agent-gateway configuration (contract 0903, MCP service layout v2). `gw-admin setup` seeds this file; after that it is yours. Copy it to
-# $GW_CONFIG, $XDG_CONFIG_HOME/mcp-agent-gateway/config.toml, or ~/.config/mcp-agent-gateway/config.toml (folder
-# mode 0700, file mode 0600; Docker: config/config.toml of the clone) and edit it by hand. `gw-admin setup` writes
-# allowed_roots and the [runtimes.*] tables and keeps every other key. This file holds no secret.
+# mcp-agent-gateway configuration (contract 0903, MCP service layout v3). `gw-admin setup` seeds this file; after that it is yours.
+# Copy it to $GW_CONFIG, else on Linux $XDG_CONFIG_HOME/mcp-agent-gateway/config.toml or ~/.config/mcp-agent-gateway/config.toml,
+# on macOS ~/Library/Application Support/mcp-agent-gateway/config/config.toml (folder mode 0700, file mode 0600; Docker:
+# config/config.toml of the clone) and edit it by hand. `gw-admin setup` writes allowed_roots and the [runtimes.*] tables and
+# keeps every other key. This file holds no secret: secrets are files in the secrets folder (contract 0903, Secrets).
 port = 8766                          # listener port
 listen_host = "127.0.0.1"            # bind address: 127.0.0.1 (default), ::1, 0.0.0.0, or ::; only the Docker image sets 0.0.0.0
 public_hostname = ""                 # Host that a front proxy on the host sends; empty when none
 public_path = ""                     # second endpoint path beside /mcp, such as "/agents"; empty when none
 allowed_origins = []                 # a present Origin must be listed; absent Origin passes
-allowed_roots = ["/Users/me/code"]   # cwd must lie under one of these; keep the runtime, config, data, and state folders outside them
-data_dir = ""                        # empty: $GW_DATA_DIR, else $XDG_DATA_HOME/mcp-agent-gateway or ~/.local/share/mcp-agent-gateway
+allowed_roots = ["/Users/me/code"]   # a client's cwd must lie under one of these; may be empty (then sessions work only in team folders); keep the gateway's folders outside them
+data_dir = ""                        # empty: $GW_DATA_DIR, else $XDG_DATA_HOME/mcp-agent-gateway or ~/.local/share/mcp-agent-gateway (macOS: ~/Library/Application Support/mcp-agent-gateway/data)
 keepalive_s = 15                     # SSE comment interval; 0 only for check C1
 # notify_codex (decision 16): when an interactive Codex session assigns a top-level job over 127.0.0.1,
 # run "<[runtimes.codex].cli> queue --thread <id> --message ..." once after the job is done, needs_input, or
@@ -20,9 +21,10 @@ notify_codex = true
 # after a smoke run of each runtime, keeping every other value. There is no [public] table: `gw-admin connect claude-ai --url <https URL>`
 # takes the public address that the host's own tunnel or reverse proxy provides.
 
-# Team folders: a new session without cwd works in <root>/<team label>, shared by the team's workers. The hourly
-# cleanup deletes a folder idle_days after the team's last activity (0: never). root defaults to
-# <first allowed root>/mcp-agent-gateway-workspaces and must lie inside an allowed root.
+# Team folders: a new session without cwd works in <root>/<team label>, shared by the team's workers. They are data:
+# root defaults to <data folder>/teams, backed up with the database. A root you set must lie inside an allowed root,
+# such as <first allowed root>/mcp-agent-gateway-workspaces (the layout v2 default). The hourly cleanup deletes a folder
+# and every file in it idle_days after the team's last activity (default 7; 0: never), so copy out what you keep.
 [workspaces]
 enabled = true
 # root = "/Users/me/code/mcp-agent-gateway-workspaces"

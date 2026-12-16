@@ -8,15 +8,18 @@
 #   docker compose exec gateway gw-admin setup
 #   docker compose restart gateway
 #
-# Files in this folder (MCP service layout v2): compose.yaml; .env (mode 0600, optional; copy .env.example: the
-# owner's UID and GID, the workspace folder, build versions, proxy values, API-key logins of the CLIs); config/
-# (config.toml: the entrypoint seeds it on the first start and `gw-admin setup` updates it; edit it on the host).
+# Files in this folder (MCP service layout v3): compose.yaml; .env (mode 0600, optional; copy .env.example: the
+# owner's UID and GID, the workspace folder, build versions, proxy values; never a secret value); config/
+# (config.toml: the entrypoint seeds it on the first start and `gw-admin setup` updates it; edit it on the host);
+# secrets/ (mode 0700, one file per secret, mode 0600, granted below as Compose secrets and read at
+# /run/secrets/<name>; empty unless you add one).
 # Create the workspace folder as yourself before the first start (mkdir -p ~/mcp-workspace/mcp-agent-gateway):
 # the container runs as your uid and gid, so you can edit and delete what the workers write without sudo, and
 # Docker would otherwise create the folder as root. The image is built with that uid and gid: rebuild after a change.
-# State (database, hashed client keys) is in the volume mcp-agent-gateway-data at /data: the only volume to back
-# up, with the logins in mcp-agent-gateway-home (secret). The gateway reads no secret file, so there is no secrets/
-# mount, and it writes no file log, so there is no state volume: logs go to `docker compose logs`.
+# Data (database, hashed client keys, and the team folders in /data/teams that sessions work in) is in the volume
+# mcp-agent-gateway-data: back it up. The CLI logins in mcp-agent-gateway-home are secrets (no plain backup). The
+# gateway keeps no state file and no runtime file, so there is no state volume; its cache, /cache, lives in the
+# container layer and may vanish with the container. Logs go to `docker compose logs`, kept by the local driver.
 # Do not run this install and a direct (systemd or launchd) install of the same project at the same time: both
 # want 127.0.0.1:8766.
 #
@@ -44,19 +47,23 @@ services:
       - path: .env
         required: false
     environment:
-      # The same settings variables as the direct install, pointed at the container's folders.
+      # The same settings variables as the direct install, pointed at the container's folders. Secrets come as
+      # files from /run/secrets; an environment variable may hold only a path.
       GW_CONFIG: /config/config.toml
       GW_DATA_DIR: /data
+      GW_SECRETS_DIR: /run/secrets
+      GW_STATE_DIR: /state
+      GW_CACHE_DIR: /cache
+      GW_RUN_DIR: /tmp/mcp-agent-gateway
     # The owner's uid and gid (from .env), so the workspace the container writes stays editable by the owner.
     # Without .env the default is uid 10001 of the layout, which then owns the workspace folder.
     user: "${UID:-10001}:${GID:-10001}"
     init: true
     restart: unless-stopped
+    # The local driver rotates by default (100 MB per container, 5 compressed files of 20 MB); json-file rotates
+    # nothing.
     logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+      driver: local
     # The gateway ends its jobs within 30 s of SIGTERM.
     stop_grace_period: 40s
     # Only the host's own loopback reaches the gateway (Docker Engine 28 or later keeps it unreachable from the
@@ -66,17 +73,24 @@ services:
     ports:
       - "127.0.0.1:8766:8766"
     volumes:
-      # Database, hashed client keys, and backups: the data to back up.
+      # Database, hashed client keys, backups, and the team folders /data/teams/<team label> that sessions work in
+      # when they name no cwd: the data to back up. The gateway removes an idle team folder after
+      # [workspaces].idle_days (default 7), which deletes that folder's files.
       - mcp-agent-gateway-data:/data
       # config.toml (seeded on the first start, edited by you), on the host so you can edit it without sudo.
       - ./config:/config
       # The CLI logins (~/.claude, ~/.claude.json, ~/.codex, ~/.gemini): a secret store, fresh headless logins made
       # inside the container (a Keychain login of the host cannot be reused). Never mount it into a workspace.
       - mcp-agent-gateway-home:/home/gw
-      # The workspace root (allowed_roots = ["/work"]): a host folder, never a named volume. The gateway creates
-      # /work/mcp-agent-gateway-workspaces/<team> in it. To give workers a project folder too, bind it under /work:
+      # The allowed root (allowed_roots = ["/work"]): a host folder for the owner's own projects, never a named
+      # volume. A client names a cwd inside it; to give workers a project folder, bind it under /work:
       #   - /srv/code:/work/code
       - ${MCP_WORKSPACE_DIR:-~/mcp-workspace/mcp-agent-gateway}:/work
+    # Secrets (category 3): each file of ./secrets/ that you add, granted here and read at /run/secrets/<name>.
+    # Compose bind-mounts a file secret with its host owner and mode, so keep it 0600 and owned by UID. The
+    # gateway itself reads no secret yet; `mcp-gateway check` lists each file it finds. Example:
+    # secrets:
+    #   - example-key
     # The image's HEALTHCHECK probes /healthz.
     cap_drop: [ALL]
     security_opt:
@@ -90,3 +104,7 @@ volumes:
     name: mcp-agent-gateway-data
   mcp-agent-gateway-home:
     name: mcp-agent-gateway-home
+# Top-level secrets, one per file in ./secrets/ (mcp-agent-gateway-<secret> in the layout's terms). Example:
+# secrets:
+#   example-key:
+#     file: ./secrets/example-key
