@@ -25,8 +25,8 @@ from gw_testkit.mcp import REV_NEW, REV_OLD, McpClient, RpcError, parse_sse
 DEFAULT_MARKER = "integration"  # added by conftest to every test without its own level marker
 
 TOOL_ORDER = ["assign", "steer", "interrupt", "list", "result", "transcript", "archive", "unarchive", "delete",
-              "prune", "catalog", "peers"]
-READ_TOOLS = ["list", "result", "transcript", "catalog", "peers"]
+              "prune", "catalog", "peers", "upload", "download", "files"]   # the file tools close both sets
+READ_TOOLS = ["list", "result", "transcript", "catalog", "peers", "download", "files"]
 
 
 # ---- tool cases ---------------------------------------------------------------------------------------
@@ -654,7 +654,7 @@ def test_t0602_70_codex_message_live() -> None:
 
 # ---- team and peer cases (version 5, ADR 0019) ----------------------------------------------------------
 
-SIMPLE_ORDER = ["fake", "fake-bare", "wait", "status", "stop", "reply", "runtimes"]   # client keys (version 7)
+SIMPLE_ORDER = ["fake", "fake-bare", "wait", "status", "stop", "reply", "runtimes", "upload", "download", "files"]   # client keys (version 7)
 WORKER_ORDER = ["fake", "fake-bare", "wait", "status", "stop", "reply"]               # capability tokens
 
 
@@ -776,7 +776,7 @@ RUNTIME_ENTRY_KEYS = {"cli", "version", "logged_in", "auth_method", "approvals",
 def test_t0602_94_runtimes_tool(gateway: Gateway, workdir: Path) -> None:
     with gateway.client(gateway.key(tools="simple")) as client:
         tools = {t["name"]: t for t in client.list_tools()}
-        assert list(tools)[-1] == "runtimes" and len(tools) == 7     # 2 runtime tools + 5: 8 with 3 runtimes
+        assert list(tools)[6] == "runtimes" and len(tools) == 10    # 2 runtime tools + 5 + 3 file tools
         assert tools["runtimes"]["annotations"]["readOnlyHint"] is True
         assert tools["runtimes"]["inputSchema"]["properties"] == {}
         out = client.call("runtimes")

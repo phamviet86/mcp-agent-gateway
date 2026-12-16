@@ -19,7 +19,7 @@ REGISTRY = {
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
 TOP_KEYS = {"port", "public_hostname", "public_path", "allowed_origins", "allowed_roots", "data_dir",
-            "keepalive_s", "limits", "results", "runtimes", "notify_codex", "peers", "workspaces"}
+            "keepalive_s", "limits", "results", "runtimes", "notify_codex", "peers", "workspaces", "files"}
 # Contract 0903 version 6 (stack 1.0.0): the team limits of contract 0203 replace the 0.5.0 delegation limits.
 LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeout_s": 3600, "chain_budget_s": 7200,
                   "max_running": 4, "calls_per_min": 60, "assign_per_min": 10}
@@ -33,6 +33,10 @@ RUNTIME_KEYS = {"enabled", "cli", "approvals"}
 WORKSPACE_KEYS = {"enabled", "root", "idle_days"}
 WORKSPACE_DIR = "agent-gateway-workspaces"
 DEFAULT_IDLE_DAYS = 7
+# [files]: the file channel (upload, download, files tools and the one-time URLs beside the MCP endpoint).
+FILES_KEYS = {"enabled", "max_upload_mb", "inline_max_kb", "ticket_ttl_s"}
+FILES_DEFAULTS = {"max_upload_mb": 100, "inline_max_kb": 256, "ticket_ttl_s": 300}
+FILES_BOUNDS = {"max_upload_mb": (1, 10240), "inline_max_kb": (1, 2048), "ticket_ttl_s": (10, 3600)}
 # Contract 0903 version 7 (ADR 0024): keys of the [runtimes] table itself, beside the [runtimes.<name>] tables.
 RUNTIMES_TABLE_KEYS = {"daily_check"}
 # Removed in 0.3.0 (stack decision 11): sandbox and network belong to each runtime CLI's own config.
@@ -84,6 +88,10 @@ class Settings:
     daily_check: bool = False   # [runtimes].daily_check: one contract check per runtime a day (ADR 0024)
     workspace_root: str | None = None   # [workspaces]: the folder that holds one folder per team; None when off
     workspace_idle_s: int = DEFAULT_IDLE_DAYS * 86400   # 0: team folders are never removed
+    files_enabled: bool = True          # [files].enabled: false removes upload, download, and files
+    files_max_upload_mb: int = FILES_DEFAULTS["max_upload_mb"]
+    files_inline_max_kb: int = FILES_DEFAULTS["inline_max_kb"]
+    files_ticket_ttl_s: int = FILES_DEFAULTS["ticket_ttl_s"]
 
     @property
     def config_dir(self) -> Path:
@@ -206,6 +214,7 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     results = {k: _int(results_raw.get(k, v), f"results.{k}", 1) for k, v in RESULT_DEFAULTS.items()}
     workspace_root, workspace_idle_s = parse_workspaces(_table(raw, "workspaces", WORKSPACE_KEYS), resolved,
                                                         data_dir, path.parent)
+    files_enabled, files_values = parse_files(_table(raw, "files", FILES_KEYS))
     runtimes_raw = raw.get("runtimes", {})
     if not isinstance(runtimes_raw, dict) or not runtimes_raw:
         raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
@@ -247,7 +256,21 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
                     allowed_roots=tuple(resolved), data_dir=data_dir, keepalive_s=keepalive, limits=limits,
                     results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex,
                     peers_enabled=peers_enabled, public_path=public_path, daily_check=daily_check,
-                    workspace_root=workspace_root, workspace_idle_s=workspace_idle_s)
+                    workspace_root=workspace_root, workspace_idle_s=workspace_idle_s, files_enabled=files_enabled,
+                    files_max_upload_mb=files_values["max_upload_mb"], files_inline_max_kb=files_values["inline_max_kb"],
+                    files_ticket_ttl_s=files_values["ticket_ttl_s"])
+
+
+def parse_files(table: dict[str, Any]) -> tuple[bool, dict[str, int]]:
+    """Validate `[files]`; return `enabled` and the three limits."""
+    enabled = table.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError("files.enabled", "must be true or false")
+    values = {}
+    for key, default in FILES_DEFAULTS.items():
+        low, high = FILES_BOUNDS[key]
+        values[key] = _int(table.get(key, default), f"files.{key}", low, high)
+    return enabled, values
 
 
 def _inside(path: str, root: str) -> bool:

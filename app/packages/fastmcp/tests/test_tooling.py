@@ -15,7 +15,7 @@ from gw_tooling.runtime_api import (
     permission_request,
     with_questions,
 )
-from gw_tooling.tools import TOOL_ORDER, SchemaError, build_tools, full_tools, validate
+from gw_tooling.tools import FILE_TOOLS, TOOL_ORDER, SchemaError, build_tools, full_tools, validate
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +28,20 @@ def test_twelve_tools_in_fixed_order() -> None:
     assert {t.scope for t in tools} == {"read", "run"}
     for tool in tools:
         assert tool.input_schema["type"] == "object" and tool.input_schema.get("additionalProperties") is False
+
+
+def test_file_tools_close_both_sets_and_can_be_left_out() -> None:
+    tools = build_tools(["fake"])
+    files = [t for t in tools if t.name in FILE_TOOLS]
+    assert [t.name for t in files] == ["upload", "download", "files"] == [t.name for t in tools[-3:]]
+    assert {t.tool_set for t in files} == {"both"} and not any(t.worker for t in files)
+    assert {t.name: t.scope for t in files} == {"upload": "run", "download": "read", "files": "read"}
+    upload = files[0]
+    validate(upload.input_schema, {"team": "1.2", "path": "a/b.txt", "content": "eA==", "overwrite": True})
+    for bad in ({"team": "1.2"}, {"path": "a"}, {"team": "x", "path": "a"}, {"team": "1.2", "path": "a", "x": 1}):
+        with pytest.raises(SchemaError):
+            validate(upload.input_schema, bad)
+    assert not [t for t in build_tools(["fake"], files=False) if t.name in FILE_TOOLS]
 
 
 def test_simple_set_in_contract_order() -> None:

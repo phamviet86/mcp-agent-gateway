@@ -6,6 +6,7 @@ Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to
 
 - [Teams, workers, and labels](#teams-workers-and-labels)
 - [Team folders](#team-folders)
+- [Send and fetch files](#send-and-fetch-files)
 - [The core loop](#the-core-loop)
 - [Example prompts](#example-prompts)
 - [Job states](#job-states)
@@ -50,6 +51,32 @@ To clean up by hand on the gateway host, run `gw-admin teams clean`. It keeps a 
 | `--json` | Machine-readable output |
 
 Exit 2 means the team folders are off or the label is not a team label.
+
+## Send and fetch files
+
+A client on the web, a phone, or another host has no shared disk with the gateway, and MCP has no usable file transfer yet. The file tools `upload`, `download`, and `files` ([tools.md](tools.md#file-tools)) put files into a team's current folder, where its workers read them, and fetch what they wrote. The current folder is the one a new session of the team would work in: the project folder the team's newest session was opened in, else the team folder. Check it with `files`, whose result names `folder`.
+
+Send an input file:
+
+1. Open the team first (the file tools need its label): start one job, or reuse a team you have.
+2. A small file (up to `[files].inline_max_kb`, 256 KB by default): ask the client to call `upload` with `team`, `path`, and the file as base64 in `content`. The result has `path`, `size`, and `digest`.
+3. A large file: call `upload` without `content`. The result is a ticket. A program uses `PUT` on its `url`, for example `curl --upload-file report.pdf "<url>"`. In a browser or on a phone, open `form_url`, choose the file, and press Upload; the page works once.
+4. Tell the worker the relative path in the next task, for example "summarize `in/report.pdf` and write the summary to `out/summary.md`".
+
+Fetch an output:
+
+1. Call `files` to see what the worker wrote, with `path` for a subfolder.
+2. Call `download` with `team` and `path`. For a small file add `inline: true` to get `content` (base64) at once. Otherwise the result has a `url` and an `expiresAt`: fetch it with an HTTP `GET` before it expires (`curl -OJ "<url>"`, or open it in a browser).
+
+Rules to know:
+
+- A ticket URL works once and expires after `[files].ticket_ttl_s` seconds (300 by default). If a transfer fails, call the tool again for a new ticket.
+- The URL is the credential: it needs no API key, so send it only to the program or person that does the transfer, and never post it in a shared place.
+- `upload` refuses to replace a file unless you pass `overwrite: true`, and creates missing subfolders.
+- A path is relative to the folder, with no `..`; a symlink that leaves the folder is refused.
+- A browser page that calls a ticket URL from another origin must be listed in `allowed_origins`; the gateway's own upload page needs nothing. A client reaches the URL only if the tunnel or proxy in front of the gateway forwards `/files/` (under `/mcp` or `public_path`) without requiring a key.
+- Over loopback the URL is `http://127.0.0.1:<port>/mcp/files/<token>`; through the public host it is `https://<public_hostname>/mcp/files/<token>` (or `public_path`).
+- The cleanup of an idle team folder deletes uploaded files with it ([Team folders](#team-folders)).
 
 ## The core loop
 

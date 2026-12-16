@@ -13,7 +13,8 @@ import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -31,6 +32,17 @@ Health = Callable[[], Awaitable[bool]]
 QUERY_KEYS = frozenset({"key", "token", "api_key", "access_token"})
 MCP_PATH = "/mcp"
 INVALID_BODY = {"error": "invalid_token", "error_description": "the credentials are missing, invalid, or revoked"}
+
+
+class FileGate(Protocol):
+    """Routes beside the MCP endpoint whose URL carries its own credential (the file channel's one-time tickets).
+
+    The guard checks Host and Origin for them and skips the key check; `handle` answers the request.
+    """
+
+    def match(self, path: str) -> bool: ...
+
+    async def handle(self, request: Request) -> Response: ...
 
 
 @dataclass
@@ -60,8 +72,9 @@ class GatewayGuard:
     """Pure ASGI middleware so that every request passes the checks before routing."""
 
     def __init__(self, app: ASGIApp, config: GuardConfig, verifier: KeyVerifier, health: Health,
-                 audit_failure: AuditFailure | None = None) -> None:
+                 audit_failure: AuditFailure | None = None, files: FileGate | None = None) -> None:
         self.app = app
+        self.files = files
         self.config = config
         self.verifier = verifier
         self.health = health
@@ -72,6 +85,10 @@ class GatewayGuard:
             if scope["type"] == "lifespan":
                 await self.app(scope, receive, send)
             return
+        if self.files is not None and self.files.match(scope["path"]):
+            response = await self.file_route(scope, receive, self.files)
+            await response(scope, receive, send)
+            return
         response = await self.check(scope)
         if isinstance(response, Response):
             await response(scope, receive, send)
@@ -81,6 +98,18 @@ class GatewayGuard:
             await self.app(scope, receive, send)
         finally:
             CURRENT.reset(token)
+
+    async def file_route(self, scope: Scope, receive: Receive, files: FileGate) -> Response:
+        """A ticket URL: the Host check, then the Origin check (an allowed origin or the page's own), no key."""
+        request = Request(scope, receive)
+        host = (request.headers.get("host") or "").strip().lower()
+        if host not in self.config.allowed_hosts:
+            return PlainTextResponse("", status_code=421)
+        origin = request.headers.get("origin")
+        if origin is not None and origin not in self.config.allowed_origins \
+                and urlsplit(origin).netloc.lower() != host:
+            return PlainTextResponse("origin not allowed", status_code=403)
+        return await files.handle(request)
 
     async def check(self, scope: Scope) -> Response | RequestInfo:
         request = Request(scope)
@@ -142,8 +171,9 @@ class GatewayGuard:
 
 
 def build_app(front: McpFront, config: GuardConfig, verifier: KeyVerifier, health: Health,
-              audit_failure: AuditFailure | None = None, lifespan: Any = None) -> GatewayGuard:
+              audit_failure: AuditFailure | None = None, lifespan: Any = None,
+              files: FileGate | None = None) -> GatewayGuard:
     """The ASGI app: `GatewayGuard` around a Starlette app with one route per endpoint path (`/mcp`, `public_path`)."""
     routes = [Route(path, front.post_mcp, methods=["POST"]) for path in config.mcp_paths]
     inner = Starlette(routes=routes, lifespan=lifespan)
-    return GatewayGuard(inner, config, verifier, health, audit_failure)
+    return GatewayGuard(inner, config, verifier, health, audit_failure, files)

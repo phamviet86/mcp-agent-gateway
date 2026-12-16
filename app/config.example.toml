@@ -26,6 +26,14 @@ enabled = true
 # root = "/Users/me/code/agent-gateway-workspaces"
 idle_days = 7
 
+# File channel: the tools upload, download, and files, and one-time URLs <endpoint>/files/<token>, move files between
+# a client and the team's current folder. A ticket URL works once and needs no API key, so keep it private.
+[files]
+enabled = true                       # false: no file tools, and the ticket URLs answer 404
+max_upload_mb = 100                  # 1 to 10240; larger uploads get HTTP 413
+inline_max_kb = 256                  # 1 to 2048; largest file sent inline as base64
+ticket_ttl_s = 300                   # 10 to 3600; how long a ticket URL stays valid
+
 [peers]
 enabled = true                       # false: no worker gets a capability token or gateway tools
 

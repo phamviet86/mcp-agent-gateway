@@ -194,6 +194,27 @@ class TeamJobEngine:
                               cwd=os.path.join(root, label), reason="team folder unusable") from exc
         return self.check_cwd(folder)
 
+    async def team_files_folder(self, caller: Caller, label: str) -> str:
+        """The folder of the file channel: the team's current folder, as a new session of the team would get it.
+
+        The team must be within the caller's reach (`not_found` otherwise). That is the folder of the newest
+        session the team's client opened, else the team folder, which is made when missing. A team that never
+        opened a session and has no team folders gets `not_found`.
+        """
+        team_id = await self.rules.team(caller, label)
+        raw = await self.db(self.store.team_current_cwd, team_id)
+        if raw and not (is_team_dir(self.workspace_root, str(raw)) and os.path.basename(str(raw)) == label):
+            folder = os.path.realpath(str(raw))
+            if not os.path.isdir(folder):
+                raise EngineError("not_found", f"the folder of team {label} no longer exists", handle=label,
+                                  reason="folder gone")
+            return self.check_cwd(folder)
+        if self.workspace_root is None:
+            raise EngineError("not_found", f"team {label} has no folder: team folders are off and it named no cwd",
+                              handle=label, reason="no folder")
+        async with self.workspace_lock:
+            return await self._team_folder(team_id)
+
     def enabled_runtimes(self) -> list[str]:
         """Runtimes in configuration order that are enabled and whose CLI file exists (the `submit` default)."""
         return [n for n, r in self.settings.runtimes.items() if r.enabled and not r.missing and n in self.runtimes]

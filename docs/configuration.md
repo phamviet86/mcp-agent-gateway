@@ -10,6 +10,7 @@ Every key of the gateway's `config.toml`, with its default and the check `mcp-ga
 - [Top-level keys](#top-level-keys)
 - [peers table](#peers-table)
 - [workspaces table](#workspaces-table)
+- [files table](#files-table)
 - [limits table](#limits-table)
 - [results table](#results-table)
 - [runtimes table](#runtimes-table)
@@ -76,6 +77,19 @@ Team folders: each team gets its own folder under `root`, and a new session call
 The gateway makes a team folder (mode `0700`) with a marker file `.agent-gateway-team` on the team's first job without `cwd`, and again when a follow-up finds it gone. The last activity of a team is the latest of its opening, its jobs' events, and the sessions that work in its folder.
 
 The cleanup deletes only a folder that is a direct child of `root`, is named like a team label, is no symlink, holds the marker file, and belongs to a team with no queued or running job. It archives the sessions that worked in the folder and writes a `workspace:clean` audit row. A folder that a client named as `cwd` is never deleted. Run the cleanup by hand with [`gw-admin teams clean`](usage.md#team-folders).
+
+## files table
+
+The file channel: the tools `upload`, `download`, and `files`, and the one-time URLs `<endpoint>/files/<token>` that move large files ([usage.md](usage.md#send-and-fetch-files)).
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | `false`: the three tools are not listed and a call to one is an unknown-tool error; every ticket URL answers 404 |
+| `max_upload_mb` | integer, 1 to 10240 | `100` | Largest file a ticket accepts, in MiB; a larger upload gets HTTP 413. `upload` returns it as `maxSize` in bytes |
+| `inline_max_kb` | integer, 1 to 2048 | `256` | Largest file that travels inline as base64 in `upload` and `download`, in KiB; a larger one needs a ticket |
+| `ticket_ttl_s` | integer, 10 to 3600 | `300` | Seconds a ticket URL stays valid; it works once |
+
+Files go to and come from the team's current folder: the folder of the newest session the team's client opened, else its team folder (made when missing). Tickets live in the gateway's memory, so a restart drops them. The listener stays on `127.0.0.1`; a ticket URL reaches a client only through the tunnel or proxy that serves `public_hostname`, and `allowed_origins` also lists the web pages that may call a ticket URL from a browser.
 
 ## limits table
 

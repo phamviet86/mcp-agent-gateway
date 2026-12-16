@@ -74,7 +74,7 @@ class ToolDef:
     description: str
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
-    tool_set: str = "full"            # simple | full (contract 0602 version 5, ADR 0020)
+    tool_set: str = "full"            # simple | full (contract 0602 version 5, ADR 0020) | both (the file tools)
     runtime: str | None = None        # set on a runtime tool: the runtime it starts
 
     def listing(self, revision: str) -> dict[str, Any]:
@@ -268,10 +268,62 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
                      "jobs": {"type": "array"}, "remaining": {"type": "object"}})),
     ]
 
-def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolDef]:
-    """Every tool in contract order: the runtime tools, the rest of the simple set, then the full set."""
+FILE_TOOLS = ("upload", "download", "files")   # the file channel: in both tool sets, for client keys only
+
+
+def file_tools() -> list[ToolDef]:
+    """`upload`, `download`, and `files`: the file channel beside the 12 and the simple tools; tool set `both`.
+
+    They are left out of the list when `[files].enabled` is false. A worker never has them: it reads and writes
+    the team folder directly.
+    """
+    team = {"type": "string", "pattern": TEAM, "description": "Team label, such as 1.2"}
+    path = {"type": "string", "minLength": 1, "maxLength": 1024,
+            "description": "Path relative to the team's current folder, such as input/data.csv; no .. segments"}
+    return [
+        ToolDef("upload", "run", False, False, {"destructiveHint": True, "idempotentHint": False},
+                "Put a file into a team's current folder, where its workers read it: the folder of the newest "
+                "project the team works in, else its shared team folder. With content (base64, small files "
+                "only) the file is written at once and the result names path, size, and digest. Without content "
+                "the result is a one-time ticket: send the raw file with HTTP PUT to its url, or open form_url "
+                "in a browser to pick the file there. A ticket works once, until expiresAt, up to maxSize "
+                "bytes. An existing file is refused unless overwrite is true.",
+                obj({"team": team, "path": path,
+                     "content": {"type": "string", "description": "Base64 of the file, for a small file; omit it "
+                                                                  "to get an upload ticket instead"},
+                     "overwrite": {"type": "boolean", "default": False}}, ["team", "path"]),
+                out({"path": {"type": "string"}, "size": {"type": "integer"}, "digest": {"type": "string"},
+                     "url": {"type": "string"}, "method": {"type": "string"}, "form_url": {"type": "string"},
+                     "expiresAt": {"type": "string"}, "maxSize": {"type": "integer"}}),
+                tool_set="both"),
+        ToolDef("download", "read", False, False, {"readOnlyHint": True},
+                "Fetch a file from a team's current folder, such as a worker's output. The result names path, "
+                "size, digest (sha256:<hex>), and a one-time url to GET with HTTP before expiresAt. With inline "
+                "true and a small file, the result carries the file as base64 in content as well.",
+                obj({"team": team, "path": path, "inline": {"type": "boolean", "default": False}},
+                    ["team", "path"]),
+                out({"path": {"type": "string"}, "size": {"type": "integer"}, "digest": {"type": "string"},
+                     "url": {"type": "string"}, "expiresAt": {"type": "string"},
+                     "content": {"type": "string"}}),
+                tool_set="both"),
+        ToolDef("files", "read", False, False, {"readOnlyHint": True},
+                "List the files of a team's current folder, one level deep: path, size, modified time, and type "
+                "(file, dir, or link). Give path to list a subfolder.",
+                obj({"team": team,
+                     "path": {"type": "string", "maxLength": 1024,
+                              "description": "Subfolder relative to the team's current folder; omit it for the "
+                                             "folder itself"}}, ["team"]),
+                out({"folder": {"type": "string"}, "entries": {"type": "array", "items": {"type": "object"}},
+                     "truncated": {"type": "boolean"}}),
+                tool_set="both"),
+    ]
+
+
+def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES, files: bool = True) -> list[ToolDef]:
+    """Every tool in contract order: the runtime tools, the rest of the simple set, the full set, the file tools."""
     runtimes = list(runtime_names) or list(PRODUCTION_RUNTIMES)
-    return [runtime_tool(name) for name in runtimes] + simple_tools() + full_tools(runtimes)
+    return ([runtime_tool(name) for name in runtimes] + simple_tools() + full_tools(runtimes)
+            + (file_tools() if files else []))
 
 
 TOOL_ORDER = [t.name for t in full_tools()]          # the full set, as in 0.5.0

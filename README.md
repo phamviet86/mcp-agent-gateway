@@ -2,7 +2,8 @@
 
 An MCP server for one person that lets Claude Code, Codex, or any MCP client open a team per session and hand background coding jobs to the `claude`, `codex`, and `agy` CLIs of one host, whose workers call each other as peers.
 
-- 8 MCP tools for a client: one per runtime (`claude`, `codex`, `antigravity`), `wait`, `status`, `stop`, `reply`, and `runtimes`. Keys created with `--tools full` get the 12 tools of 0.5.0 instead.
+- 11 MCP tools for a client: one per runtime (`claude`, `codex`, `antigravity`), `wait`, `status`, `stop`, `reply`, `runtimes`, and the file tools `upload`, `download`, and `files`. Keys created with `--tools full` get the 12 tools of 0.5.0 plus the file tools instead.
+- A file channel for web, mobile, desktop, and CLI clients: send input files to a team's folder and fetch the workers' outputs, inline or through one-time URLs ([docs/usage.md](docs/usage.md#send-and-fetch-files)).
 - Every job runs in the background, natively with the CLI's own login, in its team's shared folder or a folder you choose under `allowed_roots`, and keeps its vendor session for follow-ups.
 - Each client session is a team; a worker can start a peer of another runtime in its team through the gateway, within team limits.
 - The gateway checks each CLI against its contract before the first job on a new version; `gw-admin runtimes update` updates the CLIs safely.
@@ -92,6 +93,7 @@ Show the agent-gateway status of my current team. If a job needs input, show me 
 
 - `allowed_roots`: the folders where jobs may run; `setup --root` replaces the list.
 - `[workspaces]`: each team's shared folder, used when a new session has no `cwd` and the team never named one; by default `agent-gateway-workspaces/<team>` in the first allowed root, deleted 7 days after the team's last job ([docs/usage.md](docs/usage.md#team-folders)).
+- `[files]`: the file channel's limits: `max_upload_mb` (100), `inline_max_kb` (256), `ticket_ttl_s` (300), and `enabled` ([docs/configuration.md](docs/configuration.md#files-table)).
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
 - `port`: 8766 by default; the listener is always `127.0.0.1`.
 
@@ -101,6 +103,7 @@ Every key, default, and validation rule is in [docs/configuration.md](docs/confi
 
 - Under `approvals = "auto"`, the default, each worker runs with your full user access and no gateway limit: it starts in `cwd` but may read, write, and run commands anywhere your user can. Only your own CLI deny rules stop it. Set `approvals = "cli"` for a runtime to let its own configuration decide.
 - Anyone with a client key can start such workers. Issue one key per client, never commit or paste a key, and revoke an exposed one with `gw-admin key revoke <name>`.
+- A file ticket URL (`.../files/<token>`) is a bearer credential for one transfer: it works once, for 5 minutes by default, and needs no API key. Do not paste it into a shared place.
 - The gateway serves `127.0.0.1` only. Anything that exposes it beyond the host is yours to secure.
 - Stop all agent work at once with `gw-admin pause`.
 

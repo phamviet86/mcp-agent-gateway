@@ -722,3 +722,24 @@ def test_t0903_25_workspaces_config(gateway_factory) -> None:  # type: ignore[no
         gw = gateway_factory(config=change, start=False)
         proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
         assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)
+
+
+@pytest.mark.integration
+def test_t0903_26_files_config(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    cases = [
+        ({"files": {"enabled": "yes"}}, "files.enabled"),
+        ({"files": {"max_upload_mb": 0}}, "files.max_upload_mb"),
+        ({"files": {"max_upload_mb": 100000}}, "files.max_upload_mb"),
+        ({"files": {"max_upload_mb": "big"}}, "files.max_upload_mb"),
+        ({"files": {"inline_max_kb": 0}}, "files.inline_max_kb"),
+        ({"files": {"inline_max_kb": 4096}}, "files.inline_max_kb"),
+        ({"files": {"ticket_ttl_s": 5}}, "files.ticket_ttl_s"),
+        ({"files": {"ticket_ttl_s": 7200}}, "files.ticket_ttl_s"),
+        ({"files": {"ttl": 3}}, "files.ttl"),
+    ]
+    for change, key in cases:
+        gw = gateway_factory(config=change, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)
+    gateway_factory(config={"files": {"max_upload_mb": 1, "inline_max_kb": 1, "ticket_ttl_s": 10}})   # lowest values start
+    gateway_factory(config={"files": {"max_upload_mb": 10240, "inline_max_kb": 2048, "ticket_ttl_s": 3600}})
