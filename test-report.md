@@ -35,6 +35,20 @@ Docker install on arm64 (Docker Desktop), with `UID=501 GID=20` in `.env`:
 
 Not verified: a Mac with no console login (launchd and the Keychain), CLI logins and real jobs in the container, whether `agy` keeps its login in the container after a restart, the Keychain for secrets, `newsyslog` rotation, systemd (Linux), and `LoadCredential=` in a systemd user unit.
 
+## Unreleased: systemd user unit (2026-12-16)
+
+The systemd user unit fixes of [CHANGELOG.md](CHANGELOG.md#fixes), installed as in [deployment/README.md](deployment/README.md#install) by a normal user in an Ubuntu 24.04 arm64 container with systemd 255 as PID 1, linger on, and no runtime CLI (`gw-admin setup` exit 1, every runtime disabled):
+
+| Check | Result |
+| --- | --- |
+| Before the fix | The first start logged `Unit state directory ... missing but matching configuration directory ... exists, assuming update from systemd 253 or older, creating compatibility symlink`, and `~/.local/state/mcp-agent-gateway` was a link to the configuration folder; `systemctl --user show network-online.target` gave `LoadState=not-found` |
+| Fresh install, second `service install`, restart | `/healthz` 200 each time; the state folder stayed a real folder (`0700`) and kept a file put in it; no symlink line in the journal; `systemd-analyze --user verify` exit 0 |
+| `service install` over the link | The link was replaced by an empty folder (`0700`); `config.toml` and a dummy secret file were unchanged |
+| State folder deleted, then a plain restart | systemd made the link again, as the guide warns |
+| Test harness | Package tests 122 passed. Contract suite 280 passed, 17 deselected (`live`), 0 failed, 629 s. New: `T0903-35`; changed: `T0903-06`; both fail on the code before the fix |
+
+Not verified: a real Linux host, a logout or reboot (`T0903-10`), jobs of real CLIs under the unit, and a systemd version other than 255. The link repair was narrowed to the exact link text systemd wrote after the container installs; the harness run above covers the narrowed code, and the container installs were not repeated.
+
 ## Unreleased: team folders, file channel, and connectors (2026-12-16)
 
 Three changes merged: team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) with the install folder `~/.mcp-agent-gateway`; the file channel (`upload`, `download`, `files`, the one-time ticket URLs, and `[files]`; cases `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`); and the `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`; cases `T0203-59`, `T0607-38`, `T0607-39`, `T0607-41`, `T0903-27`, and the live case `T0607-40`). Run in Docker from the project folder on the merged tree: contract suite 271 passed, 17 deselected, 0 failed, 755.9 s; package unit tests 122 passed, 0 failed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). `T0701-02` found every case id and the type check `T0203-41` passed. `tools/list` cases `T0602-19`, `T0602-78`, `T0602-94`, and `T0401-27` expect the three file tools, and `T0602-94` and `T0602-95` also expect `connectors` in each runtime entry. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live. The 1.0.0 counts below are unchanged.

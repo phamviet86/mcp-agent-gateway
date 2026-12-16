@@ -191,7 +191,8 @@ def state_dir() -> Path:
     """Category 5, files worth keeping but not backing up; the gateway writes none in layout v3.
 
     `$GW_STATE_DIR`, else on macOS `~/Library/Application Support/mcp-agent-gateway/state` (not created), else on
-    Linux `$XDG_STATE_HOME/mcp-agent-gateway` (default `~/.local/state/mcp-agent-gateway`, systemd `StateDirectory=`).
+    Linux `$XDG_STATE_HOME/mcp-agent-gateway` (default `~/.local/state/mcp-agent-gateway`, systemd `StateDirectory=`,
+    made by `gw-admin service install`).
     """
     if os.environ.get("GW_STATE_DIR"):
         return Path(os.environ["GW_STATE_DIR"])
