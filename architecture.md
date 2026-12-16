@@ -29,12 +29,12 @@ Stack 1.0.0 rebuilt the gateway in place (stack ADR 0023). The parts a reader of
 | Teams | One API key is one client, one client session is one team (`1.2`), one runtime CLI session is one worker; jobs are labelled `1.2/3` | Contract 0203, ADR 0019 |
 | Peers | A worker starts a peer of another runtime in its team through the gateway, at level 1, within `peer_jobs_per_hour`, `concurrent_per_team`, `job_timeout_s`, and `chain_budget_s`; native subagents are level 2 | Contract 0203, ADR 0019 |
 | Tool sets | `simple` (default): 8 tools for a client key with three runtimes (`claude`, `codex`, `antigravity`, `wait`, `status`, `stop`, `reply`, `runtimes`), 7 for a worker (no `runtimes`); `full`: the 12 tools of 0.5.0 | Contract 0602, ADRs 0020 and 0024 |
-| Background jobs | Every job runs in the background; `wait` blocks up to 110 seconds | Contract 0203, ADR 0021 |
+| Background jobs | Every job runs in the background; `wait` blocks up to 90 seconds | Contract 0203, ADR 0021 |
 | Job engine | Its own module `gateway-team-jobs` (`gw_jobs`); the gateway's `tool_layer.py` is the MCP face over it | Contract 0203, ADR 0022 |
 | Runtime management | The `runtimes` tool; `gw-admin runtimes check` and `update`; a contract check before the first job on a new CLI version; optional `[runtimes].daily_check` | Contracts 0203, 0607, 0903, ADR 0024 |
-| Host setup | `gw-admin setup --root <folder>` writes the configuration after a contract check per runtime; `gw-admin service install` writes and loads the service | Contract 0903, ADR 0017 |
+| Host setup | `gw-admin setup --root <folder>` seeds `config.toml` after a contract check per runtime (you edit it afterwards); `gw-admin service install` writes and loads the service | Contract 0903, ADR 0017 |
 | Clients | `gw-admin connect claude-code`, `connect codex`, `connect claude-ai --url <https URL>`; `gw-admin register` is removed | Contract 0401, ADR 0018 |
-| Install identity | `~/.agent-gateway`, `~/.config/agent-gateway/`, `~/.local/share/agent-gateway/`, port 8766, `local.agent-gateway`, `agent-gateway.service`, server name `agent-gateway`, key variable `AGENT_GATEWAY_API_KEY`; a 0.5.0 install stays untouched beside it | Contract 0903, "Install identity" |
+| MCP service layout v2 | One name, `mcp-agent-gateway`, for `~/.mcp-agent-gateway` (runtime), `~/.config/mcp-agent-gateway/` (config: seeded by setup, edited by you), `~/.local/share/mcp-agent-gateway/` (data, the only backup besides config), `~/.local/state/mcp-agent-gateway/` (state, unused: no file logs), `~/Library/Logs/mcp-agent-gateway.*.log` (macOS), `local.mcp-agent-gateway`, `mcp-agent-gateway.service`, server name `mcp-agent-gateway`, key variable `MCP_AGENT_GATEWAY_API_KEY`, port 8766; Docker: root `compose.yaml`, project and volumes `mcp-agent-gateway-*`, owner uid and gid, workspace bind mount | Library `references/mcp-service-layout.md` |
 | Exposure | `127.0.0.1` only; a tunnel or reverse proxy in front is the host's job; no Cloudflare runbook and no `[public]` table | ADR 0023 |
 | Database | One `0001-initial-schema.sql` plus `0002-runtime-checks.sql`; a 0.x database is refused before any write | Contract 0301 |
 
@@ -43,11 +43,11 @@ Stack 1.0.0 rebuilt the gateway in place (stack ADR 0023). The parts a reader of
 ```text
 project.yaml  brief.md  architecture.md  README.md  CHANGELOG.md  test-report.md
 SECURITY.md  CONTRIBUTING.md
-Dockerfile  compose.yaml  pytest.ini  .dockerignore  .gitignore
+compose.yaml  pytest.ini  .dockerignore  .gitignore   (compose.yaml is the Docker install; the test harness is tests/docker/)
 app/                  uv project "mcp-gateway" 1.0.0
   pyproject.toml  uv.lock  .python-version  config.example.toml
   src/mcp_gateway/    the gateway: server, tool layer, admin CLI (setup, service, connect, runtimes), settings, registry
-  service/            launchd and systemd templates (local.agent-gateway, agent-gateway.service)
+  service/            launchd and systemd templates (local.mcp-agent-gateway, mcp-agent-gateway.service)
   packages/<module-id>/   vendored module packages, each with pyproject.toml, src/, tests/, README.md, module.yaml
 tests/
   conftest.py  check_case_ids.py  config/  contract/  harness_samples/  typecheck/
@@ -65,15 +65,15 @@ docs/                 usage.md (how-to), tools.md and configuration.md (referenc
 | Path dependencies | Point `[tool.uv.sources]` of `app/pyproject.toml` at `packages/<module-id>`, and each package's own sources at `../<module-id>` | Keeps the same local, locked install as the blueprint; only the paths move. |
 | `uv.lock` | The blueprint's lockfile with only the `source` and `requires-dist` directory paths of the eight local packages rewritten to `packages/<module-id>` | Every version and hash stays the blueprint's; `uv sync --locked` and `uv lock --check` (T0903-01) pass on it. |
 | App folder | Put the uv project in `app/` and the suite in `tests/` | Separates the installable app from the test suite and the documents. |
-| Install | Run `uv sync` in `app/` of a clone with `UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv"`, then copy `service/`, `config.example.toml`, `pyproject.toml`, `uv.lock`, and `.python-version` into `~/.agent-gateway` | The contract installs from the blueprint folder of a clone; here `app/` plays that role. The install folder is the contract's `~/.agent-gateway`, not the clone. |
+| Install | Run `uv sync` in `app/` of a clone with `UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv"`, then copy `service/`, `config.example.toml`, `pyproject.toml`, `uv.lock`, and `.python-version` into `~/.mcp-agent-gateway` | The contract installs from the blueprint folder of a clone; here `app/` plays that role. The runtime folder is `~/.mcp-agent-gateway`, not the clone. |
 | Pytest configuration | Move `[tool.pytest.ini_options]` from `pyproject.toml` to `pytest.ini` at the project root; the markers are `unit`, `integration`, and `live` | The suite runs from the project root (`pytest tests`), which is not an ancestor of `app/pyproject.toml`; pytest finds its configuration only in the arguments' folders and their parents. |
 | Test paths | Replace `BP_DIR` and `STACK_DIR` with `ROOT` (project root), `APP_DIR` (`app/`), and `CASES_DIR` (`tests/cases/`) in `conftest.py`, `check_case_ids.py`, and the 0203, 0607, 0701, and 0903 tests | The blueprint read its files relative to the stack folder. |
 | Case-id check (T0701-02) | Copy the stack's `system-design/contract-tests/<xxyy>/README.md` tables to `tests/cases/<xxyy>/README.md`, add a provenance note, and turn their links outside `contract-tests/` into GitHub links to the library repository | `check_case_ids.py` needs the tables; the case rows are unchanged, so the check is the same check. |
-| Test image | Put `Dockerfile` and `compose.yaml` at the project root; drop the `modules` and `contract-tests` extra build contexts; keep the optional `extra-ca` context for a TLS-inspecting proxy | The build context is the project folder alone. |
+| Test image | Put the harness `Dockerfile` and `compose.yaml` in `tests/docker/` (the root `compose.yaml` is the Docker install), with the project root as build context; drop the `modules` and `contract-tests` extra build contexts; keep the optional `extra-ca` context for a TLS-inspecting proxy | The build context is the project folder alone. |
 | Paths in the image | Project at `/project`, dev environment at `/opt/venv`, production environment at `/opt/prod-venv` (were `/app/.venv` and `/app/prod-venv`); `tests/config/config.toml` and T0903-02 follow | Avoids reading `/app` in the image as the project's `app/` folder. |
-| Shared test gateway | Port 8767, as in the blueprint | T0903-20 holds 8765 and 8766 in the same network namespace. |
+| Shared test gateway | Port 8767, as in the blueprint | The harness keeps its ports inside its own containers, and 8766 free for the install-layout case. |
 | Compose services | Add `packages` (one `pytest` run per vendored package) and `build` (sdist and wheel of every package into `out/dist`) | Gives CI and the release one command each, and lets the release be checked locally. |
-| Service templates | `{{PROJECT_DIR}}` names the install folder that holds `.venv`; T0903-05 to 07 render it as `/home/tester/.agent-gateway`; `gw-admin service install` tests pass `GW_INSTALL_DIR` as `app/` | `service install` reads the templates from the install folder; in the image, `app/` holds them. |
+| Service templates | `{{PROJECT_DIR}}` names the install folder that holds `.venv`; T0903-05 to 07 render it as `/home/tester/.mcp-agent-gateway`; `gw-admin service install` tests pass `GW_INSTALL_DIR` as `app/` | `service install` reads the templates from the install folder; in the image, `app/` holds them. |
 | File channel | Add `upload`, `download`, and `files` to both tool sets (tool set `both` in `tools.py`), the module `mcp_gateway/files.py`, and one-time ticket routes `<endpoint>/files/<token>` beside `/mcp` and `public_path` (a `FileGate` in the guard); `[files]` sets the limits | MCP has no usable file transfer yet, and a web or mobile client cannot share the gateway's disk. A side channel of plain HTTP carries large files: the token in the URL is the credential (random, in memory, single use, short TTL), so the client's browser or `curl` needs no API key and no MCP support; small files stay inline in the MCP call. The tools reuse the engine's team lookup, so a key reaches only its own teams. Report it back to the library as a feature made here. |
 | Package docstring | `mcp_gateway/__init__.py` describes the project instead of the blueprint | Package metadata is visible in releases. |
 
@@ -81,9 +81,10 @@ docs/                 usage.md (how-to), tools.md and configuration.md (referenc
 
 `.github/workflows/test.yml` runs on every push to `main`, on every pull request, and when `release.yml` calls it (`on.workflow_call`). Its `concurrency` group `test-<ref>` cancels an older run of the same ref:
 
-1. Build the test image with `docker compose build`.
-2. Run each vendored package's unit tests: `docker compose run --rm packages`.
-3. Start the shared gateway and run the contract suite: `docker compose up -d --wait gateway`, then `docker compose run --rm tests` (`-m "unit or integration"`). `live` cases need the user's CLI logins or a Mac and stay out of CI.
+0. Check the install file: `docker compose config --quiet` (root `compose.yaml`).
+1. Build the test image with `docker compose -f tests/docker/compose.yaml build`.
+2. Run each vendored package's unit tests: `docker compose -f tests/docker/compose.yaml run --rm packages`.
+3. Start the shared gateway and run the contract suite: `docker compose -f tests/docker/compose.yaml up -d --wait gateway`, then `docker compose -f tests/docker/compose.yaml run --rm tests` (`-m "unit or integration"`). `live` cases need the user's CLI logins or a Mac and stay out of CI.
 4. Upload `out/junit.xml` as an artifact.
 
 Reason: the same commands run locally under `~/Dev/mcp-agent-gateway` and in CI, so a green local run predicts a green CI run.
@@ -101,7 +102,7 @@ Reason: the same commands run locally under `~/Dev/mcp-agent-gateway` and in CI,
 
 ## Deployment
 
-The platform is the user's own host, as the stack decided: a Mac with a launchd agent, or a Linux host with a systemd user unit, listening on `127.0.0.1:8766` only. Install natively with `uv sync --locked --no-dev --no-editable` from `app/` of a clone into `~/.agent-gateway`, beside any 0.5.0 install. [deployment/README.md](deployment/README.md) is the runbook.
+The platform is the user's own host, as the stack decided: a Mac with a launchd agent, or a Linux host with a systemd user unit, listening on `127.0.0.1:8766` only. Install natively with `uv sync --locked --no-dev --no-editable` from `app/` of a clone into `~/.mcp-agent-gateway`, or run the Docker install from the root `compose.yaml`, never both. [deployment/README.md](deployment/README.md) is the runbook.
 
 ## Taking blueprint fixes
 

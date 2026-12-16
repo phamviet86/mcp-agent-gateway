@@ -57,7 +57,7 @@ def test_simple_set_in_contract_order() -> None:
     assert fake.input_schema["required"] == ["task"] and "team" in fake.input_schema["properties"]
     assert "team" in fake.description and "wait" in fake.description
     wait = tools[2]
-    validate(wait.input_schema, {"jobs": ["job_0123456789abcdef"], "timeout_s": 110, "mode": "any"})
+    validate(wait.input_schema, {"jobs": ["job_0123456789abcdef"], "timeout_s": 90, "mode": "any"})
     for bad in ({"timeout_s": 111}, {"jobs": ["job_0123456789abcdef"] * 9}, {"team": "x"}):
         with pytest.raises(SchemaError):
             validate(wait.input_schema, bad)
@@ -164,12 +164,12 @@ def test_approvals_mode_and_allowed_event() -> None:
 
 def test_child_env_strips_gateway_variables() -> None:
     spec = JobSpec("job_0000000000000001", "ses_1", None, "/w", "t", "", "m", None,
-                   McpServerEntry("agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN"),
+                   McpServerEntry("mcp-agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN"),
                    {"GW_CAP_TOKEN": "gwc_00000000_x"})
-    env = child_env(spec, {"GW_CONFIG": "/c", "PATH": "/bin", "MCP_GATEWAY_API_KEY": "gwk_00000000_x",
-                           "AGENT_GATEWAY_API_KEY": "gwk_00000001_y"})
-    assert env["PATH"] == "/bin" and "GW_CONFIG" not in env and "MCP_GATEWAY_API_KEY" not in env
-    assert "AGENT_GATEWAY_API_KEY" not in env
+    env = child_env(spec, {"GW_CONFIG": "/c", "PATH": "/bin",
+                           "MCP_AGENT_GATEWAY_API_KEY": "gwk_00000001_y"})
+    assert env["PATH"] == "/bin" and "GW_CONFIG" not in env
+    assert "MCP_AGENT_GATEWAY_API_KEY" not in env
     assert env["GW_INSIDE"] == env["WORKER_HUB_INSIDE"] == "1"
     assert env["GW_MCP_URL"].endswith("/mcp") and env["GW_CAP_TOKEN"] == "gwc_00000000_x"
     bare = child_env(JobSpec("j", "s", None, "/w", "t", "", "m", None, None, {"GW_CAP_TOKEN": "x"}), {})

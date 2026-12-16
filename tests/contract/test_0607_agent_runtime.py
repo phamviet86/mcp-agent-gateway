@@ -361,9 +361,9 @@ def test_t0607_25_vendor_auto_approvals_live() -> None:
 @pytest.mark.integration
 def test_t0607_30_user_gateway_entries_are_not_used(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
     fake_key = "gwk_00000000_" + "x" * 43
-    gw = gateway_factory(env={"AGENT_GATEWAY_API_KEY": fake_key, "MCP_GATEWAY_API_KEY": fake_key})
+    gw = gateway_factory(env={"MCP_AGENT_GATEWAY_API_KEY": fake_key})
     with gw.client(gw.key()) as client:
-        for name in ("AGENT_GATEWAY_API_KEY", "MCP_GATEWAY_API_KEY"):
+        for name in ("MCP_AGENT_GATEWAY_API_KEY",):
             job = assign(client, workdir, f"probe-env {name}")
             assert client.wait_job(job["job"])["answer"] == "unset", name
     from gw_runtime_antigravity import mcp_entries
@@ -372,30 +372,30 @@ def test_t0607_30_user_gateway_entries_are_not_used(gateway_factory, workdir: Pa
 
     from gw_jobs.engine import GATEWAY_ENTRY
 
-    assert GATEWAY_ENTRY == "agent-gateway-team"         # live run 7 F2: never a user entry name
+    assert GATEWAY_ENTRY == "mcp-agent-gateway-team"         # live run 7 F2: never a user entry name
     mcp = McpServerEntry(name=GATEWAY_ENTRY, url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
     with_mcp = spec(workdir, "x", mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"})
     without = spec(workdir, "x")
     for job_spec in (with_mcp, without):
         options = build_options(job_spec, "/usr/local/bin/claude")
         assert options.strict_mcp_config is True and options.mcp_servers == {}
-    assert build_options(with_mcp, "/usr/local/bin/claude").allowed_tools == ["mcp__agent-gateway-team"]
-    registrations = ("agent-gateway", "gw2")      # from codex:agent-gateway and codex:gw2
-    configured = frozenset({"agent-gateway", "gateway", "gw2"})     # the user's ~/.codex/config.toml
+    assert build_options(with_mcp, "/usr/local/bin/claude").allowed_tools == ["mcp__mcp-agent-gateway-team"]
+    registrations = ("mcp-agent-gateway", "gw2")      # from codex:mcp-agent-gateway and codex:gw2
+    configured = frozenset({"mcp-agent-gateway", "gateway", "gw2"})     # the user's ~/.codex/config.toml
     argv = server_argv("/usr/local/bin/codex", with_mcp, registrations, configured)
-    assert any(a.startswith("mcp_servers.agent-gateway-team.url=") for a in argv)
-    for name in ("agent-gateway", "gw2", "gateway"):
+    assert any(a.startswith("mcp_servers.mcp-agent-gateway-team.url=") for a in argv)
+    for name in ("mcp-agent-gateway", "gw2", "gateway"):
         assert f"mcp_servers.{name}.enabled=false" in argv, name
     argv = server_argv("/usr/local/bin/codex", without, registrations, configured)
-    for name in ("agent-gateway", "gw2", "gateway"):
+    for name in ("mcp-agent-gateway", "gw2", "gateway"):
         assert f"mcp_servers.{name}.enabled=false" in argv, name
-    assert not any(a.startswith("mcp_servers.agent-gateway-team.url=") for a in argv)
+    assert not any(a.startswith("mcp_servers.mcp-agent-gateway-team.url=") for a in argv)
     # live run 7 F1: a name the user's Codex configuration lacks is never disabled
-    argv = server_argv("/usr/local/bin/codex", without, registrations, frozenset({"agent-gateway"}))
-    assert [a for a in argv if a.endswith("enabled=false")] == ["mcp_servers.agent-gateway.enabled=false"]
+    argv = server_argv("/usr/local/bin/codex", without, registrations, frozenset({"mcp-agent-gateway"}))
+    assert [a for a in argv if a.endswith("enabled=false")] == ["mcp_servers.mcp-agent-gateway.enabled=false"]
     assert server_argv("/usr/local/bin/codex", without, registrations, frozenset()) == \
         ["/usr/local/bin/codex", "app-server"]
-    assert [e.name for e in mcp_entries(with_mcp)] == ["agent-gateway-team"] and mcp_entries(without) == []
+    assert [e.name for e in mcp_entries(with_mcp)] == ["mcp-agent-gateway-team"] and mcp_entries(without) == []
 
 
 async def test_t0607_33_codex_stand_in_with_and_without_user_entries(  # type: ignore[no-untyped-def]
@@ -419,22 +419,22 @@ async def test_t0607_33_codex_stand_in_with_and_without_user_entries(  # type: i
     entry = 'url = "http://127.0.0.1:{port}/mcp"\nbearer_token_env_var = "{var}"\n'
     for config_text, expect_off in (
             (None, []),
-            ("[mcp_servers.agent-gateway]\n" + entry.format(port=8766, var="AGENT_GATEWAY_API_KEY"),
-             ["agent-gateway"]),
-            ("[mcp_servers.gateway]\n" + entry.format(port=8765, var="MCP_GATEWAY_API_KEY") +
-             "[mcp_servers.agent-gateway]\n" + entry.format(port=8766, var="AGENT_GATEWAY_API_KEY"),
-             ["agent-gateway", "gateway"])):
+            ("[mcp_servers.mcp-agent-gateway]\n" + entry.format(port=8766, var="MCP_AGENT_GATEWAY_API_KEY"),
+             ["mcp-agent-gateway"]),
+            ("[mcp_servers.gateway]\n" + entry.format(port=8765, var="GW_API_KEY") +
+             "[mcp_servers.mcp-agent-gateway]\n" + entry.format(port=8766, var="MCP_AGENT_GATEWAY_API_KEY"),
+             ["gateway", "mcp-agent-gateway"])):
         if config_text is not None:
             (home / "config.toml").write_text(config_text)
         log.unlink(missing_ok=True)
         runtime = CodexRuntime(config(cli=str(cli), approvals="auto"))
-        runtime.user_entries = ("agent-gateway", "gw2")
+        runtime.user_entries = ("mcp-agent-gateway", "gw2")
         assert list(await runtime.models()) == ["stand-in-model"], config_text     # the setup model list
         assert await smoke_run(runtime, str(workdir)) == (True, ""), config_text    # the setup smoke run
-        mcp = McpServerEntry(name="agent-gateway-team", url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
+        mcp = McpServerEntry(name="mcp-agent-gateway-team", url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
         handle = await runtime.start(spec(workdir, "x", mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"}))
         result = await handle.result()
-        assert result.answer == "ok agent-gateway-team", (config_text, result.answer)
+        assert result.answer == "ok mcp-agent-gateway-team", (config_text, result.answer)
         for argv in (json.loads(line) for line in log.read_text().splitlines()):
             off = sorted(a.split(".")[1] for a in argv if a.endswith(".enabled=false"))
             assert off == expect_off, (config_text, argv)
@@ -521,7 +521,7 @@ class LeakyRuntime(FakeRuntime):
     def mcp_plan(self, spec: JobSpec):  # type: ignore[no-untyped-def]
         from gw_tooling.runtime_api import McpPlan
 
-        return McpPlan(super().mcp_plan(spec).gateway_entries, False, "user gateway entries still on: agent-gateway")
+        return McpPlan(super().mcp_plan(spec).gateway_entries, False, "user gateway entries still on: mcp-agent-gateway")
 
 
 class FallbackRuntime(FakeRuntime):
@@ -542,7 +542,7 @@ async def test_t0607_35_contract_check(workdir: Path, tmp_path: Path, monkeypatc
     assert bare.passed, bare.reason
 
     leaky = await contract_check(LeakyRuntime(config(approvals="auto")), str(workdir))
-    assert not leaky.passed and leaky.reason.startswith("isolation:") and "agent-gateway" in leaky.reason
+    assert not leaky.passed and leaky.reason.startswith("isolation:") and "mcp-agent-gateway" in leaky.reason
     fallback = await contract_check(FallbackRuntime(config(approvals="auto")), str(workdir))
     assert not fallback.passed and fallback.reason.startswith("models:") and "fallback" in fallback.reason
     missing = await contract_check(FakeRuntime(config(cli="/nope/fake-agent")), str(workdir))
@@ -568,7 +568,7 @@ async def test_t0607_35_contract_check(workdir: Path, tmp_path: Path, monkeypatc
 
     home = tmp_path / "codex-home"
     home.mkdir()
-    (home / "config.toml").write_text('[mcp_servers.agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
+    (home / "config.toml").write_text('[mcp_servers.mcp-agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
                                       '[mcp_servers.gateway]\nurl = "http://127.0.0.1:8765/mcp"\n'
                                       '[mcp_servers.docs]\nurl = "https://docs.example.test/mcp"\n')
     monkeypatch.setenv("CODEX_HOME", str(home))
@@ -577,9 +577,9 @@ async def test_t0607_35_contract_check(workdir: Path, tmp_path: Path, monkeypatc
     assert isolation_step(CodexRuntime(config(str(cli))), str(workdir), "gpt") == ""
     assert isolation_step(AntigravityRuntime(config(str(cli))), str(workdir), "default") == ""
     codex = CodexRuntime(config(str(cli)))
-    entry = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8766/mcp", "GW_CAP_TOKEN")
+    entry = McpServerEntry("mcp-agent-gateway-team", "http://127.0.0.1:8766/mcp", "GW_CAP_TOKEN")
     plan = codex.mcp_plan(spec(workdir, "x", mcp=entry, env={"GW_CAP_TOKEN": "t"}))
-    assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
+    assert plan.gateway_entries == ("mcp-agent-gateway-team",) and plan.user_entries_off is True
     assert AntigravityRuntime(config(str(cli))).mcp_plan(spec(workdir, "x")).user_entries_off is None
 
 
@@ -619,33 +619,33 @@ def test_t0607_39_vendor_connector_launch(workdir: Path) -> None:
     from gw_runtime_claude import CONNECTORS_VAR, ClaudeRuntime, build_options
     from gw_runtime_codex import CodexRuntime, server_argv
 
-    mcp = McpServerEntry(name="agent-gateway-team", url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
+    mcp = McpServerEntry(name="mcp-agent-gateway-team", url="http://127.0.0.1:8766/mcp", token_env="GW_CAP_TOKEN")
     with_mcp = spec(workdir, "x", mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"})
     without = spec(workdir, "x")
-    configured = frozenset({"agent-gateway", "gmail", "docs"})     # the user's ~/.codex/config.toml
+    configured = frozenset({"mcp-agent-gateway", "gmail", "docs"})     # the user's ~/.codex/config.toml
     for job in (with_mcp, without):
         # Claude Code: strict MCP mode always; the claude.ai connectors off only when connectors are off
         off = build_options(job, "/usr/local/bin/claude", connectors=False)
         on = build_options(job, "/usr/local/bin/claude", connectors=True)
         assert off.strict_mcp_config is True and on.strict_mcp_config is True
         assert off.env[CONNECTORS_VAR] == "false" and CONNECTORS_VAR not in on.env
-        assert ("mcp__agent-gateway-team" in off.allowed_tools) == (job is with_mcp)
+        assert ("mcp__mcp-agent-gateway-team" in off.allowed_tools) == (job is with_mcp)
         # Codex: apps off and every configured server but the team entry off; on adds neither
         argv = server_argv("/usr/local/bin/codex", job, (), configured, connectors=False)
         assert "features.apps=false" in argv
         assert {a for a in argv if a.endswith(".enabled=false")} == {
             f"mcp_servers.{n}.enabled=false" for n in configured}
-        assert any(a.startswith("mcp_servers.agent-gateway-team.url=") for a in argv) is (job is with_mcp)
+        assert any(a.startswith("mcp_servers.mcp-agent-gateway-team.url=") for a in argv) is (job is with_mcp)
         argv = server_argv("/usr/local/bin/codex", job, (), configured, connectors=True)
         assert "features.apps=false" not in argv and "mcp_servers.gmail.enabled=false" not in argv
-        assert "mcp_servers.agent-gateway.enabled=false" in argv    # the gateway entries stay off, as before
+        assert "mcp_servers.mcp-agent-gateway.enabled=false" in argv    # the gateway entries stay off, as before
     # the runtime objects pass the config value on, and the default config is off
     assert "connectors off" in ClaudeRuntime(config()).mcp_plan(with_mcp).detail
     assert "connectors on" in ClaudeRuntime(RuntimeConfig(cli="/x", connectors=True)).mcp_plan(with_mcp).detail
     assert "apps off" in CodexRuntime(config()).mcp_plan(with_mcp).detail
     # Antigravity: the same launch either way, and the team entry only in `session/new`
     assert acp_argv("/usr/local/bin/agy") == ["/usr/local/bin/agy", "acp"]
-    assert [e.name for e in mcp_entries(with_mcp)] == ["agent-gateway-team"] and mcp_entries(without) == []
+    assert [e.name for e in mcp_entries(with_mcp)] == ["mcp-agent-gateway-team"] and mcp_entries(without) == []
     assert "not enforced" in AntigravityRuntime(config()).mcp_plan(with_mcp).detail
 
 

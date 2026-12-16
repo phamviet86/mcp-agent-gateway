@@ -6,9 +6,9 @@ peers flag of `--no-peers`; the key name defaults to the client name. `connect c
 prints the connector form values for claude.ai's "Static headers" authentication, the one case where the key
 appears on standard output, so it runs only on a terminal and needs `--url https://...`.
 
-Defaults follow the install identity of contract 0903: server name `agent-gateway`, Codex key variable
-`AGENT_GATEWAY_API_KEY`, env file `<config folder>/<server-name>-codex.env`. The command acts only on
-`<server-name>`, so the 0.5.0 entry `gateway` and its keys stay untouched.
+Defaults follow the MCP service layout v2: server name `mcp-agent-gateway`, Codex key variable
+`MCP_AGENT_GATEWAY_API_KEY`, env file `<config folder>/<server-name>-codex.env` (mode 0600: the layout's exception
+for a key the app writes for a client on the same host). The command acts only on `<server-name>`.
 
 The command creates a key with `gw_auth.admin.create_key` (scopes `read,run` unless `--scopes` says
 otherwise), then runs the client's own documented add command. The key never appears on stdout, stderr, a
@@ -19,8 +19,8 @@ log, or a command line:
   (https://code.claude.com/docs/en/mcp, "Add MCP servers from JSON configuration"). Claude Code stores the
   header in its user configuration file (`~/.claude.json`) as given.
 - Codex: the key goes to a `0600` env file in the gateway configuration folder, as
-  `export AGENT_GATEWAY_API_KEY='<key>'`, and `codex mcp add <server-name> --url <url>
-  --bearer-token-env-var AGENT_GATEWAY_API_KEY` records only the variable name
+  `export MCP_AGENT_GATEWAY_API_KEY='<key>'`, and `codex mcp add <server-name> --url <url>
+  --bearer-token-env-var MCP_AGENT_GATEWAY_API_KEY` records only the variable name
   (https://learn.chatgpt.com/docs/cli/reference, "codex mcp"; https://learn.chatgpt.com/docs/extend/mcp,
   `bearer_token_env_var`). The user sources the env file from the shell profile once.
 
@@ -60,8 +60,8 @@ from gw_store import Store
 from mcp_gateway.settings import Settings, public_url_ok
 
 CONNECT_CLIENTS = {"claude-code": "claude", "codex": "codex", "claude-ai": "claude-ai"}
-DEFAULT_SERVER_NAME = "agent-gateway"
-DEFAULT_ENV_VAR = "AGENT_GATEWAY_API_KEY"
+DEFAULT_SERVER_NAME = "mcp-agent-gateway"
+DEFAULT_ENV_VAR = "MCP_AGENT_GATEWAY_API_KEY"
 SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ENV_VAR = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 REDACTED = "gwk_<redacted>"
@@ -225,7 +225,7 @@ def profile_line(path: Path) -> str:
 
 def write_env_file(path: Path, content: str) -> None:
     """Create or replace the env file with mode 0600 before any byte of the key is written."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(f".{path.name}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

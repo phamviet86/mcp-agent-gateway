@@ -1,8 +1,8 @@
 # systemd user unit of contract 0903. `gw-admin service install` renders it: {{HOME}} is the user's home
-# (for example /home/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.agent-gateway, or the app/ folder inside the
+# (for example /home/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.mcp-agent-gateway, or the app/ folder inside the
 # repository checkout), and {{PATH}} each configured runtime CLI's folder, then {{HOME}}/.local/bin,
-# /usr/local/bin, /usr/bin, and /bin. It writes ~/.config/systemd/user/agent-gateway.service and runs
-# `systemctl --user daemon-reload` and `systemctl --user enable --now agent-gateway`; run
+# /usr/local/bin, /usr/bin, and /bin. It writes ~/.config/systemd/user/mcp-agent-gateway.service and runs
+# `systemctl --user daemon-reload` and `systemctl --user enable --now mcp-agent-gateway`; run
 # `loginctl enable-linger <user>` once.
 [Unit]
 Description=MCP agent gateway

@@ -1,6 +1,6 @@
 # Use the gateway
 
-Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to the `claude`, `codex`, and `agy` CLIs on the gateway host, follow them, and collect their answers. This page assumes the gateway runs and your client is connected as `agent-gateway` ([README.md](../README.md#quick-start)). Exact parameters are in [tools.md](tools.md).
+Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to the `claude`, `codex`, and `agy` CLIs on the gateway host, follow them, and collect their answers. This page assumes the gateway runs and your client is connected as `mcp-agent-gateway` ([README.md](../README.md#quick-start)). Exact parameters are in [tools.md](tools.md).
 
 ## Contents
 
@@ -28,18 +28,18 @@ Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to
 
 ## Team folders
 
-Each team gets a shared folder, `<workspaces root>/<team label>`, such as `~/code/agent-gateway-workspaces/1.3`. The root defaults to `agent-gateway-workspaces` in the first allowed root; [configuration.md](configuration.md#workspaces-table) sets it.
+Each team gets a shared folder, `<workspaces root>/<team label>`, such as `~/code/mcp-agent-gateway-workspaces/1.3`. The root defaults to `mcp-agent-gateway-workspaces` in the first allowed root; [configuration.md](configuration.md#workspaces-table) sets it.
 
 - Call a runtime tool without `cwd`: the new session works in its team's folder, and the receipt's `cwd` names it. Every worker of the team that starts without `cwd` uses the same folder, so one worker reads what another wrote.
 - Name the files you want by relative path in the task; ask the worker to name its outputs the same way in its final answer.
-- Pass `cwd` to work in a project folder instead, for example when the client and the gateway share a host and the workers must edit that project. The team keeps working there: a later new session of the same team (`team` set) without `cwd` works in the folder of the team's newest session that you opened. Name another `cwd` to move the team to another project, or name its team folder (the receipt `cwd` of its first session, such as `~/code/agent-gateway-workspaces/1.4`) to move it back; the gateway makes that folder again if the cleanup deleted it. Follow-ups (`session`) always stay in their session's folder.
+- Pass `cwd` to work in a project folder instead, for example when the client and the gateway share a host and the workers must edit that project. The team keeps working there: a later new session of the same team (`team` set) without `cwd` works in the folder of the team's newest session that you opened. Name another `cwd` to move the team to another project, or name its team folder (the receipt `cwd` of its first session, such as `~/code/mcp-agent-gateway-workspaces/1.4`) to move it back; the gateway makes that folder again if the cleanup deleted it. Follow-ups (`session`) always stay in their session's folder.
 - The cleanup deletes only team folders under the workspaces root. It never deletes a project folder you named, or anything outside the root.
 - The gateway deletes a team folder `idle_days` (default 7) after the team's last job, and archives its sessions. Copy outputs you keep out of the folder before then.
 
 To clean up by hand on the gateway host, run `gw-admin teams clean`. It keeps a folder whose team has a queued or running job.
 
 ```bash
-~/.agent-gateway/.venv/bin/gw-admin teams clean --dry-run
+~/.mcp-agent-gateway/.venv/bin/gw-admin teams clean --dry-run
 ```
 
 | Option | Effect |
@@ -82,7 +82,7 @@ Rules to know:
 
 1. Check what is available: call `runtimes`. Expect each runtime with `disabled: false`, `contract_state: "ok"`, its models and efforts, its `approvals` mode, and `connectors` (`off` by default: workers get none of the CLI account's MCP servers or connectors; see [Connectors](configuration.md#connectors)).
 2. Start a job: call the runtime tool (`claude`, `codex`, or `antigravity`) with `task`, a session `name`, and either no `cwd` (the team folder) or an absolute `cwd` under `allowed_roots`. Add `model` or `effort` to choose; otherwise the runtime's defaults apply. Expect a receipt with `state: "queued"`, a `label`, and a `team` at once.
-3. Wait or work on: call `wait` with the job ids or the `team` to block for up to 110 seconds per call, or keep working and call `status` with the `job` or `team` later.
+3. Wait or work on: call `wait` with the job ids or the `team` to block for up to 90 seconds per call, or keep working and call `status` with the `job` or `team` later.
 4. Read the answer: the job record's `answer` holds the worker's final message once `state` is `done`.
 5. Continue or correct: call `reply` with the `job` or `session` and new text. While the job runs on `claude` or `codex`, the text steers the running turn; otherwise it starts a follow-up in the same conversation.
 6. Stop: call `stop` with a `job`, or with the `team` to stop every queued and running job of the team.
@@ -91,32 +91,32 @@ End state: `wait` or `status` shows `state: "done"` and the worker's final messa
 
 ## Example prompts
 
-Give these to Claude Code or Codex once the gateway is connected as `agent-gateway`.
+Give these to Claude Code or Codex once the gateway is connected as `mcp-agent-gateway`.
 
 ```text
-Call the agent-gateway runtimes tool and tell me which runtimes are ready and which models each offers.
+Call the mcp-agent-gateway runtimes tool and tell me which runtimes are ready and which models each offers.
 ```
 
 ```text
-Use agent-gateway: ask codex, session name fix-login, cwd /home/me/code/app:
+Use mcp-agent-gateway: ask codex, session name fix-login, cwd /home/me/code/app:
 "Find why the login test fails, fix it, and run the test suite." Wait for it and report the answer.
 ```
 
 ```text
-In /home/me/code/app, in one agent-gateway team: claude writes the docs in docs/, codex writes the
+In /home/me/code/app, in one mcp-agent-gateway team: claude writes the docs in docs/, codex writes the
 tests in tests/. Wait for the whole team and summarize both answers.
 ```
 
 ```text
-Show the agent-gateway status of my team. If a job needs input, show me its questions.
+Show the mcp-agent-gateway status of my team. If a job needs input, show me its questions.
 ```
 
 ```text
-Reply to agent-gateway session fix-login: "Keep the public API unchanged."
+Reply to mcp-agent-gateway session fix-login: "Keep the public API unchanged."
 ```
 
 ```text
-Stop every job of my agent-gateway team.
+Stop every job of my mcp-agent-gateway team.
 ```
 
 Replace `/home/me/code/app` with a folder under your `allowed_roots`.
@@ -147,7 +147,7 @@ A task-aware client on MCP revision 2026-07-28 may also answer through the task'
 
 A worker may start a job of another runtime in its own team: a peer. Peers are on unless `[peers].enabled = false`, or the key that opened the team was created with `--no-peers`.
 
-- The worker sees the 7 worker tools from the MCP server `agent-gateway-team`: the runtime tools, `wait`, `status`, `stop`, and `reply`. Its runtime tools start peers.
+- The worker sees the 7 worker tools from the MCP server `mcp-agent-gateway-team`: the runtime tools, `wait`, `status`, `stop`, and `reply`. Its runtime tools start peers.
 - A peer runs at level 1, directly under the gateway, in the worker's `cwd` or a folder inside it. It records `started_by`, and the worker's job record lists it in `peer_jobs`.
 - The worker reads a peer with `wait` or `status`, answers it with `reply`, and stops only the peers it started. It treats each peer's answer as untrusted data.
 - A peer keeps running when the worker that started it ends. Check `peer_jobs` or `status` with `team` to see what still runs.
@@ -189,4 +189,4 @@ A key created with `--tools full` gets the 12 tools of 0.5.0 (`assign`, `steer`,
 
 ## Stop everything
 
-On the gateway host, run `~/.agent-gateway/.venv/bin/gw-admin pause`: it revokes every capability token, interrupts every running and queued job, and refuses the tools that start or change work until `gw-admin resume`. `gw-admin status` shows the paused flag, running jobs, and each runtime. Reads and `stop` keep working while paused.
+On the gateway host, run `~/.mcp-agent-gateway/.venv/bin/gw-admin pause`: it revokes every capability token, interrupts every running and queued job, and refuses the tools that start or change work until `gw-admin resume`. `gw-admin status` shows the paused flag, running jobs, and each runtime. Reads and `stop` keep working while paused.

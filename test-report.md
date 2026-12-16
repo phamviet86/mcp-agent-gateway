@@ -4,13 +4,25 @@ Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp
 
 ## Unreleased: team folders, file channel, and connectors (2026-12-16)
 
-Three changes merged: team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) with the install folder `~/.agent-gateway`; the file channel (`upload`, `download`, `files`, the one-time ticket URLs, and `[files]`; cases `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`); and the `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`; cases `T0203-59`, `T0607-38`, `T0607-39`, `T0607-41`, `T0903-27`, and the live case `T0607-40`). Run in Docker from the project folder on the merged tree: contract suite 271 passed, 17 deselected, 0 failed, 755.9 s; package unit tests 122 passed, 0 failed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). `T0701-02` found every case id and the type check `T0203-41` passed. `tools/list` cases `T0602-19`, `T0602-78`, `T0602-94`, and `T0401-27` expect the three file tools, and `T0602-94` and `T0602-95` also expect `connectors` in each runtime entry. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live. The 1.0.0 counts below are unchanged.
+Three changes merged: team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) with the install folder `~/.mcp-agent-gateway`; the file channel (`upload`, `download`, `files`, the one-time ticket URLs, and `[files]`; cases `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`); and the `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`; cases `T0203-59`, `T0607-38`, `T0607-39`, `T0607-41`, `T0903-27`, and the live case `T0607-40`). Run in Docker from the project folder on the merged tree: contract suite 271 passed, 17 deselected, 0 failed, 755.9 s; package unit tests 122 passed, 0 failed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). `T0701-02` found every case id and the type check `T0203-41` passed. `tools/list` cases `T0602-19`, `T0602-78`, `T0602-94`, and `T0401-27` expect the three file tools, and `T0602-94` and `T0602-95` also expect `connectors` in each runtime entry. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live. The 1.0.0 counts below are unchanged.
+
+## Unreleased: MCP service layout v2 (2026-12-16)
+
+Renamed every install name to `mcp-agent-gateway` and applied the library's layout v2 (see [CHANGELOG.md](CHANGELOG.md#breaking-changes)). Run in Docker (`docker compose -f tests/docker/compose.yaml ...`, behind the session's TLS proxy with `GW_EXTRA_CA_DIR` and `GW_BUILD_NETWORK=host`):
+
+| Check | Result |
+| --- | --- |
+| Contract suite | 275 passed, 17 deselected, 0 failed, 774 s (new: work-area refusals in `T0903-25`, fail-closed `T0401-03`, install layout `T0903-20`) |
+| Package tests | 77 passed: `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10 (the other packages report in the same run) |
+| Production image | built from the root `compose.yaml` with `UID=1000 GID=1000`; `up -d --wait` reached `healthy`; `claude` 2.1.42, `codex-cli` 0.178.0, `agy` 1.5.31 print their versions; the gateway ran as uid 1000; `/healthz` 200 with `Host: 127.0.0.1:8766`, 421 with another `Host`, 401 for `/mcp` without a key; `docker compose port gateway 8766` printed `127.0.0.1:8766`; volumes `mcp-agent-gateway-data` and `mcp-agent-gateway-home`; the entrypoint seeded `config/config.toml` (mode 0600, owned by uid 1000); log driver `json-file` 10m x 3 |
+
+Not verified: launchd and systemd behaviour of the renamed units on real hosts, `newsyslog` rotation, the default uid 10001 when `.env` is absent, real CLI logins in the container.
 
 ## Unreleased: Docker install (2026-12-16)
 
 Added `listen_host` and the Docker install of a Linux VPS ([deployment/README.md](deployment/README.md#docker-install-linux-vps)); four project cases in `tests/cases/0903/README.md`: `T0903-28` (`listen_host` validation), `T0903-29` (a non-loopback bind warns and keeps the Host, Origin, and key checks), `T0903-30` (`gw-admin service` exits 2 with `GW_IN_CONTAINER=1`), and `T0903-31` (`setup` keeps `listen_host` over the image's seed file). Run in Docker from the repository root with the unchanged harness commands: contract suite 275 passed, 17 deselected, 0 failed, 768.4 s; package unit tests 122 passed, 0 failed; `T0701-02` found every case id and the type check `T0203-41` passed. An earlier full run had one failure, `T0607-28` (a timing case of the fake runtime, unrelated to this change), which passed alone and in this run.
 
-Smoke run of the production image on x86_64 (`docker compose -f deployment/docker/compose.yaml build`, then `up -d`; built behind the session's TLS proxy with `GW_EXTRA_CA_DIR` and `GW_BUILD_NETWORK=host`):
+Smoke run of the production image on x86_64 (`docker compose build`, then `up -d`; built behind the session's TLS proxy with `GW_EXTRA_CA_DIR` and `GW_BUILD_NETWORK=host`):
 
 | Check | Result |
 | --- | --- |
@@ -25,7 +37,7 @@ Smoke run of the production image on x86_64 (`docker compose -f deployment/docke
 | Published port | `docker compose port gateway 8766` prints `127.0.0.1:8766`; a request to the VPS's own address on 8766 was refused |
 | `gw-admin service install` in the container | Exit 2 with the Docker hint |
 | `gw-admin connect claude-ai --url https://gw.example.com/mcp --dry-run` | Prints the connector form values |
-| Clean up | `down -v`, `docker rmi agent-gateway:local` |
+| Clean up | `down -v`, `docker rmi mcp-agent-gateway:local` |
 
 Not verified: a real login to any of the three CLIs (no account was used), that `agy` keeps its login under `~/.gemini/antigravity-cli/` with the `SSH_CONNECTION` placeholder after a restart, a job run by a real CLI in the container with `cap_drop: [ALL]`, arm64, and a build on a host without a TLS proxy (the default `extra-ca` folder is empty; only `docker compose config` was run with it).
 
@@ -113,11 +125,11 @@ Test folder: `~/Dev/mcp-agent-gateway` (outside the library repository). Copy th
 
 ```bash
 mkdir -p out && chmod 777 out
-docker compose build                 # behind a TLS proxy: GW_BUILD_NETWORK=host GW_EXTRA_CA_DIR=<folder with the proxy *.crt>
-docker compose run --rm packages
-docker compose up -d --wait gateway
-docker compose run --rm tests
-docker compose run --rm tests pytest -m live -rs
+docker compose -f tests/docker/compose.yaml build                 # behind a TLS proxy: GW_BUILD_NETWORK=host GW_EXTRA_CA_DIR=<folder with the proxy *.crt>
+docker compose -f tests/docker/compose.yaml run --rm packages
+docker compose -f tests/docker/compose.yaml up -d --wait gateway
+docker compose -f tests/docker/compose.yaml run --rm tests
+docker compose -f tests/docker/compose.yaml run --rm tests pytest -m live -rs
 docker compose --profile build run --rm build
 docker compose down -v
 ```

@@ -1,7 +1,7 @@
 """Team folders: one shared working folder per team under `[workspaces].root`, and their cleanup.
 
 A new session that names no `cwd` works in its team's folder `<root>/<team label>`, such as
-`~/code/agent-gateway-workspaces/1.3`, so every worker and peer of the team reads and writes the same files.
+`~/code/mcp-agent-gateway-workspaces/1.3`, so every worker and peer of the team reads and writes the same files.
 The gateway removes a team folder once the team has no queued or running job and no activity for
 `[workspaces].idle_days`; `gw-admin teams clean` removes them on demand.
 
@@ -21,9 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-MARKER = ".agent-gateway-team"
+MARKER = ".mcp-agent-gateway-team"
 LABEL_DIR = re.compile(r"^([1-9][0-9]*)\.([1-9][0-9]*)$")
-MARKER_TEXT = ("This folder is the shared working folder of an agent-gateway team. The gateway removes it with "
+MARKER_TEXT = ("This folder is the shared working folder of an mcp-agent-gateway team. The gateway removes it with "
                "everything in it after the team has been idle for [workspaces].idle_days.\n")
 
 

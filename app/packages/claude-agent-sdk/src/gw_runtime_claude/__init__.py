@@ -5,10 +5,10 @@ the host user's own login. The SDK spawns the CLI without a new process group, s
 small launcher script that records its pid, calls `os.setsid()`, strips the gateway's own `GW_*` variables,
 and `exec`s the real CLI. The pid it records is then the process group id the job core kills.
 
-Only the team entry: the job's own gateway entry is named `agent-gateway-team` (`spec.mcp.name`), and
+Only the team entry: the job's own gateway entry is named `mcp-agent-gateway-team` (`spec.mcp.name`), and
 `strict_mcp_config=True` makes the CLI skip every MCP server of the user's configuration ("Skip the MCP servers
 configured in places such as `.mcp.json`, `~/.claude.json`, or a plugin, and load the ones you pass with
-`--mcp-config`", https://code.claude.com/docs/en/cli-reference), so a user entry named `agent-gateway` or
+`--mcp-config`", https://code.claude.com/docs/en/cli-reference), so a user entry named `mcp-agent-gateway` or
 `gateway` that holds a client key never reaches the worker. Native subagents of the worker see the team tools
 (live run 7, 2026-12-14); they act under the worker's own capability token (contract 0607, Native subagents).
 
@@ -207,10 +207,10 @@ def build_options(spec: JobSpec, cli_path: Path | str, can_use_tool: Any = None,
         mcp_servers=mcp_config if mcp_config is not None else {},
         # the capability token already scopes the gateway's tools, as the codex override does (live run 3:
         # without this a default Claude config asks for each team tool and delegation stops); the entry is
-        # agent-gateway-team, so the tools are mcp__agent-gateway-team__<tool>
+        # mcp-agent-gateway-team, so the tools are mcp__mcp-agent-gateway-team__<tool>
         allowed_tools=[f"mcp__{spec.mcp.name}"] if spec.mcp is not None else [],
         # --strict-mcp-config: "Skip the MCP servers configured in places such as `.mcp.json`, `~/.claude.json`,
-        # or a plugin" (https://code.claude.com/docs/en/cli-reference), so the user's own `agent-gateway` and
+        # or a plugin" (https://code.claude.com/docs/en/cli-reference), so the user's own `mcp-agent-gateway` and
         # 0.5.0 `gateway` entries never reach the worker (contract 0607, Process launch)
         strict_mcp_config=True,
         system_prompt={"type": "preset", "preset": "claude_code", "append": spec.instructions},

@@ -4,13 +4,13 @@ description: One person's MCP gateway on 127.0.0.1 that lets each client session
 based_on: 0705-mcp-agent-gateway-py@1.0.0/bp-01-default   # approved blueprint the project copied; blueprint 1.0.0 at library commit aa9ac0d (2026-12-15), with the F8 fix (migration 0002-runtime-checks.sql) and runtime management (ADR 0024)
 brief: brief.md             # full feature list and acceptance criteria
 test_report: test-report.md
-preview: >-                 # commands the user runs at the project sign-off, on the gateway host; installs beside a 0.5.0 gateway and leaves it untouched
-  cd <clone>/app && UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable,
-  then copy service/, config.example.toml, pyproject.toml, uv.lock, and .python-version into ~/.agent-gateway;
-  ~/.agent-gateway/.venv/bin/gw-admin setup --root <folder>; ~/.agent-gateway/.venv/bin/mcp-gateway check;
-  ~/.agent-gateway/.venv/bin/gw-admin service install (expect /healthz ok on 127.0.0.1:8766);
-  in a normal terminal, ~/.agent-gateway/.venv/bin/gw-admin connect claude-code and gw-admin connect codex;
-  expect each client to list the 8 simple tools of server agent-gateway (deployment/README.md)
+preview: >-                 # commands the user runs at the project sign-off, on the gateway host; native install of the MCP service layout v2 (the Docker install is the root compose.yaml)
+  cd <clone>/app && UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv" uv sync --locked --no-dev --no-editable,
+  then copy service/, config.example.toml, pyproject.toml, uv.lock, and .python-version into ~/.mcp-agent-gateway;
+  ~/.mcp-agent-gateway/.venv/bin/gw-admin setup --root <folder> (seeds ~/.config/mcp-agent-gateway/config.toml); ~/.mcp-agent-gateway/.venv/bin/mcp-gateway check;
+  ~/.mcp-agent-gateway/.venv/bin/gw-admin service install (expect /healthz ok on 127.0.0.1:8766);
+  in a normal terminal, ~/.mcp-agent-gateway/.venv/bin/gw-admin connect claude-code and gw-admin connect codex;
+  expect each client to list the 8 simple tools of server mcp-agent-gateway (deployment/README.md)
 deployment: see deployment/ # the user's own host: launchd on macOS or a systemd user unit on Linux, 127.0.0.1 only
 repository: https://github.com/phamviet86/mcp-agent-gateway   # the code lives here; the library's projects/mcp-agent-gateway/ holds only brief, architecture, and summary
 release: null               # v1.0.0 pending: this session may not push tags or create releases; the user creates it (deployment/README.md "Release")

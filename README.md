@@ -24,7 +24,7 @@ Native install:
 
 Docker install (Linux VPS):
 
-- Docker Engine with the Compose plugin 2.17 or newer, git, and about 6 GB of free disk.
+- Docker Engine 28 or newer with the Compose plugin 2.24 or newer, git, and about 6 GB of free disk.
 - An account for each CLI you want; the image holds the three CLIs.
 
 Choose Docker for a VPS: the workers' files stay isolated and one image holds everything. Choose native for a personal machine, or when the client shares the host and workers must edit host project folders.
@@ -33,85 +33,88 @@ Choose Docker for a VPS: the workers' files stay isolated and one image holds ev
 
 ### Native
 
-1. Clone the repository, then install into `~/.agent-gateway` from `app/` of the clone. Keep the clone and `~/.agent-gateway` outside every folder you will list in `allowed_roots`.
+1. Clone the repository anywhere; the clone is source for install and upgrade only. Install the runtime into `~/.mcp-agent-gateway` (a disposable `.venv` and the service templates) from `app/` of the clone. Keep the clone, `~/.mcp-agent-gateway`, and the folders of step 3 outside every folder you will list in `allowed_roots`.
 
    ```bash
    git clone <repository-url> ~/src/mcp-agent-gateway
    cd ~/src/mcp-agent-gateway/app
-   UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable
-   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.agent-gateway/
+   UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv" uv sync --locked --no-dev --no-editable
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.mcp-agent-gateway/
    ```
 
 2. Install each CLI you want and sign in to it yourself (`claude`, `codex`, `agy`).
-3. Set up the host for each folder where jobs may run. The command checks each CLI and writes `~/.config/agent-gateway/config.toml`:
+3. Set up the host for each folder where jobs may run. The command checks each CLI and writes `~/.config/mcp-agent-gateway/config.toml` (folder mode `0700`, file `0600`), which you then edit by hand:
 
    ```bash
-   ~/.agent-gateway/.venv/bin/gw-admin setup --root ~/code
+   ~/.mcp-agent-gateway/.venv/bin/gw-admin setup --root ~/code
    ```
 
 4. Install and start the service (launchd on macOS, systemd user unit on Linux):
 
    ```bash
-   ~/.agent-gateway/.venv/bin/gw-admin service install
+   ~/.mcp-agent-gateway/.venv/bin/gw-admin service install
    ```
 
-Expect `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`.
+Expect `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. Logs: `journalctl --user -u mcp-agent-gateway` on Linux, `~/Library/Logs/mcp-agent-gateway.{out,err}.log` on macOS. Back up `~/.local/share/mcp-agent-gateway/` (the data), and keep `~/.config/mcp-agent-gateway/` private.
+
+Run the native install or the Docker install of this project on a host, never both: both use `127.0.0.1:8766`.
 
 ### Docker on a Linux VPS
 
-1. Clone the repository on the VPS, then build and start the image from the clone root:
+1. Clone the repository on the VPS. Copy `.env.example` to `.env` (mode `0600`) and set `UID` and `GID` to the output of `id -u` and `id -g`: the container runs as you, so you can edit what the workers write. Create the workspace folder, then build and start the image from the clone root, where `compose.yaml` is:
 
    ```bash
-   docker compose -f deployment/docker/compose.yaml up -d --build
+   mkdir -p ~/mcp-workspace/mcp-agent-gateway
+   docker compose up -d --build
    ```
 
 2. Sign in to each CLI inside the container. Open the URL each command prints in a browser on your own computer:
 
    ```bash
-   docker compose -f deployment/docker/compose.yaml exec -it gateway claude auth login
-   docker compose -f deployment/docker/compose.yaml exec -it gateway codex login --device-auth
-   docker compose -f deployment/docker/compose.yaml exec -it gateway agy login --no-browser
+   docker compose exec -it gateway claude auth login
+   docker compose exec -it gateway codex login --device-auth
+   docker compose exec -it gateway agy login --no-browser
    ```
 
 3. Enable the working runtimes, then restart so the gateway reads the new configuration:
 
    ```bash
-   docker compose -f deployment/docker/compose.yaml exec gateway gw-admin setup
-   docker compose -f deployment/docker/compose.yaml restart gateway
+   docker compose exec gateway gw-admin setup
+   docker compose restart gateway
    ```
 
-Expect `setup` to print one `pass <name> <version> approvals auto` line per working runtime, and `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. Mounts, volumes, backup, and update are in [deployment/README.md](deployment/README.md#docker-install-linux-vps).
+Expect `setup` to print one `pass <name> <version> approvals auto` line per working runtime, and `curl -s http://127.0.0.1:8766/healthz` to print `{"status":"ok"}`. On the VPS the workers see `/work`, the workspace folder you created. Mounts, volumes, backup, and update are in [deployment/README.md](deployment/README.md#docker-install-linux-vps).
 
 ## Quick start
 
-1. Check the install and the port (native: `~/.agent-gateway/.venv/bin/mcp-gateway check`; Docker: `docker compose -f deployment/docker/compose.yaml exec gateway mcp-gateway check`). Expect `ok` lines and exit code 0.
+1. Check the install and the port (native: `~/.mcp-agent-gateway/.venv/bin/mcp-gateway check`; Docker: `docker compose exec gateway mcp-gateway check`). Expect `ok` lines and exit code 0.
 2. Connect a client.
-   - Native: run these in a terminal of your own, not inside a Claude Code session. Each command creates a key and adds the server `agent-gateway`; the key is never printed.
+   - Native: run these in a terminal of your own, not inside a Claude Code session. Each command creates a key and adds the server `mcp-agent-gateway`; the key is never printed.
 
      ```bash
-     ~/.agent-gateway/.venv/bin/gw-admin connect claude-code
-     ~/.agent-gateway/.venv/bin/gw-admin connect codex
+     ~/.mcp-agent-gateway/.venv/bin/gw-admin connect claude-code
+     ~/.mcp-agent-gateway/.venv/bin/gw-admin connect codex
      ```
 
    - Docker: create a key, then give it to the client over an SSH tunnel as [deployment/README.md](deployment/README.md#connect-clients-1) describes.
 
      ```bash
-     docker compose -f deployment/docker/compose.yaml exec gateway gw-admin key create --name <client>
+     docker compose exec gateway gw-admin key create --name <client>
      ```
 
-3. For Codex, add the profile line that `connect codex` prints to your shell profile and start Codex from a new shell; Codex reads the key from `AGENT_GATEWAY_API_KEY`.
-4. Ask your client to call the `runtimes` tool of `agent-gateway`. Expect each runtime with its version, login, `contract_state: ok`, and models.
+3. For Codex, add the profile line that `connect codex` prints to your shell profile and start Codex from a new shell; Codex reads the key from `MCP_AGENT_GATEWAY_API_KEY`.
+4. Ask your client to call the `runtimes` tool of `mcp-agent-gateway`. Expect each runtime with its version, login, `contract_state: ok`, and models.
 
 ## Usage
 
 Talk to your client in plain language; it calls the tools. The everyday loop:
 
 1. Call a runtime tool (`claude`, `codex`, or `antigravity`) with `task`, a session `name`, and a `cwd`. Pass the `team` from the receipt in every later call of the conversation.
-2. Call `wait` to block for up to 110 seconds, or keep working and call `status` later.
+2. Call `wait` to block for up to 90 seconds, or keep working and call `status` later.
 3. Call `reply` to answer a worker's questions or continue a session, and `stop` to stop a job or the team.
 
 ```text
-Use agent-gateway: ask codex to find why the login test fails in <project folder>, fix it,
+Use mcp-agent-gateway: ask codex to find why the login test fails in <project folder>, fix it,
 and run the tests. Session name fix-login. Wait for the result and summarize it.
 ```
 
@@ -119,7 +122,7 @@ In Docker, `cwd` is a path inside the container, such as `/work/code/app`. [docs
 
 ## Configuration
 
-`gw-admin setup` writes `~/.config/agent-gateway/config.toml` (in Docker, `/home/gw/.config/agent-gateway/config.toml`). A first run needs three settings:
+`gw-admin setup` seeds `~/.config/mcp-agent-gateway/config.toml` (in Docker, `config/config.toml` of the clone, mounted at `/config`) and you edit it afterwards. The database and the hashed keys live in the data folder (`~/.local/share/mcp-agent-gateway/`; in Docker, the volume `mcp-agent-gateway-data`). A first run needs three settings:
 
 - `allowed_roots`: the folders where jobs may run; `gw-admin setup --root <folder>` replaces the list.
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
@@ -132,7 +135,7 @@ Restart the service after a change. Every key, default, and rule is in [docs/con
 > [!WARNING]
 > With the default `approvals = "auto"`, each worker runs with your full user access: it starts in `cwd` but may read, write, and run commands anywhere your user can. Set `approvals = "cli"` for a runtime to let its own configuration decide.
 
-- Anyone with a client key can start such workers. Issue one key per client, keep each key in `AGENT_GATEWAY_API_KEY` or your client's secret store, and revoke an exposed one with `gw-admin key revoke <name>`.
+- Anyone with a client key can start such workers. Issue one key per client (the gateway stores only its hash and shows it once), keep each key in `MCP_AGENT_GATEWAY_API_KEY` or your client's secret store, never in the gateway's folders, and revoke an exposed one with `gw-admin key revoke <name>`.
 - A file ticket URL (`.../files/<token>`) works once, for 300 seconds by default, with no key. Change that with `[files] ticket_ttl_s`, or remove the file tools with `[files] enabled = false`.
 - The gateway listens on `127.0.0.1` only (Docker publishes the port on the host's `127.0.0.1` only). Securing anything that exposes it beyond the host is your job.
 - Run `gw-admin pause` to stop all agent work at once.
@@ -144,7 +147,7 @@ Report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 - `gw-admin setup` prints `fail <name> <reason>`: fix that CLI's install or login, then run `setup` again.
 - `cwd_not_allowed`: the folder is outside `allowed_roots`, or under the configuration or data folder.
 - `gw-admin connect claude-code` exits 2 with a `CLAUDECODE=1` hint: run it in your own terminal.
-- `service install` times out because the port is taken (for example by a 0.5.0 gateway on 8765): set `port` to a free port and run it again.
+- `service install` times out because the port is taken (for example by the Docker install of this project on 8766): stop that install, or set `port` to a free port, and run it again.
 
 More symptoms are in [docs/troubleshooting.md](docs/troubleshooting.md).
 

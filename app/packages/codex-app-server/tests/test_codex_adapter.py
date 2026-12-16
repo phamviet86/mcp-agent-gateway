@@ -55,26 +55,26 @@ def test_server_argv_and_delegation_flag() -> None:
 
 
 def test_user_gateway_entries_are_turned_off_only_when_configured() -> None:
-    # contract 0607 version 6 (T0607-30, live run 7 F1 and F2): the worker's own entry is agent-gateway-team;
+    # contract 0607 version 6 (T0607-30, live run 7 F1 and F2): the worker's own entry is mcp-agent-gateway-team;
     # the user's gateway entries are disabled only when the user's Codex configuration holds them
-    configured = frozenset({"agent-gateway", "gateway", "gw2", "docs"})
-    argv = server_argv("/usr/bin/codex", spec(), ("agent-gateway", "gw2"), configured)
-    assert 'mcp_servers.agent-gateway-team.url="http://127.0.0.1:8765/mcp"' in argv
-    assert 'mcp_servers.agent-gateway-team.bearer_token_env_var="GW_CAP_TOKEN"' in argv
-    for name in ("agent-gateway", "gateway", "gw2"):
+    configured = frozenset({"mcp-agent-gateway", "gateway", "gw2", "docs"})
+    argv = server_argv("/usr/bin/codex", spec(), ("mcp-agent-gateway", "gw2"), configured)
+    assert 'mcp_servers.mcp-agent-gateway-team.url="http://127.0.0.1:8765/mcp"' in argv
+    assert 'mcp_servers.mcp-agent-gateway-team.bearer_token_env_var="GW_CAP_TOKEN"' in argv
+    for name in ("mcp-agent-gateway", "gateway", "gw2"):
         assert f"mcp_servers.{name}.enabled=false" in argv, name
     assert "mcp_servers.docs.enabled=false" not in argv        # not a gateway entry
-    assert "mcp_servers.agent-gateway-team.enabled=false" not in argv
+    assert "mcp_servers.mcp-agent-gateway-team.enabled=false" not in argv
     bare = server_argv("/usr/bin/codex", spec(mcp=None), ("gw2",), configured)
-    assert {"mcp_servers.agent-gateway.enabled=false", "mcp_servers.gateway.enabled=false",
+    assert {"mcp_servers.mcp-agent-gateway.enabled=false", "mcp_servers.gateway.enabled=false",
             "mcp_servers.gw2.enabled=false"} <= set(bare)
     assert not any("url=" in part for part in bare)
     # F1: nothing configured, nothing disabled; a recorded name the configuration lacks is never named
     assert server_argv("/usr/bin/codex", None) == ["/usr/bin/codex", "app-server"]
     assert server_argv("/usr/bin/codex", spec(mcp=None), ("gw2",)) == ["/usr/bin/codex", "app-server"]
-    only_new = server_argv("/usr/bin/codex", spec(), ("agent-gateway",), frozenset({"agent-gateway"}))
+    only_new = server_argv("/usr/bin/codex", spec(), ("mcp-agent-gateway",), frozenset({"mcp-agent-gateway"}))
     assert "mcp_servers.gateway.enabled=false" not in only_new
-    assert "mcp_servers.agent-gateway.enabled=false" in only_new
+    assert "mcp_servers.mcp-agent-gateway.enabled=false" in only_new
     team = server_argv("/usr/bin/codex", spec(mcp=None), (), frozenset({TEAM_ENTRY}))
     assert f"mcp_servers.{TEAM_ENTRY}.enabled=false" in team
     weird = frozenset({"bad name"})
@@ -83,9 +83,9 @@ def test_user_gateway_entries_are_turned_off_only_when_configured() -> None:
 
 def test_configured_servers_reads_codex_home(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     assert configured_servers({"CODEX_HOME": str(tmp_path)}) == frozenset()          # no file
-    (tmp_path / "config.toml").write_text('model = "x"\n[mcp_servers.agent-gateway]\nurl = "http://h/mcp"\n'
+    (tmp_path / "config.toml").write_text('model = "x"\n[mcp_servers.mcp-agent-gateway]\nurl = "http://h/mcp"\n'
                                           '[mcp_servers.docs]\ncommand = "docs-mcp"\n')
-    assert configured_servers({"CODEX_HOME": str(tmp_path)}) == {"agent-gateway", "docs"}
+    assert configured_servers({"CODEX_HOME": str(tmp_path)}) == {"mcp-agent-gateway", "docs"}
     (tmp_path / "config.toml").write_text("not = [valid")
     assert configured_servers({"CODEX_HOME": str(tmp_path)}) == frozenset()          # codex reports it itself
     home = tmp_path / "home"
@@ -112,10 +112,10 @@ async def test_stand_in_codex_fails_on_a_missing_entry_and_the_adapter_avoids_it
                          capture_output=True, text=True, timeout=30)
     assert old.returncode == 1 and "invalid transport in `mcp_servers.gateway`" in old.stderr
     runtime = CodexRuntime(RuntimeConfig(cli=str(cli)))
-    runtime.user_entries = ("agent-gateway", "gw2")
+    runtime.user_entries = ("mcp-agent-gateway", "gw2")
     assert list(await runtime.models()) == ["stand-in-model"]          # no config file: nothing disabled
-    (home / "config.toml").write_text('[mcp_servers.agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
-                                      'bearer_token_env_var = "AGENT_GATEWAY_API_KEY"\n')
+    (home / "config.toml").write_text('[mcp_servers.mcp-agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
+                                      'bearer_token_env_var = "MCP_AGENT_GATEWAY_API_KEY"\n')
     assert list(await runtime.models()) == ["stand-in-model"]
     run = await runtime.start(spec(cwd=str(tmp_path), env={"GW_CAP_TOKEN": "gwc_00000000_x"}))
     result = await run.result()
@@ -123,7 +123,7 @@ async def test_stand_in_codex_fails_on_a_missing_entry_and_the_adapter_avoids_it
     argvs = [json.loads(line) for line in log.read_text().splitlines()]
     assert all("mcp_servers.gateway.enabled=false" not in argv for argv in argvs[1:])
     assert "mcp_servers.gw2.enabled=false" not in argvs[-1]
-    assert "mcp_servers.agent-gateway.enabled=false" in argvs[-1]
+    assert "mcp_servers.mcp-agent-gateway.enabled=false" in argvs[-1]
 
 
 def test_thread_and_turn_params() -> None:
@@ -322,17 +322,17 @@ def test_update_plan_and_mcp_plan(tmp_path, monkeypatch: pytest.MonkeyPatch) -> 
     assert update_plan("/usr/local/bin/codex", "installer").argv == ("sh", "-c", INSTALLER)
     with pytest.raises(InvalidOption):
         update_plan("/usr/local/bin/codex", "npm")
-    (tmp_path / "config.toml").write_text('[mcp_servers.agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
+    (tmp_path / "config.toml").write_text('[mcp_servers.mcp-agent-gateway]\nurl = "http://127.0.0.1:8766/mcp"\n'
                                           '[mcp_servers.gw2]\nurl = "http://127.0.0.1:8767/mcp"\n')
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    entry = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8766/mcp", "GW_CAP_TOKEN")
+    entry = McpServerEntry("mcp-agent-gateway-team", "http://127.0.0.1:8766/mcp", "GW_CAP_TOKEN")
     job = JobSpec("job_1", "ses_1", None, str(tmp_path), "x", "", "gpt", None, entry, {"GW_CAP_TOKEN": "t"})
     plan = mcp_plan("/usr/local/bin/codex", job, ["gw2"])
-    assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
+    assert plan.gateway_entries == ("mcp-agent-gateway-team",) and plan.user_entries_off is True
     assert "gw2" in plan.detail or plan.detail == "user gateway entries off"
 
 
-CONFIGURED = frozenset({"agent-gateway", "gmail", "docs", "bad name"})
+CONFIGURED = frozenset({"mcp-agent-gateway", "gmail", "docs", "bad name"})
 
 
 @pytest.mark.parametrize("with_mcp", [True, False])
@@ -343,7 +343,7 @@ def test_connectors_off_disables_apps_and_every_user_server(with_mcp: bool) -> N
     overrides = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-c"]
     assert "features.apps=false" in overrides
     off = {o for o in overrides if o.endswith(".enabled=false")}
-    assert off == {f"mcp_servers.{n}.enabled=false" for n in ("agent-gateway", "gmail", "docs")}
+    assert off == {f"mcp_servers.{n}.enabled=false" for n in ("mcp-agent-gateway", "gmail", "docs")}
     assert any(o.startswith(f"mcp_servers.{TEAM_ENTRY}.url=") for o in overrides) is with_mcp
     assert not any("bad name" in part for part in argv)
 
@@ -353,7 +353,7 @@ def test_connectors_on_adds_no_override() -> None:
     on = server_argv("/usr/bin/codex", spec(), (), CONFIGURED, connectors=True)
     assert "features.apps=false" not in on and "mcp_servers.gmail.enabled=false" not in on
     assert on == server_argv("/usr/bin/codex", spec(), (), CONFIGURED)
-    assert "mcp_servers.agent-gateway.enabled=false" in on
+    assert "mcp_servers.mcp-agent-gateway.enabled=false" in on
 
 
 def test_connectors_follow_the_runtime_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]

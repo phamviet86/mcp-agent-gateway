@@ -140,8 +140,8 @@ def server_argv(cli: str, spec: JobSpec | None = None, user_entries: Sequence[st
     """`codex app-server` with the job's own team entry as `-c` overrides, and the user's gateway entries off.
 
     Contract 0607 version 6, Process launch: with `spec.mcp` the `mcp_servers.<spec.mcp.name>.*` overrides
-    (`agent-gateway-team`) give the worker its team entry. The candidates to disable are the client entry
-    names `agent-gateway` and `gateway` (`USER_GATEWAY_ENTRIES`), the server names in `user_entries` (recorded
+    (`mcp-agent-gateway-team`) give the worker its team entry. The candidates to disable are the client entry
+    names `mcp-agent-gateway` and `gateway` (`USER_GATEWAY_ENTRIES`), the server names in `user_entries` (recorded
     as `codex:<server-name>` by `gw-admin connect codex`), and the team entry name when the job has no
     `spec.mcp`. Only a candidate that `configured` holds, the names of the user's own Codex configuration,
     gets `-c mcp_servers.<name>.enabled=false`: on a name the configuration lacks, the override creates an

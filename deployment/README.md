@@ -1,19 +1,19 @@
 # Deploy mcp-agent-gateway
 
-Install gateway 1.0.0 on its host, run it on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. Version 1.0.0 installs beside a 0.5.0 gateway and never touches it.
+Install the gateway on its host, run it on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. The install follows the MCP service layout v2 of the owner's library: one name, `mcp-agent-gateway`, for the folders, the service, the Docker project and volumes, the client entry, and the key variable. If you installed an earlier build (names `agent-gateway`, folder `~/.agent-gateway`), uninstall it first and install again: nothing carries over ([Uninstall an earlier build](#uninstall-an-earlier-build)).
 
 ## Choose an install
 
 | | Native install | Docker install (Linux VPS) |
 | --- | --- | --- |
 | Host | A Mac (launchd agent) or a Linux machine (systemd user unit) | A Linux VPS or server with Docker |
-| Gateway | uv environment in `~/.agent-gateway`, run as a service | One image, built on the host from this repository, run by `docker compose` |
+| Gateway | uv environment in `~/.mcp-agent-gateway`, run as a service | One image, built on the host from this repository, run by `docker compose` |
 | Runtime CLIs | You install and sign in to `claude`, `codex`, and `agy` on the host | The image holds all three; you only sign in to each inside the container |
-| Workers see | Everything your user account can reach | The container: its volumes and the folders you mount under `/work` |
+| Workers see | Everything your user account can reach | The container: its volumes, `/config`, and the workspace folder mounted at `/work` |
 | Updates | `git pull`, `uv sync`, `gw-admin runtimes update` | `git pull`, `docker compose build`, `docker compose up -d` |
 | Read | [Before you start](#before-you-start) to [Service](#service) | [Docker install](#docker-install-linux-vps) |
 
-Connecting clients, reaching the gateway from other machines, and the release steps are the same for both; where a command differs, the Docker section says so. Do not run both on one host and port: pick one.
+Connecting clients, reaching the gateway from other machines, and the release steps are the same for both; where a command differs, the Docker section says so. Never run both on one host: they want the same port (`127.0.0.1:8766`), and each has its own database and keys. Pick one; stop and uninstall the other first.
 
 The facts below come from the stack documents of the library repository `phamviet86/viets-programming` (`stacks/07-ai-apps/0705-mcp-agent-gateway-py/`: `system-design/flows/deployment-and-client-setup.md` and the contracts 0401 and 0903). Steps those documents mark `unverified` keep the mark here. Library documents are named by their path in that repository.
 
@@ -21,13 +21,13 @@ The facts below come from the stack documents of the library repository `phamvie
 
 - [Choose an install](#choose-an-install)
 - [Before you start](#before-you-start)
-- [Install identity](#install-identity)
+- [Folders and names](#folders-and-names)
 - [Install](#install)
 - [Service](#service)
 - [Connect clients](#connect-clients)
 - [Update the runtime CLIs](#update-the-runtime-clis)
 - [Upgrade and rollback](#upgrade-and-rollback)
-- [Move from 0.5.0](#move-from-050)
+- [Uninstall an earlier build](#uninstall-an-earlier-build)
 - [Reach beyond the host](#reach-beyond-the-host)
 - [Docker install (Linux VPS)](#docker-install-linux-vps)
 - [Release](#release)
@@ -45,67 +45,72 @@ This section and the next ones up to [Service](#service) are the native install.
 - On a Mac, run the gateway natively: a Mac login in the macOS Keychain leaves no file to mount (stack ADR 0002). On a Linux VPS, the [Docker install](#docker-install-linux-vps) is the alternative.
 - Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
 
-## Install identity
+## Folders and names
 
-Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 0903, "Install identity").
+Every name is `mcp-agent-gateway` (MCP service layout v2). Each folder follows the XDG Base Directory specification, <https://specifications.freedesktop.org/basedir-spec/latest/>.
 
-| Item | 1.0.0 | 0.5.0, left untouched |
+| Item | Native install | Docker install |
 | --- | --- | --- |
-| Install folder | `~/.agent-gateway` | `~/mcp-gateway` or the 0.5.0 checkout |
-| Configuration file | `~/.config/agent-gateway/config.toml` (or under `$XDG_CONFIG_HOME`) | `~/.config/mcp-gateway/config.toml` |
-| Data folder | `~/.local/share/agent-gateway` (or under `$XDG_DATA_HOME`) | `~/.local/share/mcp-gateway` |
-| Default port | `8766` | `8765` |
-| launchd agent | `local.agent-gateway`, `~/Library/LaunchAgents/local.agent-gateway.plist` | `local.mcp-gateway` |
-| launchd logs | `~/Library/Logs/agent-gateway.out.log`, `~/Library/Logs/agent-gateway.err.log` | `~/Library/Logs/mcp-gateway.*.log` |
-| systemd user unit | `agent-gateway.service` | `mcp-gateway.service` |
-| MCP server name in clients | `agent-gateway` | `gateway` |
-| Codex key variable and file | `AGENT_GATEWAY_API_KEY`, `~/.config/agent-gateway/agent-gateway-codex.env` | `MCP_GATEWAY_API_KEY`, `~/.config/mcp-gateway/gateway-codex.env` |
+| Clone | Anywhere, such as `~/src/mcp-agent-gateway`; source for install and upgrade only, never written by the app | `~/mcp-agent-gateway`, which holds `compose.yaml`, an optional `.env` (mode `0600`), and `config/` |
+| Runtime | `~/.mcp-agent-gateway/`: the `.venv` and the copied service templates; disposable, rebuilt on upgrade | The image: the gateway in `/app`, run as your uid and gid (`UID` and `GID` in `.env`) |
+| Config | `$XDG_CONFIG_HOME/mcp-agent-gateway/` (default `~/.config/mcp-agent-gateway/`, mode `0700`): `config.toml` (mode `0600`), seeded by `gw-admin setup` and edited by you; the Codex key file `mcp-agent-gateway-codex.env` (mode `0600`) | `config/config.toml` of the clone, bind-mounted read-write at `/config`; the entrypoint seeds it on the first start |
+| Data | `$XDG_DATA_HOME/mcp-agent-gateway/` (default `~/.local/share/mcp-agent-gateway/`): database, hashed client keys, backups. The only folder to back up besides the configuration | Volume `mcp-agent-gateway-data` at `/data` |
+| Logs | `journalctl --user -u mcp-agent-gateway` on Linux; `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log` on macOS. The gateway writes no log file, so there is no state folder in use | `docker compose logs gateway` (driver `json-file`, 10 MB, 3 files) |
+| CLI logins | Each CLI's own folder (`~/.claude`, `~/.codex`, `~/.gemini`); workers share them | Volume `mcp-agent-gateway-home` at `/home/gw`: fresh headless logins made inside the container, not copies of your own |
+| Service | systemd user unit `mcp-agent-gateway.service`; launchd label `local.mcp-agent-gateway`, `~/Library/LaunchAgents/local.mcp-agent-gateway.plist` | Compose project `mcp-agent-gateway`, image `mcp-agent-gateway:local`, volumes `mcp-agent-gateway-data` and `mcp-agent-gateway-home`, and the workspace bind mount |
+| Port | `127.0.0.1:8766` (registry: 8765 `mcp-gdrive-rag`, 8766 `mcp-agent-gateway`, 8767 the next MCP project) | Published as `127.0.0.1:8766:8766` only |
+| MCP server name in clients | `mcp-agent-gateway` | `mcp-agent-gateway` |
+| Client key variable | `MCP_AGENT_GATEWAY_API_KEY`; the Codex key file `mcp-agent-gateway-codex.env` sits in the configuration folder (mode `0600`; layout v2 allows a same-host key file the app writes) | A key you create is given to the client by hand |
+| Settings variables | `GW_CONFIG`, `GW_DATA_DIR` (both optional) | `GW_CONFIG=/config/config.toml`, `GW_DATA_DIR=/data` |
 
-- Both versions name their commands `mcp-gateway` and `gw-admin`. Call each by its absolute path, such as `~/.agent-gateway/.venv/bin/gw-admin`, and link neither into `~/.local/bin` while both installs exist.
+- Config is what you edit (`config.toml` after setup seeds it, `.env`); data is what only the gateway writes (the database, the hashed keys). The gateway writes no file log, so it has no state folder or volume ([docs/configuration.md](../docs/configuration.md#folders)).
+- The gateway reads no `secrets/` folder: it has no credential file of its own, so the Docker install has no `/secrets` mount. Give API-key logins to a CLI through `.env`.
+- Keep the clone and the four folders outside every `allowed_roots` entry; the gateway refuses a root that overlaps the runtime, config, data, or state folder. This only stops them being a working folder, and the gateway also refuses a workspaces root that is `/`, your home folder, or overlaps those folders. It is not isolation: workers run as your user and can read them under `approvals = "auto"` ([SECURITY.md](../SECURITY.md)).
+- The commands `mcp-gateway` and `gw-admin` are the same names as in earlier builds. Call them by their absolute path, such as `~/.mcp-agent-gateway/.venv/bin/gw-admin`.
 
 ## Install
 
-1. Clone this repository, or update a clone, at the commit or tag to install. Keep the clone outside every folder you will list in `allowed_roots`.
+1. Clone this repository anywhere, or update a clone, at the commit or tag to install. The clone is source only. Keep it outside every folder you will list in `allowed_roots`.
 
    ```bash
    git clone <repository-url> ~/src/mcp-agent-gateway
    ```
 
-2. Install the production environment into `~/.agent-gateway` from `app/` of the clone:
+2. Install the production environment into the runtime folder `~/.mcp-agent-gateway` from `app/` of the clone (the runtime folder is disposable: delete it and run this step again to rebuild):
 
    ```bash
    cd ~/src/mcp-agent-gateway/app
-   UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable
+   UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv" uv sync --locked --no-dev --no-editable
    ```
 
-   Expect `~/.agent-gateway/.venv/bin/mcp-gateway` and `~/.agent-gateway/.venv/bin/gw-admin` to exist. `--locked` fails when `uv.lock` and `pyproject.toml` disagree; `--no-dev` skips the test packages; `--no-editable` installs every package into the environment, so it works without the clone. <https://docs.astral.sh/uv/concepts/projects/sync/>, <https://docs.astral.sh/uv/reference/environment/>
+   Expect `~/.mcp-agent-gateway/.venv/bin/mcp-gateway` and `~/.mcp-agent-gateway/.venv/bin/gw-admin` to exist. `--locked` fails when `uv.lock` and `pyproject.toml` disagree; `--no-dev` skips the test packages; `--no-editable` installs every package into the environment, so it works without the clone. <https://docs.astral.sh/uv/concepts/projects/sync/>, <https://docs.astral.sh/uv/reference/environment/>
 3. Copy the service templates and the version records into the install folder:
 
    ```bash
-   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.agent-gateway/
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.mcp-agent-gateway/
    ```
 
    `gw-admin service install` reads the templates from `service/` of the folder that holds `.venv`.
 4. Set up the host, once per folder where clients may send work:
 
    ```bash
-   ~/.agent-gateway/.venv/bin/gw-admin setup --root ~/code --root ~/work
+   ~/.mcp-agent-gateway/.venv/bin/gw-admin setup --root ~/code --root ~/work
    ```
 
-   It finds each CLI (the configured path, then `claude`, `codex`, `agy` on `PATH`), checks its login, runs the contract check per runtime (version, login, models, a smoke run, an interrupt, and the isolation of the gateway entries), records each result, and writes `~/.config/agent-gateway/config.toml` with mode `0600`. Expect exit code 0, one `pass <name> <version> approvals <mode>` line per working runtime, and a note on the vendors' terms. Fix each `fail <name> <reason>` line and run `setup` again. `--check` runs the checks and writes nothing. Each check spends a little model usage.
-5. Review the file: `approvals` is `"auto"` for every runtime by default, which runs each CLI unattended with your full user access ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)). Keep the configuration folder and the data folder outside every allowed root.
+   It finds each CLI (the configured path, then `claude`, `codex`, `agy` on `PATH`), checks its login, runs the contract check per runtime (version, login, models, a smoke run, an interrupt, and the isolation of the gateway entries), records each result, and seeds `config.toml` with mode `0600` in `~/.config/mcp-agent-gateway/` (mode `0700`), keeping any other key already there. Expect exit code 0, one `pass <name> <version> approvals <mode>` line per working runtime, and a note on the vendors' terms. Fix each `fail <name> <reason>` line and run `setup` again. `--check` runs the checks and writes nothing. Each check spends a little model usage.
+5. Review `~/.config/mcp-agent-gateway/config.toml`; it is yours from now on (copy settings from `config.example.toml`). `approvals` is `"auto"` for every runtime by default, which runs each CLI unattended with your full user access ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)). Keep the runtime, configuration, data, and state folders outside every allowed root.
 6. Check the installation:
 
    ```bash
-   ~/.agent-gateway/.venv/bin/mcp-gateway check
+   ~/.mcp-agent-gateway/.venv/bin/mcp-gateway check
    ```
 
    Expect exit code 0, one `ok` line each for `config`, `database`, and `notify_codex`, and one line per runtime that ends with `approvals <mode>`.
 7. Install the service ([Service](#service)), then connect the clients ([Connect clients](#connect-clients)).
 
-End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 11 tools of `agent-gateway`.
+End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 11 tools of `mcp-agent-gateway`.
 
-- Running `uv sync` in `~/.agent-gateway` instead of `app/` of the clone fails: the vendored packages under `app/packages/` resolve only inside the clone.
+- Running `uv sync` in `~/.mcp-agent-gateway` instead of `app/` of the clone fails: the vendored packages under `app/packages/` resolve only inside the clone.
 - Keep the Mac logged in: whether a launchd agent reads Keychain logins with no console login is unverified (stack gap G4).
 
 ## Service
@@ -113,16 +118,16 @@ End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, an
 Install, replace, or remove the service with one command each, as the user who runs the gateway:
 
 ```bash
-~/.agent-gateway/.venv/bin/gw-admin service install
-~/.agent-gateway/.venv/bin/gw-admin service uninstall
+~/.mcp-agent-gateway/.venv/bin/gw-admin service install
+~/.mcp-agent-gateway/.venv/bin/gw-admin service uninstall
 ```
 
-- `service install` renders `service/local.agent-gateway.plist.template` (macOS) or `service/agent-gateway.service.template` (Linux) with your home folder, the install folder, and a `PATH` that holds each configured CLI's folder; writes it to `~/Library/LaunchAgents/local.agent-gateway.plist` or `~/.config/systemd/user/agent-gateway.service`; loads it; and waits up to 15 seconds for `/healthz`. Exit 0 means the service answers. An existing 1.0.0 service file is unloaded and replaced; a 0.5.0 service file has another name and is never touched.
+- `service install` renders `service/local.mcp-agent-gateway.plist.template` (macOS) or `service/mcp-agent-gateway.service.template` (Linux) with your home folder, the install folder, and a `PATH` that holds each configured CLI's folder; writes it to `~/Library/LaunchAgents/local.mcp-agent-gateway.plist` or `~/.config/systemd/user/mcp-agent-gateway.service`; loads it; and waits up to 15 seconds for `/healthz`. On macOS it also creates the log folder `~/.local/state/mcp-agent-gateway/` (`out.log`, `err.log`). Exit 0 means the service answers. An existing service file is unloaded and replaced. The unit sets `PATH`, because a service gets no login-shell `PATH`.
 - On Linux, `service install` prints `loginctl enable-linger <user>` when linger is off. Run it once, so the user manager starts at boot and stays after logout. <https://www.freedesktop.org/software/systemd/man/latest/loginctl.html>
-- `service uninstall` unloads and removes the service file and keeps the configuration file and the data folder.
-- Restart after a configuration change: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux.
-- Status: `launchctl print gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user status agent-gateway` on Linux.
-- Logs: `~/Library/Logs/agent-gateway.out.log` and `~/Library/Logs/agent-gateway.err.log` on macOS, which launchd does not rotate (unverified); `journalctl --user -u agent-gateway` on Linux (unverified).
+- `service uninstall` unloads and removes the service file and keeps the configuration and the data folder.
+- Restart after a configuration change: `launchctl kickstart -k gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user restart mcp-agent-gateway` on Linux.
+- Status: `launchctl print gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user status mcp-agent-gateway` on Linux.
+- Logs: `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log` on macOS, which launchd does not rotate; rotate them with `newsyslog` (a file in `/etc/newsyslog.d/` that names the two logs, a size limit, and a count; unverified). `journalctl --user -u mcp-agent-gateway` on Linux (unverified).
 - The launchd agent sets `ExitTimeOut` to 40 seconds and the systemd unit `TimeoutStopSec=40` with `KillMode=control-group`, above the gateway's 30-second shutdown, so running jobs are interrupted and their process groups killed before the service manager kills the gateway. launchd's own default is "system-defined" per the launchd.plist(5) man page (unverified on a current Apple page). <https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html>
 - A service runs no login shell. When a runtime CLI is a Node script, the folder of `node` must be on the service `PATH`; edit the service file by hand when `service install` did not add it.
 - Fallback when user units are unavailable on Linux: a system unit with `User=<user>`; the CLIs must then be logged in under that user.
@@ -131,7 +136,7 @@ Install, replace, or remove the service with one command each, as the user who r
 
 Do this on a Linux host where you signed in to `agy` over SSH. Without it, the service reports `antigravity` as not logged in and disables it, although `agy` works in your SSH session ([cause and detection](../docs/troubleshooting.md#antigravity-login-under-a-linux-service)).
 
-1. Create the drop-in `~/.config/systemd/user/agent-gateway.service.d/antigravity-login.conf`:
+1. Create the drop-in `~/.config/systemd/user/mcp-agent-gateway.service.d/antigravity-login.conf`:
 
    ```ini
    [Service]
@@ -142,7 +147,7 @@ Do this on a Linux host where you signed in to `agy` over SSH. Without it, the s
 
    ```bash
    systemctl --user daemon-reload
-   systemctl --user restart agent-gateway
+   systemctl --user restart mcp-agent-gateway
    ```
 
 3. Call the `runtimes` tool from a client and expect `antigravity` enabled and logged in. Do not rely on `gw-admin setup` or `mcp-gateway check` over SSH: both pass without the drop-in.
@@ -158,24 +163,24 @@ Every client sends `Authorization: Bearer <key>`. Each connection is a new clien
 On the gateway host, in a terminal of your own, not inside a Claude Code session:
 
 ```bash
-~/.agent-gateway/.venv/bin/gw-admin connect claude-code --dry-run   # print the steps, key redacted
-~/.agent-gateway/.venv/bin/gw-admin connect claude-code             # key "claude-code", server "agent-gateway", user scope
-~/.agent-gateway/.venv/bin/gw-admin connect codex                   # key "codex", env file + codex mcp add
+~/.mcp-agent-gateway/.venv/bin/gw-admin connect claude-code --dry-run   # print the steps, key redacted
+~/.mcp-agent-gateway/.venv/bin/gw-admin connect claude-code             # key "claude-code", server "mcp-agent-gateway", user scope
+~/.mcp-agent-gateway/.venv/bin/gw-admin connect codex                   # key "codex", env file + codex mcp add
 ```
 
-- Claude Code: the command runs `claude mcp get agent-gateway` first and stops on an existing entry, then `claude mcp add-json --scope user agent-gateway -` with the JSON on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
-- Codex: the command writes `~/.config/agent-gateway/agent-gateway-codex.env` (mode `0600`) with `export AGENT_GATEWAY_API_KEY=<key>` and runs `codex mcp add agent-gateway --url http://127.0.0.1:8766/mcp --bearer-token-env-var AGENT_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell. A Codex started from a desktop app reads no shell profile, so it does not get the key this way. <https://learn.chatgpt.com/docs/extend/mcp>
+- Claude Code: the command runs `claude mcp get mcp-agent-gateway` first and stops on an existing entry, then `claude mcp add-json --scope user mcp-agent-gateway -` with the JSON on stdin, so the key never reaches a command line. Claude Code keeps the key in `~/.claude.json`. Needs Claude Code v2.1.327 or later. <https://code.claude.com/docs/en/mcp>
+- Codex: the command writes `~/.config/mcp-agent-gateway/mcp-agent-gateway-codex.env` (the configuration folder, mode `0600`; the layout's exception for a key file that the app writes for a same-host client) with `export MCP_AGENT_GATEWAY_API_KEY=<key>` and runs `codex mcp add mcp-agent-gateway --url http://127.0.0.1:8766/mcp --bearer-token-env-var MCP_AGENT_GATEWAY_API_KEY`. Add the printed line `[ -f <file> ] && . <file>` to your shell profile and start Codex from a new shell. A Codex started from a desktop app reads no shell profile, so it does not get the key this way. <https://learn.chatgpt.com/docs/extend/mcp>
 - Inside a Claude Code session (`CLAUDECODE=1`), `connect claude-code` exits 2 with a hint and creates no key, because `claude mcp add-json ... -` refuses stdin there. `--dry-run` works anywhere.
 - Options: `--name`, `--principal`, `--scopes`, `--tools simple|full`, `--no-peers`, `--url`, `--server-name`, `--cli`, `--env-var`, `--replace`, `--dry-run`.
 - To connect again, pass a new `--name`: `connect codex --name codex-2` replaces the Codex entry, and `connect claude-code --name claude-2 --replace` removes and re-adds the Claude Code entry. Once the client accepts the new key, `gw-admin` revokes the earlier key of the same client and server name and prints its key id. A failed client command revokes the new key and restores the earlier env file.
-- Both commands act only on `agent-gateway`. The 0.5.0 entry `gateway`, its env file, and its keys stay as they are.
-- Check: `claude mcp get agent-gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `agent-gateway` (and, unchanged, `gateway`); each client lists the 11 tools of `agent-gateway` and answers `runtimes`.
+- Both commands act only on `mcp-agent-gateway`.
+- Check: `claude mcp get mcp-agent-gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `mcp-agent-gateway`; each client lists the 11 tools of `mcp-agent-gateway` and answers `runtimes`.
 
 ### claude.ai connector
 
 claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that the host's own front proxy serves ([Reach beyond the host](#reach-beyond-the-host)).
 
-1. On the gateway host, in a terminal, run `~/.agent-gateway/.venv/bin/gw-admin connect claude-ai --url https://<public host>/mcp`. It refuses a missing URL, `http://`, `127.0.0.1`, and `localhost`, and prints the form values: name `agent-gateway`, the URL, authentication "Static headers", header `Authorization`, value `Bearer <key>`.
+1. On the gateway host, in a terminal, run `~/.mcp-agent-gateway/.venv/bin/gw-admin connect claude-ai --url https://<public host>/mcp`. It refuses a missing URL, `http://`, `127.0.0.1`, and `localhost`, and prints the form values: name `mcp-agent-gateway`, the URL, authentication "Static headers", header `Authorization`, value `Bearer <key>`.
 2. In claude.ai, add a custom connector with those values, then clear the key from the terminal scrollback.
 3. Open a chat, enable the connector, and ask it to list its tools. Expect the 11 tools.
 
@@ -185,10 +190,10 @@ claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that t
 
 ### Manual entries
 
-For other clients, other scopes, and other machines. Create a key with `~/.agent-gateway/.venv/bin/gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once; add `--scopes read` for a read-only client or `--tools full` for the 12 tools. Supply the key in the variable `GW_API_KEY`, never as a literal value in a committed file.
+For other clients, other scopes, and other machines. Create a key with `~/.mcp-agent-gateway/.venv/bin/gw-admin key create --name <client>`, which prints `gwk_<key_id>_<secret>` once; add `--scopes read` for a read-only client or `--tools full` for the 12 tools. Supply the key in the variable `GW_API_KEY`, never as a literal value in a committed file.
 
-- Claude Code: `claude mcp add --transport http --scope user agent-gateway http://127.0.0.1:8766/mcp --header 'Authorization: Bearer ${GW_API_KEY}'`, or an entry with `"type": "http"`, the URL, and `"headers": {"Authorization": "Bearer ${GW_API_KEY}"}` in a project's `.mcp.json`. Whether `claude mcp add --header` expands `${VAR}` at add time is unverified; confirm with `claude mcp get agent-gateway`.
-- Codex: a table `[mcp_servers.agent-gateway]` with `url = "http://127.0.0.1:8766/mcp"` and `bearer_token_env_var = "GW_API_KEY"` in `~/.codex/config.toml`. Name the entry `agent-gateway` and keep it out of project `.codex/config.toml` files, so Codex workers turn it off and never hold its key.
+- Claude Code: `claude mcp add --transport http --scope user mcp-agent-gateway http://127.0.0.1:8766/mcp --header 'Authorization: Bearer ${GW_API_KEY}'`, or an entry with `"type": "http"`, the URL, and `"headers": {"Authorization": "Bearer ${GW_API_KEY}"}` in a project's `.mcp.json`. Whether `claude mcp add --header` expands `${VAR}` at add time is unverified; confirm with `claude mcp get mcp-agent-gateway`.
+- Codex: a table `[mcp_servers.mcp-agent-gateway]` with `url = "http://127.0.0.1:8766/mcp"` and `bearer_token_env_var = "GW_API_KEY"` in `~/.codex/config.toml`. Name the entry `mcp-agent-gateway` and keep it out of project `.codex/config.toml` files, so Codex workers turn it off and never hold its key.
 - Antigravity: `agy mcp add --type http -H "Authorization: Bearer $GW_API_KEY" gw-local http://127.0.0.1:8766/mcp`. This stores the expanded key in `~/.gemini/config/mcp_config.json`; keep that file out of every repository. Whether `agy acp` workers load these entries is unverified, and the gateway cannot turn them off, so prefer no gateway entry in Antigravity's own configuration on the gateway host.
 - VS Code: register an HTTP MCP server with the URL and an `Authorization: Bearer` header; the exact entry format is unverified, so read VS Code's official MCP configuration page first.
 - Run `gw-admin key list` and expect a row per key with no secret. Treat a key pasted into chat, a ticket, or a log as exposed and revoke it with `gw-admin key revoke <name>`.
@@ -200,13 +205,13 @@ Claude Code and the Antigravity CLI update themselves by default, and a new CLI 
 1. See each CLI's version and contract state: call the `runtimes` tool from a client, or run:
 
    ```bash
-   ~/.agent-gateway/.venv/bin/gw-admin runtimes check all
+   ~/.mcp-agent-gateway/.venv/bin/gw-admin runtimes check all
    ```
 
 2. Update one runtime or all, as the user who owns the gateway, never as root:
 
    ```bash
-   ~/.agent-gateway/.venv/bin/gw-admin runtimes update all
+   ~/.mcp-agent-gateway/.venv/bin/gw-admin runtimes update all
    ```
 
    For each runtime it refuses new jobs (`runtime_updating`), waits up to `--timeout` seconds (default 600) for running jobs (`--force` stops them), prints and runs the vendor's update command for the detected install method, and runs the contract check. When the install method is unknown, it prints the vendor's commands and runs nothing: run the one that fits your install, or pass `--method <method>`.
@@ -219,60 +224,45 @@ End state: `gw-admin runtimes check all` exits 0, and `runtimes` shows `contract
 
 ## Upgrade and rollback
 
-Upgrade a 1.0.x install to a later 1.x version. An install still in `~/agent-gateway` moves first: see [Move the install folder](#move-the-install-folder-to-agent-gateway). A 0.x install is never upgraded; see [Move from 0.5.0](#move-from-050).
+Upgrade an install to a later version. An install made with the earlier names is not upgraded: see [Uninstall an earlier build](#uninstall-an-earlier-build).
 
-1. Pause and wait for running jobs when they matter: `~/.agent-gateway/.venv/bin/gw-admin pause`, then `gw-admin status`. A restart fails every running job with `gateway_restart`.
+1. Pause and wait for running jobs when they matter: `~/.mcp-agent-gateway/.venv/bin/gw-admin pause`, then `gw-admin status`. A restart fails every running job with `gateway_restart`.
 2. Update the clone: `git -C ~/src/mcp-agent-gateway pull`, or check out the release tag.
 3. Sync with a reinstall of the 8 local packages, because their version stays the same between builds and a plain sync keeps the installed code:
 
    ```bash
    cd ~/src/mcp-agent-gateway/app
-   UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv" uv sync --locked --no-dev --no-editable \
+   UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv" uv sync --locked --no-dev --no-editable \
      --reinstall-package mcp-gateway --reinstall-package gw-jobs --reinstall-package gw-store \
      --reinstall-package gw-auth --reinstall-package gw-tooling --reinstall-package gw-runtime-claude \
      --reinstall-package gw-runtime-codex --reinstall-package gw-runtime-antigravity
-   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.agent-gateway/
+   cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.mcp-agent-gateway/
    ```
 
-4. Run `~/.agent-gateway/.venv/bin/mcp-gateway check`; expect exit code 0.
-5. Restart: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux. A new migration runs at start, after a `gateway-pre-migrate-*.db` backup in the data folder.
+4. Run `~/.mcp-agent-gateway/.venv/bin/mcp-gateway check`; expect exit code 0.
+5. Restart: `launchctl kickstart -k gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user restart mcp-agent-gateway` on Linux. A new migration runs at start, after a `gateway-pre-migrate-*.db` backup in the data folder.
 6. Run `gw-admin resume` if you paused in step 1.
 
 - Roll back by checking out the previous tag in the clone and repeating steps 3 to 5. A database already migrated forward stays at its version; when the older code cannot open it, stop the service and restore the `gateway-pre-migrate-*.db` backup (unverified: no test covers a rollback across a migration). <https://docs.astral.sh/uv/concepts/projects/sync/>
 
-### Move the install folder to ~/.agent-gateway
+## Uninstall an earlier build
 
-Earlier 1.0.0 builds installed into `~/agent-gateway`; the install folder is now the hidden `~/.agent-gateway`. A virtual environment cannot be moved, so install again and point the service at the new folder. The configuration, the data folder, the keys, and the client entries stay as they are.
+Builds before the MCP service layout used the names `agent-gateway` (folder `~/.agent-gateway`, unit `agent-gateway.service`, label `local.agent-gateway`, client entry `agent-gateway`, key variable `AGENT_GATEWAY_API_KEY`). The names changed without a migration, so remove that install and install again; its sessions, jobs, and keys are not carried over.
 
-1. Pause and wait for running jobs when they matter: `~/agent-gateway/.venv/bin/gw-admin pause`.
-2. Do steps 2 and 3 of [Install](#install) into `~/.agent-gateway`.
-3. Run `~/.agent-gateway/.venv/bin/gw-admin service install`: it replaces the service file with one that runs from the new folder, and waits for `/healthz`.
-4. Run `~/.agent-gateway/.venv/bin/gw-admin resume` if you paused, then `gw-admin status`.
-5. Remove the old folder: `rm -rf ~/agent-gateway`.
-
-## Move from 0.5.0
-
-1.0.0 is a new install with its own names (see [Install identity](#install-identity)); nothing carries over from 0.5.0.
-
-1. Leave the 0.5.0 gateway running. Do [Install](#install), [Service](#service), and [Connect clients](#connect-clients) for 1.0.0. Expect both gateways to answer: 0.5.0 on 8765, 1.0.0 on 8766.
-2. Note the changes a 0.5.0 user meets:
-   - The client tools come from `agent-gateway` (Claude Code: `mcp__agent-gateway__<tool>`), next to the 0.5.0 `gateway` tools.
-   - New keys get the simple tools; create a key with `--tools full` for the 12 tools of 0.5.0.
-   - `gw-admin register` is gone; use `gw-admin connect`.
-   - Codex reads `AGENT_GATEWAY_API_KEY`; add the new profile line from `connect codex` and keep or drop the 0.5.0 line.
-   - Delegation by depth is gone: workers start peers in their team, within the team limits.
-   - 0.5.0 sessions, jobs, and keys stay in the 0.5.0 database; 1.0.0 starts empty.
-3. Retiring 0.5.0 is a separate decision. When you make it, remove its service, client entries (`gateway`), env file, and folders with the 0.5.0 commands; 1.0.0 never does.
+1. Remove the service with the old command: `~/.agent-gateway/.venv/bin/gw-admin service uninstall`; on Docker, `docker compose -p agent-gateway down -v`.
+2. Remove the client entries and files: `claude mcp remove --scope user agent-gateway`, `codex mcp remove agent-gateway`, the old env file `~/.config/agent-gateway/agent-gateway-codex.env`, and its profile line.
+3. Delete `~/.agent-gateway`, `~/.config/agent-gateway`, and `~/.local/share/agent-gateway` (the old database), and the old logs `~/Library/Logs/agent-gateway.*.log`.
+4. Do [Install](#install), [Service](#service), and [Connect clients](#connect-clients). Clients now list the tools of `mcp-agent-gateway` (Claude Code: `mcp__mcp-agent-gateway__<tool>`).
 
 ## Reach beyond the host
 
 The gateway serves loopback only (`listen_host = "127.0.0.1"`); in the Docker install it listens on all interfaces of its container, and Docker publishes the port on the host's `127.0.0.1` only. Either way, the address to reach is `127.0.0.1:8766` on the host. Exposing it to other machines or to the claude.ai connector is the host's job, outside this project.
 
 - Put a tunnel or reverse proxy in front that terminates HTTPS, sends `Host: <public_hostname>`, and forwards `Authorization` unchanged.
-- Set `public_hostname` in the configuration file to that host name, then restart the service (Docker: `docker compose -f deployment/docker/compose.yaml restart gateway`).
+- Set `public_hostname` in `config.toml` to that host name, then restart the service (Docker: `docker compose restart gateway`).
 - To share one host name between services by path, set `public_path` to the path the proxy forwards, such as `/agents`, and publish only that path. The endpoint is then `https://<public host>/agents`; local clients and workers keep using `/mcp`.
 - Keep inbound traffic on the port blocked in the host firewall; the front proxy reaches the gateway on `127.0.0.1`.
-- Allow responses held open for up to 110 seconds, with an SSE comment every `keepalive_s` seconds, for `wait` and task results.
+- Allow responses held open for up to 90 seconds, with an SSE comment every `keepalive_s` seconds, for `wait` and task results.
 - Check from another machine: `curl -s -o /dev/null -w '%{http_code}' -X POST https://<public host>/mcp` prints `401`; with `public_path`, use that path instead of `/mcp`.
 
 ### Cloudflare Tunnel
@@ -290,104 +280,110 @@ Settings for a published route of a Cloudflare Tunnel that runs on the gateway h
 
 - The Path field only selects the route; the tunnel forwards the request path unchanged. `cloudflared tunnel ingress validate` rejects a service URL with a path (`ingress rules don't support proxying to a different path on the origin service`), so the gateway must serve the public path itself through `public_path`.
 - `Authorization` passes through the tunnel unchanged: a request without a key gets the gateway's own 401.
-- A `wait` of about one minute returned through the tunnel, with an SSE comment every 15 seconds. The full 110 seconds is untested.
+- A `wait` of about one minute returned through the tunnel, with an SSE comment every 15 seconds. The full 90 seconds is untested.
 
 ## Docker install (Linux VPS)
 
-One image holds the gateway and the three CLIs (`claude`, `codex`, `agy`). You build it on the VPS, sign in to each CLI inside the container, and run setup. No registry is involved: the image never leaves the host. The files are [deployment/docker/Dockerfile](docker/Dockerfile), [deployment/docker/compose.yaml](docker/compose.yaml), and [deployment/docker/entrypoint.sh](docker/entrypoint.sh); the test harness at the repository root (`Dockerfile`, `compose.yaml`) is a different thing and is not for deployment.
+One image holds the gateway and the three CLIs (`claude`, `codex`, `agy`). You build it on the VPS, sign in to each CLI inside the container, and run setup. No registry is involved: the image never leaves the host. The files are [compose.yaml](../compose.yaml) at the repository root, [deployment/docker/Dockerfile](docker/Dockerfile), and [deployment/docker/entrypoint.sh](docker/entrypoint.sh); the test harness (`tests/docker/compose.yaml` and `tests/docker/Dockerfile`) is a different thing and is not for deployment. Run the Docker install or the native install on a host, never both.
 
 ### What you need
 
-- A Linux VPS with Docker Engine and the Compose plugin 2.17 or newer (`docker compose version`; the build uses an additional build context), git, and about 6 GB of free disk: the image is about 2.4 GB on disk (a 0.65 GB download of layers), plus the build cache and the volumes.
+- A Linux VPS with Docker Engine 28 or newer (a port published on `127.0.0.1` then stays unreachable from the LAN) and the Compose plugin 2.24 or newer (`docker compose version`; the build uses an additional build context and `env_file` uses `required: false`), git, and about 6 GB of free disk: the image is about 2.4 GB on disk (a 0.65 GB download of layers), plus the build cache and the volumes.
 - Outbound HTTPS from the VPS to Docker Hub (`python:3.13-slim`), `deb.debian.org`, `pypi.org` and `files.pythonhosted.org`, `nodejs.org`, `registry.npmjs.org`, `antigravity.google` and `storage.googleapis.com` while building, and to each vendor's login and API hosts while running.
 - x86_64 is tested. arm64 should work (all three CLIs ship arm64 builds and the Dockerfile picks the Node build by architecture) but nothing has run there.
 - An account for each CLI you want. You may leave one out: `gw-admin setup` enables only the runtimes that pass.
 
 ### Install
 
-Run every command from the root of the clone. The commands repeat `-f deployment/docker/compose.yaml` so you can paste each one; `cd deployment/docker` lets you drop it.
+Run every command from the root of the clone, where `compose.yaml` is.
 
-1. Clone the repository and build the image. Keep the clone outside every folder you mount under `/work`.
+1. Clone the repository and build the image. Keep the clone outside the workspace folder you mount at `/work`.
 
    ```bash
    git clone <repository-url> ~/src/mcp-agent-gateway
    cd ~/src/mcp-agent-gateway
-   docker compose -f deployment/docker/compose.yaml build
-   docker compose -f deployment/docker/compose.yaml up -d
+   cp .env.example .env            # set UID and GID to `id -u` and `id -g`
+   mkdir -p ~/mcp-workspace/mcp-agent-gateway config   # as yourself, so you own them
+   docker compose build
+   docker compose up -d
    ```
 
-   Expect `docker compose -f deployment/docker/compose.yaml ps` to show `gateway` as `healthy` within about 30 seconds. On its first start the container writes `~/.config/agent-gateway/config.toml` with `listen_host = "0.0.0.0"`, `allowed_roots = ["/work"]`, and all three runtimes disabled, so the gateway starts before any CLI is signed in.
+   Expect `docker compose ps` to show `gateway` as `healthy` within about 30 seconds. The container runs as your uid and gid, so the folders it writes belong to you. On its first start the entrypoint writes `config/config.toml` with `listen_host = "0.0.0.0"`, `allowed_roots = ["/work"]`, and all three runtimes disabled, so the gateway starts before any CLI is signed in. `.env` (optional, mode `0600`) holds `UID`, `GID`, the workspace folder `MCP_WORKSPACE_DIR` (default `~/mcp-workspace/mcp-agent-gateway`), build versions, proxy values, and API-key logins. Rebuild after you change `UID` or `GID`.
 2. Sign in to each CLI in the container. Each command prints a URL: open it in a browser on your own computer, and paste the code it gives back, or enter the device code it prints.
 
    ```bash
-   docker compose -f deployment/docker/compose.yaml exec -it gateway claude auth login
-   docker compose -f deployment/docker/compose.yaml exec -it gateway codex login --device-auth
-   docker compose -f deployment/docker/compose.yaml exec -it gateway agy login --no-browser
+   docker compose exec -it gateway claude auth login
+   docker compose exec -it gateway codex login --device-auth
+   docker compose exec -it gateway agy login --no-browser
    ```
 
-   Other methods are in each vendor's documentation: `claude setup-token`, `codex login --with-api-key`, and API keys. Never write a key into a file of this repository. The logins land in the volume `home` (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`), so they survive `down`, `up`, and a rebuild. Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
-3. Run setup. It finds the three CLIs on `PATH`, checks each login, runs the contract check per runtime (a little model usage), and rewrites the configuration with `enabled = true` for each runtime that passes, keeping `listen_host` and `allowed_roots`:
+   Other methods are in each vendor's documentation: `claude setup-token`, `codex login --with-api-key`, and API keys. Never write a key into a file of this repository. The logins land in the volume `mcp-agent-gateway-home` (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`), so they survive `down`, `up`, and a rebuild. Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
+3. Run setup. It finds the three CLIs on `PATH`, checks each login, runs the contract check per runtime (a little model usage), and updates `/config/config.toml` with `enabled = true` for each runtime that passes, keeping `listen_host` and `allowed_roots`:
 
    ```bash
-   docker compose -f deployment/docker/compose.yaml exec gateway gw-admin setup
-   docker compose -f deployment/docker/compose.yaml restart gateway
+   docker compose exec gateway gw-admin setup
+   docker compose restart gateway
    ```
 
-   Expect exit code 0 and one `pass <name> <version> approvals auto` line per working runtime. Fix each `fail <name> <reason>` line (usually a missing login) and run `setup` again. The restart is required: the gateway reads its configuration only at start, and until then it runs with every runtime disabled.
+   Expect exit code 0 and one `pass <name> <version> approvals auto` line per working runtime. Fix each `fail <name> <reason>` line (usually a missing login) and run `setup` again. The restart is required: the gateway reads its settings only at start, and until then it runs with every runtime disabled.
 4. Check:
 
    ```bash
-   docker compose -f deployment/docker/compose.yaml exec gateway mcp-gateway check
+   docker compose exec gateway mcp-gateway check
    curl -s http://127.0.0.1:8766/healthz
    ```
 
    Expect `ok` lines (the `warning: listen_host 0.0.0.0 is not loopback` is normal in the image) and `{"status":"ok"}`.
 
-The Antigravity login needs no extra step: the image sets `SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22"` for every process. It is a placeholder that makes `agy` keep its login in a file under `~/.gemini/antigravity-cli/` (inside the volume) instead of a system keyring that the container lacks, as in [Antigravity signed in over SSH](#antigravity-signed-in-over-ssh-linux); it opens no connection. Do not unset it. Whether the login file survives `down` and `up` is unverified until a real login has run here: after your first login, run `docker compose -f deployment/docker/compose.yaml restart gateway`, then `exec gateway agy login --status`, and expect a signed-in answer.
+The Antigravity login needs no extra step: the image sets `SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22"` for every process. It is a placeholder that makes `agy` keep its login in a file under `~/.gemini/antigravity-cli/` (inside the volume) instead of a system keyring that the container lacks, as in [Antigravity signed in over SSH](#antigravity-signed-in-over-ssh-linux); it opens no connection. Do not unset it. Whether the login file survives `down` and `up` is unverified until a real login has run here: after your first login, run `docker compose restart gateway`, then `exec gateway agy login --status`, and expect a signed-in answer.
 
 ### Connect clients
 
 The clients run on other machines, so the commands that edit a client's own configuration (`gw-admin connect claude-code` and `connect codex`) do not apply inside the container. Create a key and give it to the client ([Manual entries](#manual-entries)), or print the claude.ai form:
 
 ```bash
-docker compose -f deployment/docker/compose.yaml exec gateway gw-admin key create --name laptop
-docker compose -f deployment/docker/compose.yaml exec gateway gw-admin connect claude-ai --url https://<public host>/mcp
+docker compose exec gateway gw-admin key create --name laptop
+docker compose exec gateway gw-admin connect claude-ai --url https://<public host>/mcp
 ```
 
 A client on another machine reaches the gateway through the host's `127.0.0.1:8766`:
 
 - A tunnel for one person, with nothing exposed: `ssh -N -L 8766:127.0.0.1:8766 <user>@<vps>` on the client machine, then use `http://127.0.0.1:8766/mcp` with the key, as in [Manual entries](#manual-entries). The tunnel keeps `Host: 127.0.0.1:8766`, which the gateway accepts.
-- A public HTTPS name for claude.ai or several machines: put a tunnel or reverse proxy on the VPS that forwards to `http://127.0.0.1:8766` as [Reach beyond the host](#reach-beyond-the-host) describes. Set `public_hostname` (and `public_path` if you share the host name) in the configuration:
+- A public HTTPS name for claude.ai or several machines: put a tunnel or reverse proxy on the VPS that forwards to `http://127.0.0.1:8766` as [Reach beyond the host](#reach-beyond-the-host) describes. Set `public_hostname` (and `public_path` if you share the host name) in `config/config.toml`:
 
   ```bash
-  docker compose -f deployment/docker/compose.yaml exec -it gateway nano /home/gw/.config/agent-gateway/config.toml
-  docker compose -f deployment/docker/compose.yaml restart gateway
+  # edit config/config.toml on the host (the entrypoint seeded it); keep it mode 0600 or 0644
+  docker compose restart gateway
   ```
 
-- Never edit `compose.yaml` to publish the port on `0.0.0.0`, and never publish it by `-p 8766:8766`: the gateway would then answer on the VPS's public address without HTTPS. The compose file binds `127.0.0.1:8766:8766`; check with `docker compose -f deployment/docker/compose.yaml port gateway 8766`, which prints `127.0.0.1:8766`.
+- Never edit `compose.yaml` to publish the port on `0.0.0.0`, and never publish it by `-p 8766:8766`: the gateway would then answer on the VPS's public address without HTTPS. The compose file binds `127.0.0.1:8766:8766`; check with `docker compose port gateway 8766`, which prints `127.0.0.1:8766`.
 
-Clients send container paths in `cwd`, for example `/work/code/app`, never VPS paths. A new session with no `cwd` works in its team folder under `/work/agent-gateway-workspaces/`.
+Clients send container paths in `cwd`, for example `/work/code/app`, never VPS paths. A new session with no `cwd` works in its team folder under `/work/mcp-agent-gateway-workspaces/`.
 
 ### Mount project folders
 
-Workers can read and write only what the container holds: the volumes and the folders you mount. To give them a project folder of the VPS, add a bind mount under `/work` in `deployment/docker/compose.yaml`:
+Workers can read and write only what the container holds: the volumes, `/config`, and the folders you mount. `/work` is a bind mount of `MCP_WORKSPACE_DIR`; to give workers another project folder of the VPS, add a bind mount under `/work` in `compose.yaml`:
 
 ```yaml
     volumes:
-      - home:/home/gw
-      - work:/work
+      - mcp-agent-gateway-data:/data
+      - ./config:/config
+      - mcp-agent-gateway-home:/home/gw
+      - ${MCP_WORKSPACE_DIR:-~/mcp-workspace/mcp-agent-gateway}:/work
       - /srv/code:/work/code
 ```
 
-Make the folder writable for uid 1000, the user `gw` in the image (`sudo chown -R 1000:1000 /srv/code`), keep the gateway's own folders out of it, then run `docker compose -f deployment/docker/compose.yaml up -d` to apply it. The path `/work` is the one `allowed_roots` entry; to allow another folder, mount it elsewhere and run `docker compose -f deployment/docker/compose.yaml exec gateway gw-admin setup --root /work --root /srv/other`.
+The container runs as your uid and gid, so the folder must be writable by you (`chown -R $(id -u):$(id -g) /srv/code`); keep the gateway's own folders out of it, then run `docker compose up -d` to apply it. The path `/work` is the one `allowed_roots` entry; to allow another folder, mount it elsewhere and run `docker compose exec gateway gw-admin setup --root /work --root /srv/other`.
 
 ### Volumes and what lives where
 
 | Where | What | Survives `down`/`up` and a rebuild |
 | --- | --- | --- |
-| Image | `claude`, `codex`, `agy`, Node.js, the gateway; versions are fixed by the build | Replaced by every rebuild |
-| Volume `home` at `/home/gw` | CLI logins and state (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`), the configuration (`~/.config/agent-gateway`), the database, keys, and backups (`~/.local/share/agent-gateway`) | Yes; `down -v` deletes it |
-| Volume `work` at `/work` | Team folders and anything workers create under `/work` | Yes; `down -v` deletes it |
+| Image | `claude`, `codex`, `agy`, Node.js, the gateway in `/app` (your uid and gid); versions are fixed by the build | Replaced by every rebuild |
+| Volume `mcp-agent-gateway-data` at `/data` | The database, hashed client keys, and backups: the data to back up | Yes; `down -v` deletes it |
+| `config/` of the clone at `/config` (read-write bind mount) | `config.toml`, seeded on the first start and rewritten by `gw-admin setup` | It is on the host |
+| Volume `mcp-agent-gateway-home` at `/home/gw` | CLI logins (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`): fresh headless logins made in the container, not your own | Yes; `down -v` deletes it |
+| Bind mount `MCP_WORKSPACE_DIR` at `/work` | Team folders (`mcp-agent-gateway-workspaces/`) and anything workers create under `/work` | They are on the host |
 | Bind mounts under `/work` | The host folders you chose | They are on the host |
 
 The CLIs are in the image on purpose: Docker fills a named volume only the first time, so CLIs kept in a volume would silently stay old after an update. For the same reason `gw-admin runtimes update` is not the way to update here, and both vendors' self-updaters are off in the image (`DISABLE_AUTOUPDATER=1`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`).
@@ -396,45 +392,47 @@ The CLIs are in the image on purpose: Docker fills a named volume only the first
 
 ```bash
 git pull
-docker compose -f deployment/docker/compose.yaml build --pull
-docker compose -f deployment/docker/compose.yaml up -d
+docker compose build --pull
+docker compose up -d
 ```
 
-`build` fetches the newest `claude`, `codex`, and `agy` (and the base image with `--pull`); `up -d` replaces the container, and the volumes keep every login, key, and job. The gateway checks each changed CLI version before its first job ([Update the runtime CLIs](#update-the-runtime-clis)); read `docker compose -f deployment/docker/compose.yaml exec gateway gw-admin runtimes check all` afterwards. To pin a version, set it in the shell or in a `.env` file next to `compose.yaml` before `build`: `CLAUDE_CODE_VERSION=<version>`, `CODEX_VERSION=<version>`, `NODE_VERSION=v<version>`. `agy` cannot be pinned: its installer fetches the current release. Roll back by checking out the earlier tag and building again; the database rules of [Upgrade and rollback](#upgrade-and-rollback) apply.
+`build` fetches the newest `claude`, `codex`, and `agy` (and the base image with `--pull`); `up -d` replaces the container, and the volumes keep every login, key, and job. The gateway checks each changed CLI version before its first job ([Update the runtime CLIs](#update-the-runtime-clis)); read `docker compose exec gateway gw-admin runtimes check all` afterwards. To pin a version, set it in the shell or in the `.env` file next to `compose.yaml` before `build`: `CLAUDE_CODE_VERSION=<version>`, `CODEX_VERSION=<version>`, `NODE_VERSION=v<version>`. `agy` cannot be pinned: its installer fetches the current release. Roll back by checking out the earlier tag and building again; the database rules of [Upgrade and rollback](#upgrade-and-rollback) apply.
 
 ### Logs, stop, restart
 
-- `docker compose -f deployment/docker/compose.yaml logs -f gateway` shows the gateway log; `ps` shows the health.
-- `restart gateway` after every configuration change; `stop` and `down` interrupt running jobs within 30 seconds (the compose file allows 40).
+- `docker compose logs -f gateway` shows the gateway log; `ps` shows the health.
+- `restart gateway` after every change of `config/config.toml` or `.env`; `stop` and `down` interrupt running jobs within 30 seconds (the compose file allows 40).
 - The container restarts after a reboot or a crash (`restart: unless-stopped`) when the Docker service starts at boot (`systemctl enable docker`).
 - `gw-admin service install` and `uninstall` exit 2 in the container (`GW_IN_CONTAINER=1`): Docker is the service manager.
 
 ### Back up
 
-The volume `home` holds the logins and the database; treat a copy like a password. Stop the gateway first so the SQLite files are consistent, then copy the volume (find its name with `docker volume ls`, usually `agent-gateway_home`):
+Back up the volume `mcp-agent-gateway-data` (the database and the hashed keys) and your `config/`, `.env`, and the workspace folder; treat a copy like a password. The CLI logins are in `mcp-agent-gateway-home`: back it up only if you do not want to sign in again, and treat that copy like a password too. Stop the gateway first so the SQLite files are consistent:
 
 ```bash
-docker compose -f deployment/docker/compose.yaml stop gateway
-docker run --rm -v agent-gateway_home:/v:ro -v "$PWD":/b python:3.13-slim tar czf /b/gateway-home.tgz -C /v .
-docker compose -f deployment/docker/compose.yaml start gateway
+docker compose stop gateway
+docker run --rm -v mcp-agent-gateway-data:/v:ro -v "$PWD":/b python:3.13-slim tar czf /b/gateway-data.tgz -C /v .
+docker compose start gateway
 ```
 
-Restore by extracting the archive into an empty volume with the same command shape (`tar xzf`), then `chown -R 1000:1000` on the files. The gateway also writes a daily database copy to `~/.local/share/agent-gateway/backups/` (the newest 7), inside the same volume.
+Restore by extracting the archive into an empty volume with the same command shape (`tar xzf`), then `chown -R $(id -u):$(id -g)` on the files. The gateway also writes a daily database copy to `backups/` in the data volume (the newest 7).
 
 ### Uninstall
 
 ```bash
-docker compose -f deployment/docker/compose.yaml down            # keeps the volumes: logins, keys, data
-docker compose -f deployment/docker/compose.yaml down -v         # also deletes both volumes
-docker image rm agent-gateway:local
+docker compose down            # keeps the volumes: logins, keys, data
+docker compose down -v         # also deletes the three volumes
+docker image rm mcp-agent-gateway:local
 ```
 
 Sign out from each vendor's account page when you delete the volumes for good, and revoke the keys you gave to clients.
 
 ### What the container isolates
 
-- Files: a worker reaches the volumes and your mounts, not the rest of the VPS. A worker with `approvals = "auto"` still has full access inside the container, including the CLI logins in `/home/gw`, the gateway's database, and its configuration.
-- The container drops every Linux capability, sets `no-new-privileges`, runs as uid 1000, and is not privileged. Memory, CPU, and process limits are commented examples in `compose.yaml`.
+- Files: a worker reaches the volumes and your mounts, not the rest of the VPS. A worker with `approvals = "auto"` still has full access inside the container, including the CLI logins in `/home/gw`, the gateway's database in `/data`, and your `config/`. This is not an isolation promise: the container limits what a worker reaches on the host, not what it reaches inside.
+- The image has a `HEALTHCHECK` on `/healthz`; `docker compose ps` shows it. Logs rotate (json-file, 10 MB, 3 files).
+- A `tasks/result` call (MCP tasks) blocks until the job ends and sends SSE pings, as the specification requires; behind a proxy with a short timeout, poll `tasks/get` instead. Tool calls such as `wait` return within 90 s.
+- The container drops every Linux capability, sets `no-new-privileges`, runs as your uid and gid (workers too, so uid separation from the gateway is not available), and is not privileged. `compose.yaml` sets `mem_limit: 4g`; CPU and process limits are commented examples.
 - It does not limit the network: a worker can reach any host the VPS can, and the vendors' tokens sit in the volume. Anyone with a gateway key can start workers. Read [SECURITY.md](../SECURITY.md#docker-install).
 - A listener on `0.0.0.0` inside the container is safe only because Docker publishes it on `127.0.0.1` of the host. The `Host` and `Origin` checks and the API key apply as in the native install; [docs/configuration.md](../docs/configuration.md#top-level-keys) says what `listen_host` changes.
 
@@ -458,10 +456,10 @@ The user creates each release; agents do not push tags.
 
 ## Done when
 
-- `mcp-gateway check` exits 0, `/healthz` returns `{"status":"ok"}` on port 8766, and the 0.5.0 gateway, when present, still answers on its own port (case `T0903-21`).
+- `mcp-gateway check` exits 0 and `/healthz` returns `{"status":"ok"}` on port 8766 (case `T0903-21`).
 - `gw-admin setup` passed each signed-in runtime (case `T0903-19`), and `gw-admin runtimes check all` exits 0.
 - Claude Code and Codex, each connected with `gw-admin connect`, list the 11 tools, start a job with a runtime tool, and collect it with `wait` (case `T0602-50`).
-- Docker install: `docker compose -f deployment/docker/compose.yaml ps` shows `gateway` as `healthy`, `port gateway 8766` prints `127.0.0.1:8766`, and the three logins and `gw-admin setup` passed as in [Docker install](#docker-install-linux-vps).
+- Docker install: `docker compose ps` shows `gateway` as `healthy`, `port gateway 8766` prints `127.0.0.1:8766`, and the three logins and `gw-admin setup` passed as in [Docker install](#docker-install-linux-vps).
 - With a front proxy that the host provides, the claude.ai connector lists the 11 tools (cases `T0401-17` and `T0401-32`).
 
 ## If it fails
@@ -474,7 +472,7 @@ The common install and service failures are below; [docs/troubleshooting.md](../
 - `gw-admin service install` times out: read the log path it prints; a port in use means another program holds `port`.
 - A runtime works in a terminal but not in the service: the service `PATH` lacks a folder the CLI needs.
 - A key leaked: run `gw-admin key revoke <name>` and connect the client again.
-- Docker: `gw-admin setup` or `runtimes` says `not logged in` after you signed in: the login ran as another user or without the image's environment. Run each login as `docker compose -f deployment/docker/compose.yaml exec -it gateway <command>`, not `docker run`, and check `exec gateway claude auth status`, `codex login status`, and `agy login --status`.
-- Docker: a runtime stays disabled after `setup` passed: restart the container (`restart gateway`); the gateway reads the configuration only at start.
-- Docker: a worker cannot write to a mounted project folder: the folder must belong to uid 1000 (`chown -R 1000:1000 <folder>`).
+- Docker: `gw-admin setup` or `runtimes` says `not logged in` after you signed in: the login ran as another user or without the image's environment. Run each login as `docker compose exec -it gateway <command>`, not `docker run`, and check `exec gateway claude auth status`, `codex login status`, and `agy login --status`.
+- Docker: a runtime stays disabled after `setup` passed: restart the container (`restart gateway`); the gateway reads its settings only at start.
+- Docker: a worker cannot write to a mounted project folder: the folder must belong to the uid in `.env` (`chown -R $(id -u):$(id -g) <folder>`).
 - Docker: the build stops at a certificate error behind a TLS-inspecting proxy: put its `*.crt` files in a folder, set `GW_EXTRA_CA_DIR=<folder>` and `GW_BUILD_NETWORK=host`, and build again.

@@ -1,10 +1,11 @@
 # Configuration reference
 
-Every key of the gateway's `config.toml`, with its default and the check `mcp-gateway` runs on it. The loader is `app/src/mcp_gateway/settings.py`; the commented sample is [app/config.example.toml](../app/config.example.toml). The file holds no secret.
+Every key of the gateway's settings, with its default and the check `mcp-gateway` runs on it. The loader is `app/src/mcp_gateway/settings.py`; the commented sample is [app/config.example.toml](../app/config.example.toml). Config, data, and logs follow the MCP service layout v2: `config.toml` is config (`gw-admin setup` seeds it, you edit it afterwards), the data folder holds what only the gateway writes, and the gateway writes no file log. The file holds no secret.
 
 ## Contents
 
 - [File location](#file-location)
+- [Folders](#folders)
 - [Write the file](#write-the-file)
 - [Validation](#validation)
 - [Top-level keys](#top-level-keys)
@@ -24,17 +25,31 @@ The first match wins:
 
 1. The path given with `--config <path>` to `mcp-gateway` or `gw-admin`.
 2. The path in the environment variable `GW_CONFIG`.
-3. `$XDG_CONFIG_HOME/agent-gateway/config.toml`, when `XDG_CONFIG_HOME` is set.
-4. `~/.config/agent-gateway/config.toml`.
+3. `$XDG_CONFIG_HOME/mcp-agent-gateway/config.toml`, when `XDG_CONFIG_HOME` is set.
+4. `~/.config/mcp-agent-gateway/config.toml`.
 
-The folder that holds the file is the configuration folder. `gw-admin connect codex` also writes its key file there. A 0.5.0 install uses `~/.config/mcp-gateway/config.toml`; 1.0.0 never reads it.
+The folder that holds the file is the configuration folder (mode `0700`; the file mode `0600`). In the Docker install `GW_CONFIG` is `/config/config.toml`, the file `config/config.toml` of the clone.
+
+## Folders
+
+| Folder | Path (override) | Holds | Back up |
+| --- | --- | --- | --- |
+| Runtime | `~/.mcp-agent-gateway/` | The `.venv` and the copied service templates; disposable, rebuilt on upgrade | No |
+| Configuration | `$XDG_CONFIG_HOME/mcp-agent-gateway/`, default `~/.config/mcp-agent-gateway/`, mode `0700` (`GW_CONFIG` names the file) | `config.toml` (mode `0600`), seeded by `gw-admin setup` and edited by you; the same-host Codex key file `mcp-agent-gateway-codex.env` (mode `0600`) | Yes, keep it private |
+| Data | `$XDG_DATA_HOME/mcp-agent-gateway/`, default `~/.local/share/mcp-agent-gateway/` (`GW_DATA_DIR` or `data_dir`) | The database with the hashed client keys, and its backups | Yes, the main backup |
+| Logs | journald on Linux; on macOS `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log` (launchd) | Output of the service; the gateway writes no log file itself | No |
+
+- `$XDG_STATE_HOME/mcp-agent-gateway/` (default `~/.local/state/mcp-agent-gateway/`) is the state folder for disposable files such as logs and caches. The gateway writes nothing there today, but no allowed root may overlap it.
+- The gateway reads no `secrets/` folder: it has no credential file of its own. Client keys live with the clients, and the CLI logins stay in each CLI's own folder (`~/.claude`, `~/.codex`, `~/.gemini`). The one exception is the same-host Codex key file in the configuration folder (layout v2 allows a key file that the app writes for a same-host client, mode `0600`).
+- Retention: results `[results].ttl_s` (default 7 days), audit rows (default 90 days), and 7 daily database backups.
+- The shell sees the same defaults as the service: the unit sets only `HOME` and `PATH`, so `gw-admin` needs no wrapper. Set `GW_CONFIG` or `GW_DATA_DIR` in your shell only if you moved those folders.
 
 ## Write the file
 
-- `gw-admin setup --root <folder>` writes the file: `allowed_roots` from the `--root` folders (repeat the flag for more), and each runtime's `cli`, `enabled`, and `approvals` after a contract check. It keeps every other value already in the file, creates the file with mode `0600` and its folder with mode `0700`, and removes the ignored 0.5.0 `[limits]` keys.
+- `gw-admin setup --root <folder>` seeds `config.toml`: `allowed_roots` from the `--root` folders (repeat the flag for more), and each runtime's `cli`, `enabled`, and `approvals` after a contract check. It keeps every other value already in the file, creates the file with mode `0600` and its folder with mode `0700`, and removes the ignored 0.5.0 `[limits]` keys. After that the file is yours: edit it by hand.
 - `--root` is required when no file exists, and replaces `allowed_roots` when given. `gw-admin setup --check` runs the checks and writes nothing.
-- Editing a copy of [app/config.example.toml](../app/config.example.toml) by hand also works.
-- Restart the service after an edit; the gateway reads the file only at start: `launchctl kickstart -k gui/$(id -u)/local.agent-gateway` on macOS, `systemctl --user restart agent-gateway` on Linux.
+- Every other setting: copy [app/config.example.toml](../app/config.example.toml) and edit it by hand.
+- Restart the service after an edit; the gateway reads the file only at start: `launchctl kickstart -k gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user restart mcp-agent-gateway` on Linux.
 
 ## Validation
 
@@ -48,13 +63,13 @@ The folder that holds the file is the configuration folder. `gw-admin connect co
 
 | Key | Type | Default | Validation and effect |
 | --- | --- | --- | --- |
-| `port` | integer | `8766` | 1024 to 65535. The listener is `<listen_host>:<port>`; the MCP endpoint for local clients and workers is `http://127.0.0.1:<port>/mcp` (`http://localhost:<port>/mcp` when `listen_host` is `::1`). A 0.5.0 gateway uses 8765 |
+| `port` | integer | `8766` | 1024 to 65535. The listener is `<listen_host>:<port>`; the MCP endpoint for local clients and workers is `http://127.0.0.1:<port>/mcp` (`http://localhost:<port>/mcp` when `listen_host` is `::1`). 8765 belongs to `mcp-gdrive-rag`, 8767 to the next MCP project |
 | `listen_host` | string | `"127.0.0.1"` | One of `127.0.0.1`, `::1`, `0.0.0.0`, or `::`; any other value is an error. The address the listener binds. Leave it at the default on a native install. The Docker image sets `0.0.0.0` so Docker can forward the published port into the container; see [listen_host](#listen_host) |
 | `public_hostname` | string | `""` | Empty, or a DNS name with no scheme, port, or path. Set it to the host name that a tunnel or reverse proxy in front of the gateway sends; the `Host` check then also accepts it |
 | `public_path` | string | `""` | Empty, or a path such as `/agents`: a leading `/`, then letters, digits, `_`, or `-`, with no trailing `/`, and not `/healthz`. The gateway then serves the same MCP endpoint at this path as well as at `/mcp`. Set it when a tunnel or reverse proxy shares one host name between services by path and forwards the path unchanged |
 | `allowed_origins` | list of strings | `[]` | Each entry `https://<host>` or `http://<host>[:port]`. A request with an `Origin` header must match one entry, else 403; a request without `Origin` passes |
-| `allowed_roots` | list of strings | none, required | At least one entry. Each must be absolute, an existing directory, and neither `/` nor the home directory. A job's `cwd` must equal or lie under one of them |
-| `data_dir` | string | `""` | Empty or an absolute path. Empty means `$XDG_DATA_HOME/agent-gateway`, else `~/.local/share/agent-gateway` |
+| `allowed_roots` | list of strings | none, required | At least one entry. Each must be absolute, an existing directory, and neither `/` nor the home directory, and may not contain or lie inside the runtime, configuration, data, or state folder. A job's `cwd` must equal or lie under one of them |
+| `data_dir` | string | `""` | Empty or an absolute path; `GW_DATA_DIR` overrides it. Empty means `$XDG_DATA_HOME/mcp-agent-gateway`, else `~/.local/share/mcp-agent-gateway`. |
 | `keepalive_s` | integer | `15` | 0 to 25. Interval of SSE comment lines on long responses, such as `wait`; `0` turns them off |
 | `notify_codex` | boolean | `true` | Send a message to the Codex thread that assigned a job when it ends `done`, `needs_input`, or `failed` ([usage.md](usage.md#codex-completion-messages)). Needs `[runtimes.codex].cli` to be an executable file, even with `enabled = false` |
 
@@ -64,9 +79,9 @@ The folder that holds the file is the configuration folder. `gw-admin connect co
 - The checks do not depend on the bind address. The gateway still answers 421 to a `Host` other than `127.0.0.1:<port>`, `localhost:<port>`, and `public_hostname`; 403 to an `Origin` outside `allowed_origins`; and 401 to a request without a valid key. A request that arrives through Docker's published port carries the `Host` the client used (`127.0.0.1:8766` for a local client or an SSH tunnel, the public name for a front proxy), so both pass.
 - What a non-loopback bind changes: the network no longer keeps other machines out, so the `Host` and key checks are the only barrier for anything that can reach the port. A capability token (`gwc_`) is accepted only with a local `Host` (`127.0.0.1:<port>` or `localhost:<port>`); a client that can reach the port and sends such a `Host` is treated as local, exactly as with a reverse proxy that forwards `Host: 127.0.0.1:8766`. A token is a secret that only the job's own worker holds, so this adds no new way to get one, but it is another reason never to expose the port without a proxy that sets `Host` itself.
 - `::1` is for hosts where `localhost` resolves to IPv6 only: local clients must then use `localhost`, not `[::1]`, because the `Host` allow-list has no `[::1]` entry.
-- `gw-admin setup` keeps `listen_host` and every other key it does not manage.
+- `gw-admin setup` keeps `listen_host` and every other key it does not manage; the Docker image seeds `listen_host = "0.0.0.0"` on its first start.
 
-Keep the configuration folder and `data_dir` outside every allowed root: a `cwd` that is, contains, or lies under either folder is refused with `cwd_not_allowed`.
+Keep the runtime, configuration, data, and state folders (and the clone) outside every allowed root: the gateway refuses an `allowed_roots` entry that overlaps the four folders, and a `cwd` that is, contains, or lies under the configuration or data folder with `cwd_not_allowed`. `workspaces.root` and the work areas obey the same rule, and neither may be `/` or your home folder. This keeps them from being a working folder only; it is not isolation: workers run as your user and can still read them ([SECURITY.md](../SECURITY.md)).
 
 ## peers table
 
@@ -81,10 +96,10 @@ Team folders: each team gets its own folder under `root`, and a new session call
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | `false`: no team folders; a new session needs `cwd` again (`invalid_argument` with `field: "cwd"`) |
-| `root` | absolute path | `<first allowed root>/agent-gateway-workspaces` | Parent folder of the team folders, such as `~/code/agent-gateway-workspaces/1.3`. It must lie strictly inside an allowed root and outside `data_dir` and the configuration folder |
+| `root` | absolute path | `<first allowed root>/mcp-agent-gateway-workspaces` | Parent folder of the team folders, such as `~/code/mcp-agent-gateway-workspaces/1.3`. It must lie strictly inside an allowed root and outside `data_dir` and the configuration folder |
 | `idle_days` | integer, 0 or more | `7` | The hourly cleanup deletes a team folder this many days after the team's last activity; `0` turns the cleanup off |
 
-The gateway makes a team folder (mode `0700`) with a marker file `.agent-gateway-team` on the team's first job without `cwd`, and again when a follow-up finds it gone. The last activity of a team is the latest of its opening, its jobs' events, and the sessions that work in its folder.
+The gateway makes a team folder (mode `0700`) with a marker file `.mcp-agent-gateway-team` on the team's first job without `cwd`, and again when a follow-up finds it gone. The last activity of a team is the latest of its opening, its jobs' events, and the sessions that work in its folder.
 
 The cleanup deletes only a folder that is a direct child of `root`, is named like a team label, is no symlink, holds the marker file, and belongs to a team with no queued or running job. It archives the sessions that worked in the folder and writes a `workspace:clean` audit row. A folder that a client named as `cwd` is never deleted. Run the cleanup by hand with [`gw-admin teams clean`](usage.md#team-folders).
 
@@ -176,15 +191,15 @@ With `connectors = false` the gateway changes how it launches each CLI; it never
 | `codex` | Starts `codex app-server` with `-c features.apps=false`, which turns off the ChatGPT apps, and `-c mcp_servers.<name>.enabled=false` for every `[mcp_servers.<name>]` entry in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) except the worker's own gateway entry. An entry whose name has a character other than letters, digits, `_`, or `-` stays on. MCP servers that a plugin bundles are not covered: Codex has no per-plugin switch that keeps the plugin's skills | [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) |
 | `antigravity` | Not enforced. `agy acp` reads `~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json`, and plugins, and has no flag, environment variable, or ACP field that limits them. The only switches are `agy mcp disable` and `agy plugin disable`, which edit your own files, and the gateway does not. The gateway logs a warning at start, and `runtimes` shows `connectors: "not enforced"`. To keep servers away from workers, disable them with `agy mcp disable <name>` yourself | [MCP](https://antigravity.google/docs/settings?tab=cli), [CLI reference](https://antigravity.google/docs/cli/reference), [ACP](https://antigravity.google/docs/cli/acp) |
 
-- What stays on in every mode: the worker's own gateway entry `agent-gateway-team` with its capability token (the peer tools, when peers are on), skills, and the CLI's built-in tools: read and write files, shell, web search and fetch, and local image tools.
+- What stays on in every mode: the worker's own gateway entry `mcp-agent-gateway-team` with its capability token (the peer tools, when peers are on), skills, and the CLI's built-in tools: read and write files, shell, web search and fetch, and local image tools.
 - `runtimes` and `catalog` show `connectors` for each runtime: `"off"`, `"on"`, or `"not enforced"` (the setting is off, but the runtime cannot enforce it).
 - The setting applies to jobs that start after the gateway restarts; a running job keeps its launch.
 - A setting changed from `false` to `true` for `claude` or `codex` gives workers every connector of that account, with the permissions of the account. Read [SECURITY.md](../SECURITY.md) first.
 
 ## Where data lives
 
-- `data_dir` holds the SQLite database and its daily backups in `backups/` (the newest 7 are kept). Before a migration, the gateway writes a `gateway-pre-migrate-*.db` copy there.
-- The gateway refuses a 0.x database before any write; 1.0.0 starts with its own database in its own folder.
+- The data folder holds the SQLite database and its daily backups in `backups/` (the newest 7 are kept). Before a migration, the gateway writes a `gateway-pre-migrate-*.db` copy there.
+- The gateway refuses a database of an older major version (0.x) before any write.
 - Keys are stored as SHA-256 digests; `gw-admin key create` prints a key once.
-- `gw-admin connect codex` writes `<configuration folder>/agent-gateway-codex.env` (mode `0600`) with `export AGENT_GATEWAY_API_KEY=...`; `--server-name` and `--env-var` change the file name and the variable. When a re-connection fails, the command restores the earlier env file.
+- `gw-admin connect codex` writes `<Codex home>/mcp-agent-gateway-codex.env` (`$CODEX_HOME`, default `~/.codex`; mode `0600`), with the client, never in the configuration folder, with `export MCP_AGENT_GATEWAY_API_KEY=...`; `--server-name` and `--env-var` change the file name and the variable. When a re-connection fails, the command restores the earlier env file.
 - The table `runtime_checks` records the last contract check of each runtime, written by the gateway and by `gw-admin setup` and `gw-admin runtimes`.

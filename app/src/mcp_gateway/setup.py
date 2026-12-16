@@ -1,7 +1,7 @@
 """`gw-admin setup [--root <folder>]... [--check]` (contract 0903 version 7, ADRs 0017 and 0024).
 
 Find each runtime CLI, check its login, prove it with the contract check (contract 0607 version 7, Contract
-check, which holds the smoke run), then write the configuration file with `allowed_roots` and each runtime's
+check, which holds the smoke run), then write the configuration file (`config.toml`: seeded by setup, edited by the owner afterwards, so it stays config) with `allowed_roots` and each runtime's
 `cli`, `enabled`, and `approvals`, keeping every other value already in the file. `--check` runs the same checks
 and writes no configuration file. Both store each check result in `runtime_checks`, so the gateway runs no
 second check before the first job on the same CLI version.
@@ -38,7 +38,8 @@ from mcp_gateway.settings import (
     ConfigError,
     check_roots,
     config_path,
-    default_data_dir,
+    data_dir_of,
+    gateway_folders,
 )
 
 SETUP_RUNTIMES = {"claude": "claude", "codex": "codex", "antigravity": "agy"}   # runtime -> CLI name on PATH
@@ -191,7 +192,8 @@ def setup(args: argparse.Namespace, out: TextIO, err: TextIO, clock: Any = None)
         if raw is None and not args.root:
             print(f"error: no configuration file at {path}; pass --root <folder> for the first setup", file=err)
             return EXIT_USAGE
-        roots = check_roots(list(args.root) if args.root else list((raw or {}).get("allowed_roots") or []))
+        roots = check_roots(list(args.root) if args.root else list((raw or {}).get("allowed_roots") or []),
+                            gateway_folders(data_dir_of(raw or {}), path.parent))
     except ConfigError as exc:
         print(str(exc), file=err)
         return EXIT_USAGE
@@ -211,8 +213,7 @@ def setup(args: argparse.Namespace, out: TextIO, err: TextIO, clock: Any = None)
 
 
 def _audit(raw: dict[str, Any], outcomes: list[Outcome], check: bool, clock: Any) -> None:
-    data_dir = raw.get("data_dir") or ""
-    store = Store(Path(data_dir) if data_dir else default_data_dir(), **({"clock": clock} if clock else {}))
+    store = Store(data_dir_of(raw), **({"clock": clock} if clock else {}))
     try:
         for item in outcomes:
             if item.check is not None:

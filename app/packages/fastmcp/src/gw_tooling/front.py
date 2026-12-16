@@ -117,7 +117,7 @@ def sse_event(payload: dict[str, Any]) -> bytes:
 
 
 class McpFront:
-    def __init__(self, backend: Backend, server_name: str = "agent-gateway", server_version: str = "1.0.0") -> None:
+    def __init__(self, backend: Backend, server_name: str = "mcp-agent-gateway", server_version: str = "1.0.0") -> None:
         self.backend = backend
         self.server_name = server_name
         self.server_version = server_version

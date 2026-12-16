@@ -53,7 +53,7 @@ def test_argv_and_prompt() -> None:
 
 
 def test_mcp_entries() -> None:
-    mcp = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
+    mcp = McpServerEntry("mcp-agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
     (entry,) = mcp_entries(spec(mcp=mcp, env={"GW_CAP_TOKEN": "gwc_00000000_x"}))
     assert entry.url == mcp.url and entry.headers[0].value == "Bearer gwc_00000000_x"
     assert mcp_entries(spec(mcp=mcp)) == [] and mcp_entries(spec()) == []

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Find the symptom, then apply the fix. Install and service problems are also covered step by step in [deployment/README.md](../deployment/README.md); tool error codes are listed in [tools.md](tools.md#error-codes). Commands below are short for `~/.agent-gateway/.venv/bin/<command>`.
+Find the symptom, then apply the fix. Install and service problems are also covered step by step in [deployment/README.md](../deployment/README.md); tool error codes are listed in [tools.md](tools.md#error-codes). Commands below are short for `~/.mcp-agent-gateway/.venv/bin/<command>`.
 
 ## Contents
 
@@ -16,7 +16,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `uv sync --locked` fails to find a `gw-*` package | The sync ran in `~/.agent-gateway` instead of `app/` of the clone; the vendored packages resolve only inside the clone | Run the sync in `app/` of the clone with `UV_PROJECT_ENVIRONMENT="$HOME/.agent-gateway/.venv"` |
+| `uv sync --locked` fails to find a `gw-*` package | The sync ran in `~/.mcp-agent-gateway` instead of `app/` of the clone; the vendored packages resolve only inside the clone | Run the sync in `app/` of the clone with `UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv"` |
 | `uv sync --locked` says the lockfile needs to be updated | `uv.lock` and `pyproject.toml` disagree | Fix it in the repository, never on the host |
 | After an upgrade, the gateway still runs the old code | A plain `uv sync` keeps the local packages, whose version stays 1.0.0 | Sync again with `--reinstall-package` for the 8 local packages ([deployment/README.md](../deployment/README.md#upgrade-and-rollback)) |
 | `gw-admin setup` prints `error: no configuration file at <path>; pass --root <folder> for the first setup` | First setup without `--root` | Pass `--root <folder>` once per allowed root |
@@ -24,33 +24,33 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | `gw-admin setup` prints `fail <name> <reason>` | That CLI is missing, logged out, or failed a contract-check step | Install or sign in to the CLI as the user who runs the gateway, then run `setup` again; the runtime stays `enabled = false` until it passes |
 | `mcp-gateway check` or `serve` exits 2 naming a key | The named key is missing, unknown, or invalid | Fix that key; [configuration.md](configuration.md) lists every rule |
 | `configuration error` naming `public` | A `[public]` table from an older file | Delete it; set `public_hostname` only when the host adds a front proxy |
-| A warning names `depth`, `fanout`, `concurrent_per_root`, or `root_budget_s` | 0.5.0 `[limits]` keys | Delete them, or run `gw-admin setup`, which removes them; team limits replace them |
-| `serve` refuses the database as from an older version | The data folder holds a 0.x database | Point `data_dir` at the 1.0.0 data folder; 1.0.0 never upgrades a 0.x database |
+| A warning names `depth`, `fanout`, `concurrent_per_root`, or `root_budget_s` | Old `[limits]` keys in `config.toml` | Delete them from `config.toml`; the team limits replace them |
+| `serve` refuses the database as from an older version | The data folder holds a 0.x database | Point `data_dir` (or `GW_DATA_DIR`) at a data folder of this project; 1.x never upgrades a 0.x database |
+| `configuration error in allowed_roots: ... overlaps the gateway's <data, configuration, runtime, or state> folder` | A root contains or lies inside one of the gateway's own folders | Choose a root outside `~/.mcp-agent-gateway`, the configuration, data, and state folders |
 
 ## Service
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `gw-admin service install` prints `error: template ... not found` | `service/` was not copied into `~/.agent-gateway` | Copy `service/` from `app/` of the clone into `~/.agent-gateway`, then run `service install` again |
-| `gw-admin service install` prints `error: /healthz did not answer 200 within 15 s; log: <path>` | The gateway did not start; the log names the cause | Read the log; a port in use means another program holds `port`, such as a 0.5.0 gateway when `port` is 8765. Set a free `port` and run `service install` again |
+| `gw-admin service install` prints `error: template ... not found` | `service/` was not copied into `~/.mcp-agent-gateway` | Copy `service/` from `app/` of the clone into `~/.mcp-agent-gateway`, then run `service install` again |
+| `gw-admin service install` prints `error: /healthz did not answer 200 within 15 s; log: <path>` | The gateway did not start; the log names the cause | Read the log; a port in use means another program holds `port`, such as the Docker install of this project on 8766. Stop it, or set a free `port` and run `service install` again |
 | `linger is off: run loginctl enable-linger <user> once` | Linux user units stop at logout without linger | Run the printed command once |
 | A runtime works in a terminal but fails under launchd or systemd | A service runs no login shell, so `PATH` lacks a folder the CLI needs, such as the folder of `node` | Run `gw-admin service install` again, which puts each configured CLI's folder on `PATH`; add any other folder to the service file by hand |
-| Logs | | macOS: `~/Library/Logs/agent-gateway.out.log` and `agent-gateway.err.log`. Linux: `journalctl --user -u agent-gateway` |
+| Logs | | macOS: `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log`. Linux: `journalctl --user -u mcp-agent-gateway` |
 
 ## Connect clients
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `gw-admin connect claude-code` prints `error: this shell runs inside a Claude Code session (CLAUDECODE=1) ...` and exits 2 | `claude mcp add-json ... -` refuses stdin inside a Claude Code session; no key was created | Run it in your own terminal; `--dry-run` works anywhere |
-| `error: Claude Code already has an MCP server named agent-gateway; no key was created` | An earlier connection exists | Pass `--name <new key name> --replace` to remove the entry and add it with a new key |
+| `error: Claude Code already has an MCP server named mcp-agent-gateway; no key was created` | An earlier connection exists | Pass `--name <new key name> --replace` to remove the entry and add it with a new key |
 | `error: an active key is already named <name> ...` | The earlier key of this client entry, or another key, holds the name | Pass `--name <new key name>`; `gw-admin` revokes the earlier key of the same entry once the client accepts the new one |
 | `error: <client> exited with status <code>; the new key gwk_<id> is revoked` | The client's add command failed | Read the client output above the line, fix it, and run `connect` again |
 | `error: <client> CLI not found; install it or pass --cli <path>` | `claude` or `codex` is not on `PATH` and not in the `[runtimes.<client>]` table | Pass `--cli` with the absolute path |
 | `claude mcp add-json` rejects `-` | Claude Code is older than v2.1.327 | Update Claude Code and run `connect` again |
-| Codex gets 401 | `AGENT_GATEWAY_API_KEY` is not set in the shell that started Codex | Add the profile line `connect codex` printed to `~/.zshrc` or `~/.bashrc`, open a new shell, and check that `echo ${AGENT_GATEWAY_API_KEY:+set}` prints `set`; a Codex started from a desktop app reads no shell profile |
+| Codex gets 401 | `MCP_AGENT_GATEWAY_API_KEY` is not set in the shell that started Codex | Add the profile line `connect codex` printed to `~/.zshrc` or `~/.bashrc`, open a new shell, and check that `echo ${MCP_AGENT_GATEWAY_API_KEY:+set}` prints `set`; a Codex started from a desktop app reads no shell profile |
 | `connect claude-ai` refuses the URL | No `--url`, an `http://` URL, or a `127.0.0.1` or `localhost` host | Pass the public `https://` URL that your host's front proxy serves |
 | `gw-admin register` exits 2 | `register` was removed in 1.0.0 | Use `gw-admin connect claude-code` or `connect codex` |
-| The client shows two gateways | The 0.5.0 entry `gateway` and the 1.0.0 entry `agent-gateway` both exist | Expected while both installs run; the tools of 1.0.0 are those of `agent-gateway` |
 
 ## Runtimes and contract checks
 
@@ -85,7 +85,7 @@ Seen on a Linux VPS with `agy` 1.5.31, signed in over SSH, with no keyring daemo
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `cwd_not_allowed` with `reason: "outside allowed roots"` | `cwd` is not under any `allowed_roots` entry (symlinks are resolved first) | Use a folder under an allowed root, or run `gw-admin setup --root` with the parent added and restart |
-| `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under the configuration folder or `data_dir` | Move the configuration and data folders outside every allowed root, or pick another `cwd` |
+| `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under the configuration or data folder | Move the configuration and data folders outside every allowed root, or pick another `cwd` |
 | `cwd_not_allowed` with `reason: "not a directory"` | The folder does not exist | Create it first |
 | `invalid_argument` with `field: "team"` | The `team` label conflicts with the session's team, or has a bad form | Pass the team from the session's first receipt, or leave `team` out for a new session |
 | `not_found` for a job or team you started from another conversation | The simple tools see only the teams of your key, and only those you name | Pass `team` with that label, or use a `full` key |
@@ -112,7 +112,7 @@ The gateway serves `127.0.0.1` only; a tunnel or reverse proxy in front is the h
 | A browser-based client gets 403 | Its `Origin` is not in `allowed_origins` | Add `https://<host>` of that client to `allowed_origins` |
 | 403 or 429 that the gateway did not log | The front proxy or its provider blocked the request | Check the proxy's own logs and bot or firewall settings |
 | `cloudflared` rejects the ingress rule: `ingress rules don't support proxying to a different path on the origin service` | The service URL of the rule holds a path | Remove the path from the service URL and set `public_path` ([deployment/README.md](../deployment/README.md#cloudflare-tunnel)) |
-| A long `wait` breaks off | The front proxy closes responses held open for up to 110 seconds | Raise the proxy's read timeout |
+| A long `wait` breaks off | The front proxy closes responses held open for up to 90 seconds | Raise the proxy's read timeout |
 
 ## Keys
 
