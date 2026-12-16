@@ -18,6 +18,22 @@ notify_codex = true
 # runtime, keeping every other value. There is no [public] table: `gw-admin connect claude-ai --url <https URL>`
 # takes the public address that the host's own tunnel or reverse proxy provides.
 
+# Team folders: a new session without cwd works in <root>/<team label>, shared by the team's workers. The hourly
+# cleanup deletes a folder idle_days after the team's last activity (0: never). root defaults to
+# <first allowed root>/agent-gateway-workspaces and must lie inside an allowed root.
+[workspaces]
+enabled = true
+# root = "/Users/me/code/agent-gateway-workspaces"
+idle_days = 7
+
+# File channel: the tools upload, download, and files, and one-time URLs <endpoint>/files/<token>, move files between
+# a client and the team's current folder. A ticket URL works once and needs no API key, so keep it private.
+[files]
+enabled = true                       # false: no file tools, and the ticket URLs answer 404
+max_upload_mb = 100                  # 1 to 10240; larger uploads get HTTP 413
+inline_max_kb = 256                  # 1 to 2048; largest file sent inline as base64
+ticket_ttl_s = 300                   # 10 to 3600; how long a ticket URL stays valid
+
 [peers]
 enabled = true                       # false: no worker gets a capability token or gateway tools
 
@@ -50,17 +66,26 @@ audit_retention_days = 90
 #            "danger-full-access" and accepts every approval request, antigravity selects "allow once" or
 #            else "allow always". Only your own CLI deny rules can still stop an action.
 
+# connectors, one default in [runtimes] and one optional override per runtime; false when the key is absent.
+# false keeps the CLI's own MCP servers and connectors away from workers (the gateway's own team entry, skills,
+# and the built-in tools stay): claude starts in strict MCP mode with ENABLE_CLAUDEAI_MCP_SERVERS=false, codex
+# gets -c features.apps=false and enabled=false on each [mcp_servers.<name>] of ~/.codex/config.toml.
+# antigravity cannot be limited by the gateway (not enforced; it logs a warning at start). true leaves a
+# runtime's connectors as its CLI has them.
+
 # Contract checks (ADR 0024): before the first job on a new CLI version the gateway checks that runtime once and
 # refuses its jobs while the check fails; `gw-admin runtimes check` and `gw-admin runtimes update` run it by hand.
 # daily_check = true also checks each enabled runtime once a day. Default false.
 [runtimes]
 daily_check = false
+connectors = false
 
 # The table order sets the default runtime for assign.
 [runtimes.claude]
 enabled = true
 cli = "/Users/me/.local/bin/claude"  # absolute path, from `command -v claude`
 approvals = "auto"
+# connectors = true  # uncomment to keep the claude.ai connectors for Claude Code workers
 
 [runtimes.codex]
 enabled = true

@@ -236,7 +236,7 @@ class McpFront:
                 return self._wrap(ctx, tool_error("insufficient_scope", f"workers have the simple tool set; {name} "
                                                   f"{where}", tool_set=tool.tool_set))
         else:
-            if tool.tool_set != principal.tool_set:
+            if tool.tool_set not in (principal.tool_set, "both"):
                 return self._wrap(ctx, tool_error("insufficient_scope", f"{name} is in the {tool.tool_set} tool "
                                                   f"set; this key has the {principal.tool_set} set",
                                                   tool_set=tool.tool_set))

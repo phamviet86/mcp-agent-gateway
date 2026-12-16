@@ -13,6 +13,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 - [stop](#stop)
 - [reply](#reply)
 - [runtimes](#runtimes)
+- [File tools](#file-tools)
 - [Full tool set](#full-tool-set)
 - [Error codes](#error-codes)
 
@@ -26,9 +27,12 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 | `stop` | `simple` | `run` | yes, only peers it started | no |
 | `reply` | `simple` | `run` | yes | yes |
 | `runtimes` | `simple` | `read` | no | no |
+| `upload` | both | `run` | no | no |
+| `download`, `files` | both | `read` | no | no |
 | `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers` | `full` | see [Full tool set](#full-tool-set) | no | the writing tools |
 
-- A client key with three runtimes enabled sees 8 tools. A worker always has the `simple` set without `runtimes`: 7 tools from the MCP server `agent-gateway-team`.
+- A client key with three runtimes enabled sees 11 tools: the 8 above and the three file tools, which both tool sets share (a `full` key sees the 12 tools of 0.5.0 and the file tools). A worker always has the `simple` set without `runtimes` and without the file tools: 7 tools from the MCP server `agent-gateway-team`.
+- With `[files].enabled = false` the file tools are not listed.
 - A runtime tool is named after its `[runtimes.<name>]` table. A disabled runtime's tool is hidden from `tools/list`; a direct call answers `disabled_runtime`.
 - `tools/list` is built per request from the caller's key, so a key or runtime change shows on the client's next `tools/list`.
 
@@ -75,7 +79,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
 | `task` | string, required | none | 1 to 100000 characters; the task for the worker |
-| `cwd` | string | worker: its own `cwd` | Required for a new session from a client; absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
+| `cwd` | string | worker: its own `cwd` | Optional. Without it a new session from a client works in the folder of the team's newest session that the client opened (a named project folder or the team folder), else in its team folder (`[workspaces]`); the receipt's `cwd` names it. With team folders off, a new session of a team that never named a folder needs it. Absolute; see [cwd rules](#cwd-rules). A worker's peer must use its own `cwd` or a folder inside it |
 | `name` | string | none | Required for a new session; pattern `^[a-z0-9][a-z0-9-]{0,39}$`; `conflict` when the name is taken |
 | `session` | string | none | Name or id of an existing session of this runtime; makes the call a follow-up |
 | `model` | string | the runtime's default model in `runtimes` | Up to 100 characters; must be a listed model |
@@ -179,7 +183,7 @@ List each runtime for a client key. No parameters. A worker's capability token g
   "runtimes": {
     "codex": {
       "cli": "/home/me/.local/bin/codex", "version": "<cli version>", "logged_in": true, "auth_method": "<method>",
-      "approvals": "auto",
+      "approvals": "auto", "connectors": "off",
       "supports": ["archive", "delegate", "delete", "interrupt", "resume", "steer"], "unsupported": ["background"],
       "disabled": false, "disabled_reason": null,
       "contract_state": "ok", "contract_checked_at": "<ISO time>", "contract_cli_version": "<cli version>",
@@ -191,11 +195,43 @@ List each runtime for a client key. No parameters. A worker's capability token g
 }
 ```
 
+- `connectors` is `off` when the runtime keeps its own MCP servers and connectors away from workers, `on` when `connectors = true`, and `not enforced` when it is off in the configuration but the runtime cannot enforce it (Antigravity); see [Connectors](configuration.md#connectors).
 - `contract_state` is `ok` or `failed` for the CLI version installed now, or `unchecked` when no check covers that version yet. `contract_reason` is set only when the state is `failed`.
 - `activity` is `updating` or `stopping` while `gw-admin runtimes update` holds the runtime, `checking` while a check runs, else null.
 - `disabled_reason` names why a runtime is off: off in configuration, CLI not found, not logged in, or `contract check failed on <version>: <reason>`.
 - Version and login status are cached for 60 seconds, model lists for 10 minutes; a failed model listing returns the last known list with a warning.
 - No field reports the latest available CLI version: no vendor documents a command for it.
+
+## File tools
+
+`upload`, `download`, and `files` move files between the client and a team's current folder: the folder of the newest session the team's client opened, else the team folder (made when missing). They are in both tool sets and need `[files].enabled` (the default). A worker does not have them: it reads and writes the folder directly. Read [usage.md](usage.md#send-and-fetch-files) for how to use them from a browser or a phone.
+
+Rules for every path argument: relative to the folder, `/` separators, no `..` segment, no absolute path, no NUL, no backslash; at most 1024 characters. A symlink that leads out of the folder, and any path in the gateway's data or configuration folder, is refused with `invalid_argument` (`field: "path"`). The team must belong to the key (`not_found` otherwise).
+
+| Tool | Scope | Parameters | Result |
+| --- | --- | --- | --- |
+| `upload` | `run` | `team` and `path` (required), `content` (base64, decoded size at most `[files].inline_max_kb`), `overwrite` (default `false`) | With `content`: `{"path", "size", "digest"}` after the file is written. Without it: a ticket `{"path", "url", "method": "PUT", "form_url", "expiresAt", "maxSize"}` |
+| `download` | `read` | `team` and `path` (required), `inline` (default `false`) | `{"path", "size", "digest", "url", "expiresAt"}`; with `inline: true` and a file of at most `inline_max_kb`, `{"path", "size", "digest", "content"}` (base64) and no `url` |
+| `files` | `read` | `team` (required), `path` (a subfolder; default the folder itself) | `{"folder", "entries": [{"path", "size", "modified", "type"}], "truncated"}`: one level, sorted by name, at most 500 entries; `type` is `file`, `dir`, or `link`; `path` is relative to the folder |
+
+- `digest` is `sha256:<hex>`; `expiresAt` is ISO 8601 UTC. The marker file `.agent-gateway-team` is never listed and never written.
+- `upload` writes to a temporary file in the target folder and renames it, creates missing subfolders, and refuses to replace a file unless `overwrite` is `true` (`conflict`, `reason: "exists"`). It never writes through a symlink or onto a folder. With a ticket, the refusal comes when the ticket is issued and again when the bytes arrive.
+- `content` over `inline_max_kb` is `invalid_argument` with `field: "content"`: omit it to get a ticket.
+- The URL starts with `https://<public_hostname>` (and `public_path`, else `/mcp`) when the call came through the public host, and with `http://127.0.0.1:<port>/mcp` when it came over loopback.
+
+### Ticket URLs
+
+A ticket URL is `<endpoint>/files/<token>`, on `/mcp` and on `public_path`. The token is 43 URL-safe characters, kept in the gateway's memory; it is the only credential, so the URL needs no `Authorization` header. A ticket is bound to one folder, path, direction, and size, expires after `[files].ticket_ttl_s`, and is used up by the first transfer that starts, whether it succeeds or fails: after a failure, call the tool again. An unknown, used, or expired token answers 404 with no body.
+
+| Request | Ticket | Answer |
+| --- | --- | --- |
+| `GET <url>` | download | 200 with the file: `Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''<name>`, `Content-Length`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` |
+| `PUT <url>` with the raw file as the body | upload | 201 with `{"path", "size", "digest"}`; 413 over `maxSize` (checked while streaming); 409 when the file exists and `overwrite` was not set; 400 for a path that is no longer allowed |
+| `POST <url>` as `multipart/form-data` with one file part | upload | The same as `PUT`; needs `Content-Length`, else 411. Answers an HTML page when the request accepts `text/html` |
+| `GET <form_url>` (`<url>/form`) | upload | A self-contained HTML upload page with a file chooser; it does not use up the ticket |
+| `OPTIONS <url>` | any | 204 with CORS headers for an origin in `allowed_origins` |
+
+The Host and Origin checks of the MCP endpoint apply: 421 for another `Host`, 403 for an `Origin` that is neither in `allowed_origins` nor the page's own host. An origin in `allowed_origins` gets `Access-Control-Allow-Origin` on these routes only.
 
 ## Full tool set
 
@@ -212,7 +248,7 @@ Keys created with `gw-admin key create --tools full` or `gw-admin connect <clien
 | `archive`, `unarchive` | `run` | `session` (required) | `{"session", "method", "warning"}`; a session with a queued or running job is `conflict` |
 | `delete` | `run` | `session` (required) | Removes an idle session with its jobs and events; never touches files in `cwd` |
 | `prune` | `run` | `older_than` (hours, default 24) | `{"archived", "stopped_process_groups", "warnings"}`; never deletes |
-| `catalog` | `read` | none | The `runtimes` entries plus `limits`, `peers`, `allowed_roots`, `revision`, `tasks`, `paused`, and `warnings` |
+| `catalog` | `read` | none | The `runtimes` entries plus `limits`, `peers`, `allowed_roots`, `workspace_root` (the team-folder root, or null when off), `revision`, `tasks`, `paused`, and `warnings` |
 | `peers` | `read` | `job` (required) | `{"root_job", "team", "jobs": [...], "remaining": {"peer_jobs_this_hour", "concurrent", "budget_s"}}` for the job's peer chain |
 
 ## Error codes
@@ -232,6 +268,8 @@ Keys created with `gw-admin key create --tools full` or `gw-admin connect <clien
 | `insufficient_scope` | The key lacks the tool's scope, the tool is outside the key's tool set, or `list` with `all` lacks `admin` | `scope` or `tool_set` |
 | `rate_limited` | Per-principal rate limit | `retry_after_s` |
 
+The file tools use the same codes: `invalid_argument` for a bad `path` or `content`, `not_found` for a team outside the caller's reach, a missing file or folder, or a team with no folder (team folders off and no `cwd` named), `conflict` (`reason: "exists"`) for a file that exists, `limit_exceeded` (`limit: "file tickets"`) when 1000 tickets are open, and `insufficient_scope` for `upload` with a `read` key.
+
 Job `error.code` values in a job record: `interrupted`, `timeout`, `gateway_restart` (the gateway restarted while the job was unfinished), `contract_failed` (the runtime's contract check failed on the installed CLI version), `runtime_failed`, `runtime_unavailable`, and `runtime_auth`.
 
-HTTP answers before any tool runs: 421 for a bad `Host`, 403 for a present `Origin` not in `allowed_origins`, 404 for another path, 405 for `GET` or `DELETE` on `/mcp` or `public_path`, 400 for a key in the query string, 413 for a body over 4 MiB, 401 for a missing or invalid key, and 429 with `Retry-After` after repeated failed key attempts.
+HTTP answers for a ticket URL are in [Ticket URLs](#ticket-urls). HTTP answers before any tool runs: 421 for a bad `Host`, 403 for a present `Origin` not in `allowed_origins`, 404 for another path, 405 for `GET` or `DELETE` on `/mcp` or `public_path`, 400 for a key in the query string, 413 for a body over 4 MiB, 401 for a missing or invalid key, and 429 with `Retry-After` after repeated failed key attempts.

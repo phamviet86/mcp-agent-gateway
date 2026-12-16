@@ -28,6 +28,14 @@ Every module of position `0903` passes these cases before it `fits` this stack. 
 | T0903-12 | `mcp-gateway serve` with `approvals` set to `"yes"`, `"never"`, `true`, and `""` in `[runtimes.fake]` | Exit 2 each time; the message names `runtimes.fake.approvals` and says it must be `"cli"` or `"auto"` | real-local |
 | T0903-13 | `mcp-gateway check` with `[runtimes.codex]` pointing at an executable stand-in and no `notify_codex` key, then `notify_codex = false`, then no `[runtimes.codex]`; `mcp-gateway serve` with `notify_codex` set to `"yes"` and `1` | `ok notify_codex true (codex queue through <cli>)`; `ok notify_codex false`; `ok notify_codex true (no message is sent: ...)`; exit 2 naming `notify_codex` each time | real-local |
 | T0903-18 | `mcp-gateway serve` with `[peers].enabled = "yes"`; with a `[public]` table holding `url`; with `[limits].peer_jobs_per_hour = 0`; then a file with the four older limit keys | Exit 2 naming the key each time (`public` for the table); the last starts, ignores the old keys, and prints one warning per key that names the team limit replacing it | real-local |
+| T0903-25 | `mcp-gateway serve` with `[workspaces]` holding `enabled = "yes"`; `idle_days = -1`; a relative `root`; a `root` outside `allowed_roots`; a `root` equal to an allowed root; a `root` inside the data folder; an unknown key (project case) | Exit 2 each time, naming `workspaces.enabled`, `workspaces.idle_days`, `workspaces.root`, or `workspaces.<key>` | simulated |
+| T0903-26 | `mcp-gateway serve` with `[files]` holding `enabled = "yes"`; `max_upload_mb` 0, 100000, and `"big"`; `inline_max_kb` 0 and 4096; `ticket_ttl_s` 5 and 7200; an unknown key (project case); then the lowest and the highest valid values of the three limits | Exit 2 each time, naming `files.enabled`, `files.max_upload_mb`, `files.inline_max_kb`, `files.ticket_ttl_s`, or `files.<key>`; both valid files start | simulated |
+
+## Connector configuration cases
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0903-27 | `mcp-gateway serve` with `[runtimes] connectors` set to `"yes"` and `1`, and `[runtimes.fake] connectors` set to `"on"` and `""`; then the loaded settings with no key, with `[runtimes] connectors = true`, with a per-runtime `false` under a shared `true`, and with a per-runtime `true` only; then `serve` with `fake-bare` (cannot enforce) at connectors off and on | Exit 2 each time with `configuration error in runtimes.connectors` or `runtimes.fake.connectors: must be true or false`; the effective value is false by default, the shared value when a runtime has none, and the runtime's own value when it has one; one start warning `fake-bare: connectors are off in the configuration` with connectors off, none for `fake` and none with connectors on | real-local |
 
 ## Service cases
 

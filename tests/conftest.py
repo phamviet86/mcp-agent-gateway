@@ -86,6 +86,8 @@ def default_config(port: int, data_dir: Path) -> dict[str, Any]:
         "port": port, "public_hostname": PUBLIC, "allowed_origins": ["https://client.example.test"],
         "allowed_roots": [str(WORK)], "data_dir": str(data_dir), "keepalive_s": 15,
         "limits": {"calls_per_min": 100000, "assign_per_min": 100000},
+        # one team-folder root per test gateway: each gateway numbers its teams from 1.1
+        "workspaces": {"root": str(WORK / f"teams-{secrets.token_hex(6)}")},
         "runtimes": {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}},  # fake: default "auto"
     }
 

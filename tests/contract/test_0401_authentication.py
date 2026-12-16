@@ -525,7 +525,7 @@ def test_t0401_27_connect_claude_code_and_codex(gateway: Gateway, tmp_path: Path
     audit = gateway.query("SELECT outcome FROM audit WHERE action = 'admin:connect'")
     assert [r["outcome"] for r in audit] == ["ok", "ok"]
     with gateway.client(key_a) as client:
-        assert [t["name"] for t in client.list_tools()][-5:] == ["wait", "status", "stop", "reply", "runtimes"]
+        assert [t["name"] for t in client.list_tools()][-8:-3] == ["wait", "status", "stop", "reply", "runtimes"]
 
 
 @pytest.mark.integration

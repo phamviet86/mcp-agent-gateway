@@ -24,7 +24,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
   - `auto`, the default (stack ADR 0013): the gateway starts the CLI in its own unattended mode and sets no limit on the worker. Workers start in `cwd` and write and run commands anywhere the task needs. Only the user's own CLI deny rules stop an action.
   - `cli`: the CLI's configuration decides. When a CLI asks for approval at run time, the job ends `needs_input` with a question naming the action, and the client answers with `reply`.
 - The gateway listens on `127.0.0.1` only. Exposing it to other machines or to the claude.ai connector is the host's job: a tunnel or reverse proxy the host adds, outside this project.
-- Version 1.0.0 is a new, separate install beside any 0.5.0 gateway: its own folder `~/agent-gateway`, port 8766, service names, database, and client entry `agent-gateway`. It never reads or changes the 0.5.0 install.
+- Version 1.0.0 is a new, separate install beside any 0.5.0 gateway: its own folder `~/.agent-gateway`, port 8766, service names, database, and client entry `agent-gateway`. It never reads or changes the 0.5.0 install.
 
 ## Users
 
@@ -75,10 +75,11 @@ Each criterion lists the test ids that check it. The `T` ids are rows of the cop
 18. The project builds and tests from its own folder with nothing outside it: `docker compose build` from the project root runs `uv sync --locked` for the production and the dev environment, and every `real-local` and `simulated` case has exactly one passing test. Covered by `T0903-01`, `T0903-02`, `T0701-01`, `T0701-02`, and the `suite` job of `.github/workflows/test.yml`.
 19. Each vendored package under `app/packages/` passes its own unit tests. Covered by `docker compose run --rm packages` and the `packages` step of `.github/workflows/test.yml`.
 20. A pushed tag `v<version>` builds the sdist and wheel of `mcp-gateway` and of each vendored package and attaches them to the GitHub release of that tag. Covered by `.github/workflows/release.yml`; the GitHub half runs at the first tag.
+21. A client with no shared disk (web, mobile, desktop, or CLI on another host) sends input files to a team's current folder and fetches the workers' outputs with the tools `upload`, `download`, and `files`: small files inline as base64, large files through one-time URLs `<endpoint>/files/<token>` (HTTP `PUT` and `GET`, and a browser upload page). A ticket works once and expires; paths stay inside the folder; `[files]` sets the limits. Covered by `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`.
 
 ## Out of scope
 
-- Git operations, file transfer between hosts, CI for the user's own repositories, and worktrees.
+- Git operations, file transfer between hosts other than the file channel below, CI for the user's own repositories, and worktrees.
 - A stdio face, OAuth, and a gateway in a container on the real host (the CLIs' logins stay native).
 - A tunnel, reverse proxy, or firewall rule: exposing the gateway beyond the host is the host's job.
 - Changing or retiring the 0.5.0 install.

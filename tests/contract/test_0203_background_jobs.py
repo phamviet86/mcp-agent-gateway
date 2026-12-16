@@ -2,7 +2,8 @@
 
 Cases T0203-01 to T0203-38 moved from the 0602 suite (ADR 0022) and still drive the engine through a real
 `mcp-gateway serve` on 127.0.0.1 with the fake runtimes, so they also cover the 0602 tool face over the engine.
-T0203-39 to T0203-42 build the engine in-process, as the README defaults say.
+T0203-39 to T0203-42 build the engine in-process, as the README defaults say. T0203-48 to T0203-50 check the
+team folders of `[workspaces]`.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -546,8 +548,6 @@ def test_t0203_32_chain_budget(gateway_factory, workdir: Path) -> None:  # type:
 
 def test_t0203_33_runtime_tool_arguments(gateway: Gateway, workdir: Path) -> None:
     with gateway.client(gateway.key(tools="simple")) as client:
-        res = err(run(client, None, "echo x", name="t82-nocwd"))
-        assert res["code"] == "invalid_argument" and res["field"] == "cwd"
         first = run(client, workdir, "echo a", name="t82-a")                    # team 1.1
         bare = run(client, workdir, "echo b", runtime="fake-bare", name="t82-b")  # team 1.2
         res = err(client.call("fake", {"task": "echo x", "session": bare["session"]}))
@@ -681,6 +681,26 @@ def test_t0203_38_peers_off(gateway_factory, workdir: Path) -> None:  # type: ig
         job = run(client, workdir, text)
         answer = client.wait_job(job["job"], timeout=90)["answer"]
         assert answer.startswith("set") and "peer: echo: x" in answer
+
+
+def test_t0203_59_connectors_off_keeps_the_gateway_entry(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    """Connectors default off; `[runtimes] connectors` and `[runtimes.<name>] connectors` turn them on; peers work."""
+    text = "probe-connectors\nprobe-env GW_CAP_TOKEN\nprobe-env GW_MCP_URL\npeer fake echo x"
+    base = {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}}
+    configs = {
+        "off": ({"runtimes": base}, "off"),
+        "all on": ({"runtimes": {"connectors": True, **base}}, "on"),
+        "per runtime on": ({"runtimes": {"connectors": False, "fake": {"cli": FAKE_AGENT, "connectors": True}}}, "on"),
+        "per runtime off": ({"runtimes": {"connectors": True, "fake": {"cli": FAKE_AGENT, "connectors": False}}}, "off"),
+    }
+    for label, (config, expected) in configs.items():
+        gw = gateway_factory(config=config)
+        with gw.client(gw.key(tools="simple")) as client:
+            job = run(client, workdir, text)
+            answer = client.wait_job(job["job"], timeout=90)["answer"].splitlines()
+            # the worker's own gateway entry (URL and capability token) is there, and its peer call works
+            assert answer[:3] == [expected, "set", "set"], (label, answer)
+            assert "peer: echo: x" in answer, (label, answer)
 
 
 # ---- in-process engine cases (T0203-39 to T0203-42) -------------------------------------------------------
@@ -952,3 +972,134 @@ async def test_t0203_47_daily_check_after_a_day(gateway_factory) -> None:  # typ
         assert started == ["fake", "fake-bare"]
     finally:
         store.close()
+
+
+
+# ---- team folders (project cases) ---------------------------------------------------------------------------
+
+MARKER = ".agent-gateway-team"
+
+
+def team_root(gw: Gateway) -> Path:
+    root = load_settings(gw.config_path).workspace_root
+    assert root is not None
+    return Path(root)
+
+
+def test_t0203_48_team_folders(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory()
+    root = team_root(gw)
+    with gw.client(gw.key(tools="simple")) as client:
+        first = run(client, None, "echo a", name="t48-a")
+        assert first["team"] == "1.1" and first["cwd"] == str(root / "1.1"), first
+        assert (root / "1.1" / MARKER).is_file()
+        second = run(client, None, "echo b", team="1.1", name="t48-b")
+        assert second["team"] == "1.1" and second["cwd"] == first["cwd"]
+        third = run(client, workdir, "echo c", name="t48-c")
+        assert third["team"] == "1.2" and os.path.realpath(third["cwd"]) == os.path.realpath(workdir)
+        assert not (root / "1.2").exists()
+        for receipt in (first, second, third):
+            assert client.wait_job(receipt["job"])["state"] == "done"
+    off = gateway_factory(config={"workspaces": {"enabled": False}})
+    with off.client(off.key(tools="simple")) as client:
+        res = err(run(client, None, "echo x", name="t48-off"))
+        assert res["code"] == "invalid_argument" and res["field"] == "cwd"
+
+
+async def test_t0203_49_idle_team_cleanup(gateway_factory, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory(config={"workspaces": {"idle_days": 1}}, start=False)
+    key = gw.key(tools="simple")
+    engine, store = in_process(gw)
+    offset = [0.0]
+    engine.now = lambda: time.time() + offset[0]  # type: ignore[method-assign]
+    root = team_root(gw)
+    a = caller(key)
+    await engine.start()
+    try:
+        idle = await engine.submit(a, SubmitRequest(text="echo idle", name="t49-idle", runtime="fake"))
+        busy = await engine.submit(a, SubmitRequest(text="wait", name="t49-busy", runtime="fake"))
+        assert (idle.team, busy.team) == ("1.1", "1.2")
+        await engine.wait(a, jobs=[idle.job], timeout_s=30)
+        await until(lambda: _is(engine, a, busy.job, "running"))
+        unknown = root / "9.9"
+        unknown.mkdir()
+        (unknown / MARKER).write_text("x")
+        os.utime(unknown, (time.time() - 3 * 86400,) * 2)
+        (root / "8.8").mkdir()
+        target = tmp_path / "keep"
+        target.mkdir()
+        (target / MARKER).write_text("x")
+        (root / "7.7").symlink_to(target)
+        offset[0] = 2 * 86400
+        results = {r.team: r for r in await engine.clean_team_folders()}
+        assert results["1.1"].removed and results["9.9"].removed
+        assert not (root / "1.1").exists() and not unknown.exists()
+        assert not results["1.2"].removed and results["1.2"].reason == "active jobs" and (root / "1.2").is_dir()
+        assert not results["8.8"].removed and results["8.8"].reason == "no marker file"
+        assert not results["7.7"].removed and results["7.7"].reason == "symlink" and (target / MARKER).is_file()
+        assert (store.session(idle.session) or {})["archived"]
+        audit = store._q("SELECT target FROM audit WHERE action = 'workspace:clean'")  # noqa: SLF001
+        assert sorted(r["target"] for r in audit) == ["1.1", "9.9"]
+        follow = await engine.submit(a, SubmitRequest(text="echo again", session=idle.session))
+        assert (root / "1.1" / MARKER).is_file()
+        out = await engine.wait(a, jobs=[follow.job], timeout_s=30)
+        assert out["finished"][0]["state"] == "done"
+    finally:
+        await engine.close()
+        store.close()
+
+
+def test_t0203_50_admin_teams_clean(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory()
+    root = team_root(gw)
+    with gw.client(gw.key(tools="simple")) as client:
+        first = run(client, None, "echo a", name="t50-a")
+        client.wait_job(first["job"])
+    code, out, _ = gw.admin("teams", "clean", "--team", "1.1")
+    assert code == 0 and "kept 1.1: recent activity" in out and (root / "1.1").is_dir()
+    gw.advance(8 * 86400)
+    code, out, _ = gw.admin("teams", "clean", "--dry-run", "--json")
+    data = json.loads(out)
+    assert code == 0 and data["teams"][0]["reason"] == "dry run (idle)" and (root / "1.1").is_dir()
+    gw.advance(-8 * 86400)
+    code, out, _ = gw.admin("teams", "clean", "--team", "1.1", "--force")
+    assert code == 0 and "removed 1.1" in out and not (root / "1.1").exists()
+    audit = gw.query("SELECT target FROM audit WHERE action = 'admin:workspace-clean'")
+    assert [r["target"] for r in audit] == ["1.1"]
+    assert gw.admin("teams", "clean", "--team", "9.9")[0] == 3
+    assert gw.admin("teams", "clean", "--team", "x")[0] == 2
+    off = gateway_factory(config={"workspaces": {"enabled": False}}, start=False)
+    assert off.admin("teams", "clean")[0] == 2
+
+
+def test_t0203_51_team_named_folder(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    gw = gateway_factory()
+    root = team_root(gw)
+    project = os.path.realpath(workdir)
+    with gw.client(gw.key(tools="simple")) as client:
+        first = run(client, workdir, "echo a", name="t51-a")
+        later = run(client, None, "echo b", team="1.1", name="t51-b")
+        assert later["team"] == "1.1" and os.path.realpath(later["cwd"]) == project, later
+        assert not (root / "1.1").exists()
+        opened = run(client, None, "echo c", name="t51-c")
+        assert opened["team"] == "1.2" and opened["cwd"] == str(root / "1.2")
+        other = workdir / "other"
+        other.mkdir()
+        named = run(client, other, "echo d", team="1.2", name="t51-d")
+        last = run(client, None, "echo e", team="1.2", name="t51-e")
+        assert os.path.realpath(last["cwd"]) == os.path.realpath(other), last
+        for receipt in (first, later, opened, named, last):
+            assert client.wait_job(receipt["job"])["state"] == "done", receipt
+        shutil.rmtree(root / "1.2")                                             # as the cleanup would
+        back = run(client, root / "1.2", "echo f", team="1.2", name="t51-f")    # back to the team folder
+        assert back["cwd"] == str(root / "1.2") and (root / "1.2" / MARKER).is_file(), back
+        again = run(client, None, "echo g", team="1.2", name="t51-g")
+        assert again["cwd"] == str(root / "1.2"), again
+        for receipt in (back, again):
+            assert client.wait_job(receipt["job"])["state"] == "done", receipt
+    off = gateway_factory(config={"workspaces": {"enabled": False}})
+    with off.client(off.key(tools="simple")) as client:
+        first = run(client, workdir, "echo a", name="t51-off-a")
+        later = run(client, None, "echo b", team=first["team"], name="t51-off-b")
+        assert os.path.realpath(later["cwd"]) == project, later
+        client.wait_job(later["job"])

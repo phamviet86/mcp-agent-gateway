@@ -9,10 +9,13 @@ Every key of the gateway's `config.toml`, with its default and the check `mcp-ga
 - [Validation](#validation)
 - [Top-level keys](#top-level-keys)
 - [peers table](#peers-table)
+- [workspaces table](#workspaces-table)
+- [files table](#files-table)
 - [limits table](#limits-table)
 - [results table](#results-table)
 - [runtimes table](#runtimes-table)
 - [Approvals modes](#approvals-modes)
+- [Connectors](#connectors)
 - [Where data lives](#where-data-lives)
 
 ## File location
@@ -62,6 +65,33 @@ Keep the configuration folder and `data_dir` outside every allowed root: a `cwd`
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | `false`: no worker gets a capability token or gateway tools, so no worker can start a peer. A key created with `--no-peers` turns peers off for the teams it opens |
 
+## workspaces table
+
+Team folders: each team gets its own folder under `root`, and a new session called without `cwd` works there (unless the team's newest session works in a project folder that the client named: then the team keeps working there until the client names its team folder again), so the workers of one team read and write the same files.
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | `false`: no team folders; a new session needs `cwd` again (`invalid_argument` with `field: "cwd"`) |
+| `root` | absolute path | `<first allowed root>/agent-gateway-workspaces` | Parent folder of the team folders, such as `~/code/agent-gateway-workspaces/1.3`. It must lie strictly inside an allowed root and outside `data_dir` and the configuration folder |
+| `idle_days` | integer, 0 or more | `7` | The hourly cleanup deletes a team folder this many days after the team's last activity; `0` turns the cleanup off |
+
+The gateway makes a team folder (mode `0700`) with a marker file `.agent-gateway-team` on the team's first job without `cwd`, and again when a follow-up finds it gone. The last activity of a team is the latest of its opening, its jobs' events, and the sessions that work in its folder.
+
+The cleanup deletes only a folder that is a direct child of `root`, is named like a team label, is no symlink, holds the marker file, and belongs to a team with no queued or running job. It archives the sessions that worked in the folder and writes a `workspace:clean` audit row. A folder that a client named as `cwd` is never deleted. Run the cleanup by hand with [`gw-admin teams clean`](usage.md#team-folders).
+
+## files table
+
+The file channel: the tools `upload`, `download`, and `files`, and the one-time URLs `<endpoint>/files/<token>` that move large files ([usage.md](usage.md#send-and-fetch-files)).
+
+| Key | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | `false`: the three tools are not listed and a call to one is an unknown-tool error; every ticket URL answers 404 |
+| `max_upload_mb` | integer, 1 to 10240 | `100` | Largest file a ticket accepts, in MiB; a larger upload gets HTTP 413. `upload` returns it as `maxSize` in bytes |
+| `inline_max_kb` | integer, 1 to 2048 | `256` | Largest file that travels inline as base64 in `upload` and `download`, in KiB; a larger one needs a ticket |
+| `ticket_ttl_s` | integer, 10 to 3600 | `300` | Seconds a ticket URL stays valid; it works once |
+
+Files go to and come from the team's current folder: the folder of the newest session the team's client opened, else its team folder (made when missing). Tickets live in the gateway's memory, so a restart drops them. The listener stays on `127.0.0.1`; a ticket URL reaches a client only through the tunnel or proxy that serves `public_hostname`, and `allowed_origins` also lists the web pages that may call a ticket URL from a browser.
+
 ## limits table
 
 Each key is an integer of at least 1. A team is one client session; the limits are per team.
@@ -88,11 +118,12 @@ Each key is an integer of at least 1.
 
 ## runtimes table
 
-`[runtimes]` holds one key of its own; every other table under it is a runtime, and at least one runtime table is required.
+`[runtimes]` holds two keys of its own; every other table under it is a runtime, and at least one runtime table is required.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `daily_check` | boolean | `false` | `true`: the gateway runs the contract check of each enabled runtime once a day, besides the check before the first job on a new CLI version. Each check spends a little model usage |
+| `connectors` | boolean | `false` | The default of every runtime for `[runtimes.<name>] connectors`; see [Connectors](#connectors) |
 
 One `[runtimes.<name>]` table per runtime. Known names: `claude`, `codex`, `antigravity` (and `fake`, `fake-bare` for tests). The table name is also the name of the runtime's tool. The table order sets the default runtime of `assign`: the first table that is enabled and whose CLI file exists.
 
@@ -101,6 +132,7 @@ One `[runtimes.<name>]` table per runtime. Known names: `claude`, `codex`, `anti
 | `enabled` | boolean | `true` | `false` turns the runtime off and hides its tool |
 | `cli` | string | `""` | Absolute path when `enabled = true`, from `command -v claude`, `command -v codex`, or `command -v agy`. A missing file disables the runtime with a warning instead of an error |
 | `approvals` | string | `"auto"` | `"auto"` or `"cli"`; see [Approvals modes](#approvals-modes) |
+| `connectors` | boolean | `[runtimes] connectors` (`false`) | `false` keeps the runtime's own MCP servers and connectors away from its workers; `true` leaves them as the CLI has them; see [Connectors](#connectors) |
 
 A runtime is also disabled while its CLI is logged out, or when its contract check failed on the CLI version installed now; `runtimes` shows the reason.
 
@@ -113,6 +145,32 @@ A runtime is also disabled while its CLI is logged out, or when its contract che
 
 - Under `auto` a worker has your full user access: it starts in `cwd` but may write and run commands anywhere the task needs. Read [SECURITY.md](../SECURITY.md) before you keep the default.
 - `runtimes`, `catalog`, `mcp-gateway check`, and `gw-admin status` show each runtime's mode.
+
+## Connectors
+
+A worker inherits what its CLI account has: MCP servers you added, claude.ai connectors in Claude Code (Gmail, Drive, and the rest), ChatGPT apps in Codex, MCP servers that plugins bundle, and Antigravity's MCP servers. By default the gateway cuts these, so a worker does only the assigned work. Turn them on with `connectors = true`, for every runtime in `[runtimes]` or for one runtime in its own table; a runtime table wins over the shared key.
+
+```toml
+[runtimes]
+connectors = false          # default; the runtimes below inherit it
+
+[runtimes.claude]
+cli = "/Users/me/.local/bin/claude"
+connectors = true           # only Claude Code keeps its connectors
+```
+
+With `connectors = false` the gateway changes how it launches each CLI; it never edits your CLI's own files.
+
+| Runtime | What `connectors = false` does | Source |
+| --- | --- | --- |
+| `claude` | Starts Claude Code with only the gateway's MCP configuration (`--strict-mcp-config`, which also skips MCP servers from `.mcp.json`, `~/.claude.json`, and plugins) and sets `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so the claude.ai connectors are not fetched. The gateway always starts Claude Code in strict MCP mode, so `connectors = true` brings back the claude.ai connectors only; your own MCP servers stay off in both modes | [CLI reference](https://code.claude.com/docs/en/cli-reference), [environment variables](https://code.claude.com/docs/en/env-vars) |
+| `codex` | Starts `codex app-server` with `-c features.apps=false`, which turns off the ChatGPT apps, and `-c mcp_servers.<name>.enabled=false` for every `[mcp_servers.<name>]` entry in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) except the worker's own gateway entry. An entry whose name has a character other than letters, digits, `_`, or `-` stays on. MCP servers that a plugin bundles are not covered: Codex has no per-plugin switch that keeps the plugin's skills | [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) |
+| `antigravity` | Not enforced. `agy acp` reads `~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json`, and plugins, and has no flag, environment variable, or ACP field that limits them. The only switches are `agy mcp disable` and `agy plugin disable`, which edit your own files, and the gateway does not. The gateway logs a warning at start, and `runtimes` shows `connectors: "not enforced"`. To keep servers away from workers, disable them with `agy mcp disable <name>` yourself | [MCP](https://antigravity.google/docs/settings?tab=cli), [CLI reference](https://antigravity.google/docs/cli/reference), [ACP](https://antigravity.google/docs/cli/acp) |
+
+- What stays on in every mode: the worker's own gateway entry `agent-gateway-team` with its capability token (the peer tools, when peers are on), skills, and the CLI's built-in tools: read and write files, shell, web search and fetch, and local image tools.
+- `runtimes` and `catalog` show `connectors` for each runtime: `"off"`, `"on"`, or `"not enforced"` (the setting is off, but the runtime cannot enforce it).
+- The setting applies to jobs that start after the gateway restarts; a running job keeps its launch.
+- A setting changed from `false` to `true` for `claude` or `codex` gives workers every connector of that account, with the permissions of the account. Read [SECURITY.md](../SECURITY.md) first.
 
 ## Where data lives
 

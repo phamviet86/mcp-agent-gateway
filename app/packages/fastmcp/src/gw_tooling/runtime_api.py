@@ -137,10 +137,15 @@ class RuntimeConfig:
       0607, Permission requests) and allows every permission request, so workers start in `cwd` and write and
       run commands wherever the task needs; the gateway sets no limit on the worker (stack decision 14), and
       only the user's own CLI deny rules can stop an action.
+
+    `connectors` is False by default: the worker gets no MCP server or connector of the runtime
+    account beside the gateway's own team entry, as far as the runtime lets the adapter limit them (the
+    adapter attribute `connectors_enforced` says whether it does). True leaves the CLI as the owner set it up.
     """
 
     cli: str
     approvals: Approvals = "auto"
+    connectors: bool = False
 
 
 class RunHandle(Protocol):
@@ -159,6 +164,7 @@ class RunHandle(Protocol):
 @runtime_checkable
 class AgentRuntime(Protocol):
     name: str
+    connectors_enforced: bool   # True when `RuntimeConfig.connectors = False` really cuts the runtime's connectors
     capabilities: frozenset[Capability]
 
     async def probe(self) -> RuntimeStatus: ...

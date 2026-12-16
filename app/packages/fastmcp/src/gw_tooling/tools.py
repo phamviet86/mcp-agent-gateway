@@ -74,7 +74,7 @@ class ToolDef:
     description: str
     input_schema: dict[str, Any]
     output_schema: dict[str, Any]
-    tool_set: str = "full"            # simple | full (contract 0602 version 5, ADR 0020)
+    tool_set: str = "full"            # simple | full (contract 0602 version 5, ADR 0020) | both (the file tools)
     runtime: str | None = None        # set on a runtime tool: the runtime it starts
 
     def listing(self, revision: str) -> dict[str, Any]:
@@ -96,8 +96,11 @@ def runtime_tool(name: str) -> ToolDef:
         f"Give a task to a {title} worker. The gateway is your pool of coding workers on its host and you are "
         "the team lead: give each task to the worker that suits it, and run independent tasks in parallel, "
         "one session per task. "
-        "First call of this conversation: omit team, and give name (a short kebab-case session name) and cwd "
-        "(an absolute project folder); the receipt opens your team and names its label, such as 1.2. "
+        "First call of this conversation: omit team, and give name (a short kebab-case session name); the "
+        "receipt opens your team and names its label, such as 1.2. Give cwd (an absolute project folder) to work "
+        "on an existing project; later new sessions of the team without cwd keep working in that folder until "
+        "you name another, such as the team folder to go back. A team that never named one works in its shared folder, which the receipt's cwd names and every worker of "
+        "the team shares, and which the gateway deletes some days after the team's last job. "
         "Pass team with that label in every later call of this conversation. "
         "Continue a worker's session with session instead of name. "
         "The call returns at once with a job handle and a label such as 1.2/3, while the worker runs in the "
@@ -109,7 +112,9 @@ def runtime_tool(name: str) -> ToolDef:
                        "task": {"type": "string", "minLength": 1, "maxLength": 100000,
                                 "description": "What the worker should do; it sees nothing else of this "
                                                "conversation, so include the context it needs"},
-                       "cwd": {"type": "string", "minLength": 1, "maxLength": 4096},
+                       "cwd": {"type": "string", "minLength": 1, "maxLength": 4096,
+                               "description": "Absolute project folder of a new session; omit it to use the "
+                                              "team's current folder: the last one named, else its shared folder"},
                        "name": {"type": "string", "pattern": NAME},
                        "session": {"type": "string",
                                    "description": "Name or id of an existing session of this runtime; makes this "
@@ -186,7 +191,8 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
     session = {"type": "string", "minLength": 1, "maxLength": 100}
     return [
         ToolDef("assign", "run", True, False, {"openWorldHint": True},
-                "Submit a job to a new session (name and cwd required; opens a new team) or to an existing "
+                "Submit a job to a new session (name required; opens a new team; without cwd it works in "
+                "the team's shared folder) or to an existing "
                 "session (session; joins its team). Returns a receipt or a task at once; poll result(job) until "
                 "the state is done, needs_input, failed, or interrupted.",
                 obj({
@@ -247,10 +253,12 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
                      "warnings": {"type": "array"}})),
         ToolDef("catalog", "read", False, False, {"readOnlyHint": True},
                 "List runtimes with version, login status, contract check state, capabilities, models, efforts, "
-                "team limits, whether peers are on, allowed roots, and the revision in use.",
+                "team limits, whether peers are on, allowed roots, the folder of the team folders, and the revision "
+                "in use.",
                 obj(),
                 out({"runtimes": {"type": "object"}, "limits": {"type": "object"}, "peers": {"type": "boolean"},
-                     "allowed_roots": {"type": "array"}, "revision": {"type": "string"}, "tasks": {"type": "boolean"},
+                     "allowed_roots": {"type": "array"}, "workspace_root": {"type": ["string", "null"]},
+                     "revision": {"type": "string"}, "tasks": {"type": "boolean"},
                      "paused": {"type": "boolean"}, "warnings": {"type": "array"}})),
         ToolDef("peers", "read", False, False, {"readOnlyHint": True},
                 "List the jobs of the peer chain that job belongs to, with who started each, and the remaining "
@@ -260,10 +268,62 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
                      "jobs": {"type": "array"}, "remaining": {"type": "object"}})),
     ]
 
-def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolDef]:
-    """Every tool in contract order: the runtime tools, the rest of the simple set, then the full set."""
+FILE_TOOLS = ("upload", "download", "files")   # the file channel: in both tool sets, for client keys only
+
+
+def file_tools() -> list[ToolDef]:
+    """`upload`, `download`, and `files`: the file channel beside the 12 and the simple tools; tool set `both`.
+
+    They are left out of the list when `[files].enabled` is false. A worker never has them: it reads and writes
+    the team folder directly.
+    """
+    team = {"type": "string", "pattern": TEAM, "description": "Team label, such as 1.2"}
+    path = {"type": "string", "minLength": 1, "maxLength": 1024,
+            "description": "Path relative to the team's current folder, such as input/data.csv; no .. segments"}
+    return [
+        ToolDef("upload", "run", False, False, {"destructiveHint": True, "idempotentHint": False},
+                "Put a file into a team's current folder, where its workers read it: the folder of the newest "
+                "project the team works in, else its shared team folder. With content (base64, small files "
+                "only) the file is written at once and the result names path, size, and digest. Without content "
+                "the result is a one-time ticket: send the raw file with HTTP PUT to its url, or open form_url "
+                "in a browser to pick the file there. A ticket works once, until expiresAt, up to maxSize "
+                "bytes. An existing file is refused unless overwrite is true.",
+                obj({"team": team, "path": path,
+                     "content": {"type": "string", "description": "Base64 of the file, for a small file; omit it "
+                                                                  "to get an upload ticket instead"},
+                     "overwrite": {"type": "boolean", "default": False}}, ["team", "path"]),
+                out({"path": {"type": "string"}, "size": {"type": "integer"}, "digest": {"type": "string"},
+                     "url": {"type": "string"}, "method": {"type": "string"}, "form_url": {"type": "string"},
+                     "expiresAt": {"type": "string"}, "maxSize": {"type": "integer"}}),
+                tool_set="both"),
+        ToolDef("download", "read", False, False, {"readOnlyHint": True},
+                "Fetch a file from a team's current folder, such as a worker's output. The result names path, "
+                "size, digest (sha256:<hex>), and a one-time url to GET with HTTP before expiresAt. With inline "
+                "true and a small file, the result carries the file as base64 in content as well.",
+                obj({"team": team, "path": path, "inline": {"type": "boolean", "default": False}},
+                    ["team", "path"]),
+                out({"path": {"type": "string"}, "size": {"type": "integer"}, "digest": {"type": "string"},
+                     "url": {"type": "string"}, "expiresAt": {"type": "string"},
+                     "content": {"type": "string"}}),
+                tool_set="both"),
+        ToolDef("files", "read", False, False, {"readOnlyHint": True},
+                "List the files of a team's current folder, one level deep: path, size, modified time, and type "
+                "(file, dir, or link). Give path to list a subfolder.",
+                obj({"team": team,
+                     "path": {"type": "string", "maxLength": 1024,
+                              "description": "Subfolder relative to the team's current folder; omit it for the "
+                                             "folder itself"}}, ["team"]),
+                out({"folder": {"type": "string"}, "entries": {"type": "array", "items": {"type": "object"}},
+                     "truncated": {"type": "boolean"}}),
+                tool_set="both"),
+    ]
+
+
+def build_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES, files: bool = True) -> list[ToolDef]:
+    """Every tool in contract order: the runtime tools, the rest of the simple set, the full set, the file tools."""
     runtimes = list(runtime_names) or list(PRODUCTION_RUNTIMES)
-    return [runtime_tool(name) for name in runtimes] + simple_tools() + full_tools(runtimes)
+    return ([runtime_tool(name) for name in runtimes] + simple_tools() + full_tools(runtimes)
+            + (file_tools() if files else []))
 
 
 TOOL_ORDER = [t.name for t in full_tools()]          # the full set, as in 0.5.0

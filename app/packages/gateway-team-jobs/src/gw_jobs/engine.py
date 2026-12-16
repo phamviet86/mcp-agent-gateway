@@ -40,6 +40,8 @@ from gw_jobs.instructions import worker_instructions
 from gw_jobs.interface import Caller, EngineError, JobListener, Receipt, SubmitRequest
 from gw_jobs.rules import ACTIVE, Placement, TeamRules
 from gw_jobs.smoke import smoke_run as smoke_run_adapter
+from gw_jobs.workspaces import CleanResult, ensure_team_dir, is_team_dir
+from gw_jobs.workspaces import clean as clean_workspaces
 
 log = logging.getLogger("gw_jobs")
 T = TypeVar("T")
@@ -74,6 +76,8 @@ class RuntimeSetting(Protocol):
     def missing(self) -> bool: ...
     @property
     def approvals(self) -> str: ...
+    @property
+    def connectors(self) -> bool: ...
 
 
 class EngineSettings(Protocol):
@@ -154,6 +158,9 @@ class TeamJobEngine:
         self.background: list[asyncio.Task[None]] = []
         self.listener_tasks: set[asyncio.Task[None]] = set()
         self.stopping = False
+        # Held while a job is created and while a team folder is removed, so the cleanup never removes the
+        # folder of a job that is being created.
+        self.workspace_lock = asyncio.Lock()
 
     # ---- plumbing ---------------------------------------------------------------------------
 
@@ -162,6 +169,53 @@ class TeamJobEngine:
 
     def limit(self, name: str) -> int:
         return self.settings.limit(name)
+
+    @property
+    def workspace_root(self) -> str | None:
+        """`[workspaces].root` resolved, or None when team folders are off."""
+        return getattr(self.settings, "workspace_root", None)
+
+    async def _own_team_dir(self, path: str, placement: Placement) -> bool:
+        """Whether `path` names the team folder of the placement's existing team (made again when missing)."""
+        root = self.workspace_root
+        if root is None or placement.team_id is None or not os.path.isabs(path):
+            return False
+        label = await self.rules.team_label(placement.team_id)
+        return label is not None and os.path.realpath(path) == os.path.join(root, label)
+
+    async def _team_folder(self, team_id: int) -> str:
+        """Create the team's folder when missing and return it as a checked cwd."""
+        root = self.workspace_root
+        label = await self.rules.team_label(team_id)
+        if root is None or label is None:
+            raise EngineError("invalid_argument", "a new session needs cwd", field="cwd")
+        try:
+            folder = await self.db(ensure_team_dir, root, label)
+        except (OSError, ValueError) as exc:
+            raise EngineError("cwd_not_allowed", f"the team folder of {label} cannot be used: {exc}",
+                              cwd=os.path.join(root, label), reason="team folder unusable") from exc
+        return self.check_cwd(folder)
+
+    async def team_files_folder(self, caller: Caller, label: str) -> str:
+        """The folder of the file channel: the team's current folder, as a new session of the team would get it.
+
+        The team must be within the caller's reach (`not_found` otherwise). That is the folder of the newest
+        session the team's client opened, else the team folder, which is made when missing. A team that never
+        opened a session and has no team folders gets `not_found`.
+        """
+        team_id = await self.rules.team(caller, label)
+        raw = await self.db(self.store.team_current_cwd, team_id)
+        if raw and not (is_team_dir(self.workspace_root, str(raw)) and os.path.basename(str(raw)) == label):
+            folder = os.path.realpath(str(raw))
+            if not os.path.isdir(folder):
+                raise EngineError("not_found", f"the folder of team {label} no longer exists", handle=label,
+                                  reason="folder gone")
+            return self.check_cwd(folder)
+        if self.workspace_root is None:
+            raise EngineError("not_found", f"team {label} has no folder: team folders are off and it named no cwd",
+                              handle=label, reason="no folder")
+        async with self.workspace_lock:
+            return await self._team_folder(team_id)
 
     def enabled_runtimes(self) -> list[str]:
         """Runtimes in configuration order that are enabled and whose CLI file exists (the `submit` default)."""
@@ -346,7 +400,9 @@ class TeamJobEngine:
             warnings.append(f"{name}: the CLI is being updated; new jobs are refused until the update ends")
         supports = sorted(runtime.capabilities)
         entry = {"cli": conf.cli, "version": status.version, "logged_in": status.logged_in,
-                 "auth_method": status.auth_method, "approvals": conf.approvals, "supports": supports,
+                 "auth_method": status.auth_method, "approvals": conf.approvals,
+                 "connectors": "on" if conf.connectors else ("off" if runtime.connectors_enforced else "not enforced"),
+                 "supports": supports,
                  "unsupported": sorted(set(CAPABILITIES) - set(supports)),
                  "disabled": reason is not None, "disabled_reason": reason,
                  "contract_state": contract, "contract_checked_at": iso((row or {}).get("checked_at")),
@@ -442,6 +498,7 @@ class TeamJobEngine:
             warnings += extra
         return {"runtimes": runtimes, "limits": {k: self.limit(k) for k in CATALOG_LIMITS},
                 "peers": self.settings.peers_enabled, "allowed_roots": list(self.settings.allowed_roots),
+                "workspace_root": self.workspace_root,
                 "paused": await self._read_paused(), "warnings": warnings}
 
     async def smoke_run(self, runtime: str, root: str) -> dict[str, Any]:
@@ -507,7 +564,16 @@ class TeamJobEngine:
                       placement: Placement, starter: dict[str, Any] | None, *,
                       root_job: str | None = None, started_by: str | None = None,
                       budget_s: int | None = None, check_limits: bool = True) -> Receipt:
+        async with self.workspace_lock:
+            return await self._create_locked(caller, req, session, placement, starter, root_job=root_job,
+                                             started_by=started_by, budget_s=budget_s, check_limits=check_limits)
+
+    async def _create_locked(self, caller: Caller, req: SubmitRequest, session: dict[str, Any] | None,
+                             placement: Placement, starter: dict[str, Any] | None, *,
+                             root_job: str | None = None, started_by: str | None = None,
+                             budget_s: int | None = None, check_limits: bool = True) -> Receipt:
         now = self.now()
+        opened = placement.new_team_key is not None
         warnings: list[str] = []
         new_session: dict[str, Any] | None = None
         if session is not None:
@@ -517,6 +583,9 @@ class TeamJobEngine:
                     raise EngineError("invalid_argument", f"{key} differs from the session's {key}", field=key)
             if req.cwd is not None and self.check_cwd(req.cwd) != session["cwd"]:
                 raise EngineError("invalid_argument", "cwd differs from the session's cwd", field="cwd")
+            if is_team_dir(self.workspace_root, str(session["cwd"])) and not os.path.isdir(session["cwd"]):
+                # the team folder was removed after the team went idle: a follow-up gets an empty one again
+                await self.db(ensure_team_dir, str(self.workspace_root), os.path.basename(session["cwd"]))
         else:
             name = req.name
             if not name:
@@ -525,9 +594,15 @@ class TeamJobEngine:
                 raise EngineError("invalid_argument", "name must match ^[a-z0-9][a-z0-9-]{0,39}$", field="name")
             starter_cwd = await self._session_cwd(starter) if starter else None
             raw_cwd = req.cwd or starter_cwd
-            if not raw_cwd:
+            if not raw_cwd and caller.kind == "client" and placement.team_id is not None:
+                # the team keeps working where its client's newest session works: a named project folder,
+                # or its team folder
+                raw_cwd = await self.db(self.store.team_current_cwd, placement.team_id)
+            team_folder = not raw_cwd or (caller.kind == "client" and await self._own_team_dir(str(raw_cwd),
+                                                                                              placement))
+            if team_folder and (self.workspace_root is None or caller.kind != "client"):
                 raise EngineError("invalid_argument", "a new session needs cwd", field="cwd")
-            cwd = self.check_cwd(str(raw_cwd))
+            cwd = "" if team_folder else self.check_cwd(str(raw_cwd))
             if starter_cwd and not _under(cwd, starter_cwd):
                 raise EngineError("cwd_not_allowed", f"{raw_cwd} is outside the worker's cwd {starter_cwd}",
                                   cwd=str(raw_cwd), reason="outside the worker's cwd")
@@ -550,6 +625,13 @@ class TeamJobEngine:
                 raise EngineError("invalid_argument",
                                   f"effort must be one of {', '.join(efforts) or 'none for this model'}",
                                   field="effort", valid=efforts)
+            if team_folder:
+                # every check that can refuse the job is done: open the team now, so its label names the folder
+                if placement.team_id is None and placement.new_team_key is not None:
+                    team_id = await self.db(self.store.open_team, caller.principal, placement.new_team_key, now)
+                    placement = Placement(team_id)
+                assert placement.team_id is not None
+                cwd = await self._team_folder(placement.team_id)
             for other in await self.db(self.store.sessions_using_cwd, cwd, None):
                 warnings.append(f"session {other['name']} ({other['id']}) also works in {cwd}")
             new_session = {"id": f"ses_{secrets.token_hex(8)}", "principal": caller.principal, "name": name,
@@ -599,8 +681,7 @@ class TeamJobEngine:
                           target=job_id, detail={"label": label, "runtime": runtime})
         self.wake.set()
         return Receipt(job=job_id, session=session["id"], name=str(session["name"]), cwd=str(session["cwd"]),
-                       state="queued", label=label, team=team, team_opened=placement.new_team_key is not None,
-                       warnings=warnings)
+                       state="queued", label=label, team=team, team_opened=opened, warnings=warnings)
 
     async def _session_cwd(self, job: dict[str, Any] | None) -> str | None:
         if job is None:
@@ -1049,7 +1130,8 @@ class TeamJobEngine:
             instructions = worker_instructions(
                 "background" in runtime.capabilities, mcp is not None,
                 limits={k: self.limit(k) for k in TEAM_LIMITS}, label=await self.rules.job_label(job),
-                team=await self.rules.team_label(job.get("team_id")), runtimes=list(self.runtimes))
+                team=await self.rules.team_label(job.get("team_id")), runtimes=list(self.runtimes),
+                team_folder=is_team_dir(self.workspace_root, str(session["cwd"])))
             spec = JobSpec(job_id=job["id"], session_id=session["id"],
                            vendor_session_id=session.get("vendor_id") if "resume" in runtime.capabilities else None,
                            cwd=session["cwd"], text=job["text"], instructions=instructions, model=session["model"],
@@ -1221,6 +1303,7 @@ class TeamJobEngine:
                     last_cleanup = now
                     await self.db(self.store.cleanup, self.settings.results["ttl_s"],
                                   self.settings.results["audit_retention_days"])
+                    await self.clean_team_folders()
                 if getattr(self.settings, "daily_check", False):
                     await self._daily_checks(now)
                 stamp = iso(now)
@@ -1234,6 +1317,23 @@ class TeamJobEngine:
                 log.exception("maintenance failed")
             await asyncio.sleep(60)
 
+
+    async def clean_team_folders(self, *, team: str | None = None, force: bool = False,
+                                 dry_run: bool = False) -> list[CleanResult]:
+        """Remove the folders of teams idle for `[workspaces].idle_days` (see `gw_jobs.workspaces.clean`)."""
+        root = self.workspace_root
+        if root is None:
+            return []
+        idle_s = int(getattr(self.settings, "workspace_idle_s", 0))
+        async with self.workspace_lock:
+            results = await self.db(clean_workspaces, self.store, root, self.now(), idle_s, team=team,
+                                    force=force, dry_run=dry_run)
+        for result in results:
+            if result.removed:
+                log.info("removed the folder of idle team %s: %s", result.team, result.path)
+                await self.db(self.store.audit, correlation_id=secrets.token_hex(8), actor="gateway",
+                              action="workspace:clean", outcome="ok", target=result.team, detail=result.as_dict())
+        return results
 
     async def _daily_checks(self, now: float) -> None:
         """`[runtimes].daily_check`: check each enabled runtime whose last check is a day old or missing."""

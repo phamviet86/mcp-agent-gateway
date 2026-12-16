@@ -25,6 +25,7 @@ from gw_tooling.front import REV_NEW, REV_OLD, CallContext, text_result, tool_er
 from gw_tooling.tools import WAIT_DEFAULT_S, ToolDef, build_tools
 
 from mcp_gateway.clock import Clock
+from mcp_gateway.files import FileChannel
 from mcp_gateway.notifications import NOTIFY_STATES, codex_cli, codex_thread, queue_argv, queue_codex
 from mcp_gateway.settings import Settings
 
@@ -74,7 +75,8 @@ class ToolLayer:
         self.store = store
         self.engine = engine
         self.clock = clock
-        self.tools = build_tools(runtime_names)
+        self.files = FileChannel(settings, store, engine, clock)
+        self.tools = build_tools(runtime_names, files=settings.files_enabled)
         self.by_name = {t.name: t for t in self.tools}
         self.rate: dict[tuple[str, str], deque[float]] = {}
         self.roots: dict[str, str] = {}                # worker job id -> its chain's client job (audit rows)
@@ -153,7 +155,7 @@ class ToolLayer:
         if principal.kind == "worker":
             tools = [t for t in self.tools if t.worker]
         else:
-            tools = [t for t in self.tools if t.tool_set == principal.tool_set and t.scope in principal.scopes]
+            tools = [t for t in self.tools if t.tool_set in (principal.tool_set, "both") and t.scope in principal.scopes]
         return [t for t in tools if t.runtime is None or self.runtime_listed(t.runtime)]
 
     # ---- rate limit ---------------------------------------------------------------------------
@@ -195,7 +197,10 @@ class ToolLayer:
         except StoreBusy:
             outcome = "conflict"
             result = tool_error("conflict", "the database is busy; retry", reason="database busy")
-        detail: dict[str, Any] = {"arguments": args, "revision": ctx.revision}
+        logged = args
+        if isinstance(args.get("content"), str):       # never store a file's bytes in the audit table
+            logged = {**args, "content": f"<{len(args['content'])} base64 characters>"}
+        detail: dict[str, Any] = {"arguments": logged, "revision": ctx.revision}
         if ctx.cf_connecting_ip:
             detail["cf_connecting_ip"] = ctx.cf_connecting_ip
         target = args.get("session") or args.get("job")
@@ -357,7 +362,8 @@ class ToolLayer:
         self._note_catalog(catalog)
         runtimes = catalog["runtimes"]
         return {"runtimes": runtimes, "limits": catalog["limits"], "peers": catalog["peers"],
-                "allowed_roots": catalog["allowed_roots"], "revision": ctx.revision, "tasks": True,
+                "allowed_roots": catalog["allowed_roots"], "workspace_root": catalog.get("workspace_root"),
+                "revision": ctx.revision, "tasks": True,
                 "paused": catalog["paused"], "warnings": catalog["warnings"]}
 
     async def t_runtimes(self, ctx: CallContext, caller: Caller, args: dict[str, Any]) -> Any:
@@ -380,6 +386,17 @@ class ToolLayer:
 
     async def t_prune(self, ctx: CallContext, caller: Caller, args: dict[str, Any]) -> Any:
         return await self.engine.prune(caller, float(args.get("older_than", 24)))
+
+    # ---- the file channel (a project addition to contract 0602) --------------------------
+
+    async def t_upload(self, ctx: CallContext, caller: Caller, args: dict[str, Any]) -> Any:
+        return await self.files.upload(ctx, caller, args)
+
+    async def t_download(self, ctx: CallContext, caller: Caller, args: dict[str, Any]) -> Any:
+        return await self.files.download(ctx, caller, args)
+
+    async def t_files(self, ctx: CallContext, caller: Caller, args: dict[str, Any]) -> Any:
+        return await self.files.files(ctx, caller, args)
 
     # ---- JobListener: tasks and the Codex completion message ----------------------------------
 

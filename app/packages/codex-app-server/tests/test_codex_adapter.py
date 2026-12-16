@@ -330,3 +330,39 @@ def test_update_plan_and_mcp_plan(tmp_path, monkeypatch: pytest.MonkeyPatch) -> 
     plan = mcp_plan("/usr/local/bin/codex", job, ["gw2"])
     assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
     assert "gw2" in plan.detail or plan.detail == "user gateway entries off"
+
+
+CONFIGURED = frozenset({"agent-gateway", "gmail", "docs", "bad name"})
+
+
+@pytest.mark.parametrize("with_mcp", [True, False])
+def test_connectors_off_disables_apps_and_every_user_server(with_mcp: bool) -> None:
+    """Connectors off: `features.apps=false` and `enabled=false` on each configured server but the team entry."""
+    job = spec() if with_mcp else spec(mcp=None)
+    argv = server_argv("/usr/bin/codex", job, (), CONFIGURED, connectors=False)
+    overrides = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-c"]
+    assert "features.apps=false" in overrides
+    off = {o for o in overrides if o.endswith(".enabled=false")}
+    assert off == {f"mcp_servers.{n}.enabled=false" for n in ("agent-gateway", "gmail", "docs")}
+    assert any(o.startswith(f"mcp_servers.{TEAM_ENTRY}.url=") for o in overrides) is with_mcp
+    assert not any("bad name" in part for part in argv)
+
+
+def test_connectors_on_adds_no_override() -> None:
+    """Connectors on is the launch of before the key: only the gateway entries are off, no `features.apps`."""
+    on = server_argv("/usr/bin/codex", spec(), (), CONFIGURED, connectors=True)
+    assert "features.apps=false" not in on and "mcp_servers.gmail.enabled=false" not in on
+    assert on == server_argv("/usr/bin/codex", spec(), (), CONFIGURED)
+    assert "mcp_servers.agent-gateway.enabled=false" in on
+
+
+def test_connectors_follow_the_runtime_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
+    from gw_runtime_codex import mcp_plan
+
+    (tmp_path / "config.toml").write_text('[mcp_servers.gmail]\nurl = "https://x/mcp"\n')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert RuntimeConfig(cli="/x").connectors is False and CodexRuntime.connectors_enforced is True
+    off = CodexRuntime(RuntimeConfig(cli="/usr/bin/codex")).mcp_plan(spec(env={"GW_CAP_TOKEN": "t"}))
+    on = CodexRuntime(RuntimeConfig(cli="/usr/bin/codex", connectors=True)).mcp_plan(spec(env={"GW_CAP_TOKEN": "t"}))
+    assert "apps off" in off.detail and "user MCP servers off" in off.detail and "apps off" not in on.detail
+    assert mcp_plan("/usr/bin/codex", spec(), (), connectors=False).gateway_entries == (TEAM_ENTRY,)
