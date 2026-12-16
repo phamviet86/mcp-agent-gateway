@@ -62,15 +62,16 @@ def test_t0203_02_followup_mismatch(mcp_client: McpClient, workdir: Path, gatewa
 
 
 def test_t0203_03_cwd_rules(gateway_factory, workdir: Path, revision: str) -> None:
-    data_dir = WORK / f"gwdata-{secrets.token_hex(3)}"
-    gateway = gateway_factory(config={"data_dir": str(data_dir)})
+    # A data folder inside an allowed root is refused at start (T0903-25), so the data folder is always outside.
+    gateway = gateway_factory()
+    data_dir = gateway.data_dir
     with gateway.client(gateway.key(), revision) as client:
         res = assign(client, Path("relative/path"), "echo x")
         assert err(res)["code"] == "invalid_argument" and err(res)["field"] == "cwd"
         link = workdir / "etc-link"
         link.symlink_to("/etc")
         cases = [(workdir / "missing", "not a directory"), (Path("/tmp"), "outside allowed roots"),
-                 (link, "outside allowed roots"), (data_dir, "gateway directory")]
+                 (link, "outside allowed roots"), (data_dir, "outside allowed roots")]
         for path, reason in cases:
             res = assign(client, path, "echo x")
             assert err(res)["code"] == "cwd_not_allowed" and err(res)["reason"] == reason, (path, res)
@@ -586,7 +587,7 @@ def test_t0203_34_wait(gateway: Gateway, workdir: Path) -> None:
         peers = gateway.query("SELECT id FROM jobs WHERE started_by = ?", (lead["job"],))
         assert len(peers) == 1 and peers[0]["id"] in {r["job"] for r in res["finished"]}
         for args in ({}, {"jobs": [one["job"]], "team": "1.1"}, {"jobs": [one["job"]] * 9},
-                     {"jobs": [one["job"]], "timeout_s": 111}):
+                     {"jobs": [one["job"]], "timeout_s": 91}):
             assert err(client.call("wait", args))["code"] == "invalid_argument", args
 
 
@@ -977,7 +978,7 @@ async def test_t0203_47_daily_check_after_a_day(gateway_factory) -> None:  # typ
 
 # ---- team folders (project cases) ---------------------------------------------------------------------------
 
-MARKER = ".agent-gateway-team"
+MARKER = ".mcp-agent-gateway-team"
 
 
 def team_root(gw: Gateway) -> Path:

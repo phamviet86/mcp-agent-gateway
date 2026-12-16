@@ -30,11 +30,11 @@ CONFIRM_TIMEOUT_S = 10.0     # wait for the runtime's own stop before killing th
 TERM_GRACE_S = 10.0          # SIGTERM, then SIGKILL after this many seconds
 INTERRUPT_LIMIT_S = 25.0     # interrupt() returns within this time
 PROBE_TIMEOUT_S = 15.0
-CLIENT_KEY_VARS = ("AGENT_GATEWAY_API_KEY", "MCP_GATEWAY_API_KEY")   # 1.0.0 default, and a 0.5.0 install's
+CLIENT_KEY_VARS = ("MCP_AGENT_GATEWAY_API_KEY",)   # the variable `gw-admin connect codex` uses by default
 # Contract 0607 version 6, Process launch: the worker's own gateway entry, named so it never collides with an
-# entry the user added to a client; and the client entry names a user may hold (1.0.0 default, 0.5.0 default).
-TEAM_ENTRY = "agent-gateway-team"
-USER_GATEWAY_ENTRIES = ("agent-gateway", "gateway")
+# entry the user added to a client; and the client entry names a user may hold (the default, and a plain `gateway`).
+TEAM_ENTRY = "mcp-agent-gateway-team"
+USER_GATEWAY_ENTRIES = ("mcp-agent-gateway", "gateway")
 
 
 class ModelSpec(TypedDict):
@@ -341,8 +341,8 @@ def parse_questions(text: str) -> list[str] | None:
 def child_env(spec: JobSpec | None, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Service environment minus every `GW_*` variable and the client key variable, plus the job's own entries.
 
-    `AGENT_GATEWAY_API_KEY` is the variable `gw-admin connect codex` writes for the user's own Codex entry, and
-    `MCP_GATEWAY_API_KEY` the default of a 0.5.0 install on the same host; a worker must never hold a client key
+    `MCP_AGENT_GATEWAY_API_KEY` is the variable `gw-admin connect codex` writes for the user's own Codex entry;
+    a worker must never hold a client key
     (contract 0607 version 6, Process launch).
     """
     source = dict(os.environ if base is None else base)

@@ -1,4 +1,8 @@
-"""Configuration file of contract 0903: location, format, defaults, and validation (exit code 2 on error)."""
+"""Settings of contract 0903: where each folder lives, the file format, defaults, and validation (exit code 2).
+
+Layout (MCP service layout v2): `config.toml` in `$XDG_CONFIG_HOME/mcp-agent-gateway/` is config: `gw-admin setup`
+seeds it and the owner edits it. The data folder holds what only the gateway writes (database, hashed keys).
+"""
 
 from __future__ import annotations
 
@@ -31,7 +35,7 @@ RUNTIME_KEYS = {"enabled", "cli", "approvals", "connectors"}
 # [workspaces]: one shared folder per team under `root`, the cwd of a new session that names none, removed after
 # `idle_days` without activity (0 keeps it). The default root is a folder of the first allowed root.
 WORKSPACE_KEYS = {"enabled", "root", "idle_days"}
-WORKSPACE_DIR = "agent-gateway-workspaces"
+WORKSPACE_DIR = "mcp-agent-gateway-workspaces"
 DEFAULT_IDLE_DAYS = 7
 # [files]: the file channel (upload, download, files tools and the one-time URLs beside the MCP endpoint).
 FILES_KEYS = {"enabled", "max_upload_mb", "inline_max_kb", "ticket_ttl_s"}
@@ -44,8 +48,8 @@ RUNTIME_OWNED = "removed in 0.3.0; set sandbox and network access in each runtim
 # Stack decision 12 (2026-12-14): how each runtime CLI is launched and its permission requests answered.
 APPROVAL_MODES = ("cli", "auto")
 DEFAULT_APPROVALS = "auto"   # decision 13 (2026-12-14): workers run unattended unless a runtime says "cli"
-# Install identity of contract 0903 version 6: every 1.0.0 name differs from the 0.5.0 install on the same host.
-INSTALL_NAME = "agent-gateway"
+# The one name of the project (MCP service layout v2): folders, service unit, launchd label, MCP server name.
+INSTALL_NAME = "mcp-agent-gateway"
 DEFAULT_PORT = 8766
 # `listen_host`: the address the listener binds. Loopback by default; the Docker image binds all interfaces inside
 # the container and publishes the port on the host's 127.0.0.1 only (deployment/README.md, Docker install).
@@ -122,6 +126,7 @@ class Settings:
 
 
 def config_path() -> Path:
+    """`$GW_CONFIG`, else `$XDG_CONFIG_HOME/mcp-agent-gateway/config.toml` (default `~/.config/...`)."""
     if os.environ.get("GW_CONFIG"):
         return Path(os.environ["GW_CONFIG"])
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
@@ -131,6 +136,34 @@ def config_path() -> Path:
 def default_data_dir() -> Path:
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return Path(base) / INSTALL_NAME
+
+
+def state_dir() -> Path:
+    """File logs, when a service writes any (launchd on macOS): `$XDG_STATE_HOME/mcp-agent-gateway`."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / INSTALL_NAME
+
+
+def runtime_dir() -> Path:
+    """The virtual environment and the copied service templates: `~/.mcp-agent-gateway`."""
+    return Path.home() / f".{INSTALL_NAME}"
+
+
+def data_dir_of(raw: dict[str, Any]) -> Path:
+    """The data folder: `$GW_DATA_DIR`, else `data_dir` of the configuration, else the XDG default."""
+    value = os.environ.get("GW_DATA_DIR") or raw.get("data_dir", "")
+    key = "GW_DATA_DIR" if os.environ.get("GW_DATA_DIR") else "data_dir"
+    if not isinstance(value, str):
+        raise ConfigError(key, "must be a string")
+    if value and not os.path.isabs(value):
+        raise ConfigError(key, "must be an absolute path or empty")
+    return Path(value) if value else default_data_dir()
+
+
+def gateway_folders(data_dir: Path, config_dir: Path) -> list[tuple[str, str]]:
+    """The folders no allowed root may contain or lie in: data, configuration, runtime, and state."""
+    return [(label, os.path.realpath(folder)) for label, folder in
+            (("data", data_dir), ("configuration", config_dir), ("runtime", runtime_dir()), ("state", state_dir()))]
 
 
 def _int(value: Any, key: str, low: int, high: int | None = None) -> int:
@@ -167,8 +200,12 @@ def load_settings(path: Path | None = None) -> Settings:
     return parse_settings(raw, path)
 
 
-def check_roots(roots: list[str]) -> list[str]:
-    """Validate `allowed_roots` (also `gw-admin setup --root`); return the resolved folders."""
+def check_roots(roots: list[str], folders: list[tuple[str, str]] | None = None) -> list[str]:
+    """Validate `allowed_roots` (also `gw-admin setup --root`); return the resolved folders.
+
+    `folders` (see `gateway_folders`) may neither lie inside a root nor contain one, so the gateway's own
+    folders stay out of reach of the workers' working folders.
+    """
     if not roots:
         raise ConfigError("allowed_roots", "must list at least one folder")
     home = os.path.realpath(str(Path.home()))
@@ -181,6 +218,9 @@ def check_roots(roots: list[str]) -> list[str]:
             raise ConfigError("allowed_roots", f"{root} is not an existing directory")
         if real == "/" or real == home:
             raise ConfigError("allowed_roots", f"{root} may not be / or the home directory")
+        for label, folder in folders or []:
+            if _inside(real, folder) or _inside(folder, real):
+                raise ConfigError("allowed_roots", f"{root} overlaps the gateway's {label} folder {folder}")
         resolved.append(real)
     return resolved
 
@@ -212,13 +252,9 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     for origin in origins:
         if not ORIGIN.match(origin):
             raise ConfigError("allowed_origins", f"{origin} is not https://<host> or http://<host>[:port]")
-    resolved = check_roots(_strings(raw.get("allowed_roots", []), "allowed_roots"))
-    data_dir_value = raw.get("data_dir", "")
-    if not isinstance(data_dir_value, str):
-        raise ConfigError("data_dir", "must be a string")
-    if data_dir_value and not os.path.isabs(data_dir_value):
-        raise ConfigError("data_dir", "must be an absolute path or empty")
-    data_dir = Path(data_dir_value) if data_dir_value else default_data_dir()
+    data_dir = data_dir_of(raw)
+    resolved = check_roots(_strings(raw.get("allowed_roots", []), "allowed_roots"),
+                           gateway_folders(data_dir, path.parent))
     keepalive = _int(raw.get("keepalive_s", 15), "keepalive_s", 0, 25)
     notify_codex = raw.get("notify_codex", True)
     if not isinstance(notify_codex, bool):
@@ -312,7 +348,8 @@ def parse_workspaces(table: dict[str, Any], roots: list[str], data_dir: Path, co
     """Validate `[workspaces]`; return the resolved root (None when off) and the idle time in seconds.
 
     The root must lie strictly inside one allowed root, so a team folder passes the cwd rules and the cleanup
-    never scans an allowed root itself, and must not overlap the gateway's data or configuration folder.
+    never scans an allowed root itself, and must not be `/` or the home directory, nor overlap the gateway's runtime, configuration, data, or state folder
+    (a `secrets/` folder lies inside the configuration folder).
     """
     enabled = table.get("enabled", True)
     if not isinstance(enabled, bool):
@@ -328,9 +365,11 @@ def parse_workspaces(table: dict[str, Any], roots: list[str], data_dir: Path, co
     root = os.path.realpath(root_value or os.path.join(roots[0], WORKSPACE_DIR))
     if not any(_inside(root, r) and root != r for r in roots):
         raise ConfigError("workspaces.root", f"{root} must be a folder inside one of allowed_roots, not a root itself")
-    for gateway_dir in (os.path.realpath(data_dir), os.path.realpath(config_dir)):
+    if root == "/" or root == os.path.realpath(str(Path.home())):
+        raise ConfigError("workspaces.root", f"{root} may not be / or the home directory")
+    for label, gateway_dir in gateway_folders(data_dir, config_dir):   # runtime, config (and secrets/), data, state
         if _inside(root, gateway_dir) or _inside(gateway_dir, root):
-            raise ConfigError("workspaces.root", f"{root} overlaps the gateway's own folder {gateway_dir}")
+            raise ConfigError("workspaces.root", f"{root} overlaps the gateway's {label} folder {gateway_dir}")
     if os.path.exists(root) and not os.path.isdir(root):
         raise ConfigError("workspaces.root", f"{root} exists and is not a directory")
     return root, idle_days * 86400

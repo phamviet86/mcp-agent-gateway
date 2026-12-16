@@ -52,7 +52,7 @@ from gw_tooling.runtime_api import (
 )
 
 pytestmark = pytest.mark.unit
-MCP = McpServerEntry("agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
+MCP = McpServerEntry("mcp-agent-gateway-team", "http://127.0.0.1:8765/mcp", "GW_CAP_TOKEN")
 
 
 def spec(**kw) -> JobSpec:  # type: ignore[no-untyped-def]
@@ -90,12 +90,12 @@ def test_options_mapping() -> None:
     # decision 11: the user's own settings decide sandbox and approvals; the gateway forces none of them
     assert options.permission_mode is None and options.setting_sources is None and options.sandbox is None
     assert options.strict_mcp_config is True and options.session_id and options.resume is None
-    # live run 7 F2: the worker's own entry is agent-gateway-team, never a user entry name such as gateway
-    assert options.allowed_tools == ["mcp__agent-gateway-team"]
+    # live run 7 F2: the worker's own entry is mcp-agent-gateway-team, never a user entry name such as gateway
+    assert options.allowed_tools == ["mcp__mcp-agent-gateway-team"]
     assert options.system_prompt == {"type": "preset", "preset": "claude_code", "append": "Be brief."}
     assert options.mcp_servers == {}   # no config file given: no inline token either
     assert mcp_servers(spec(mcp=MCP, env={"GW_CAP_TOKEN": "gwc_00000000_x"})) == {
-        "agent-gateway-team": {"type": "http", "url": MCP.url, "headers": {"Authorization": "Bearer gwc_00000000_x"}}}
+        "mcp-agent-gateway-team": {"type": "http", "url": MCP.url, "headers": {"Authorization": "Bearer gwc_00000000_x"}}}
     resumed = build_options(spec(vendor_session_id="abc", model="opus"), "/tmp/claude")
     assert resumed.resume == "abc" and resumed.session_id is None and resumed.model == "opus"
     assert mcp_servers(spec(mcp=MCP)) == {}
@@ -367,7 +367,7 @@ def test_mcp_plan_is_strict() -> None:
 
     runtime = ClaudeRuntime(RuntimeConfig(cli="/usr/local/bin/claude"))
     plan = runtime.mcp_plan(spec(mcp=MCP, env={"GW_CAP_TOKEN": "t"}))
-    assert plan.gateway_entries == ("agent-gateway-team",) and plan.user_entries_off is True
+    assert plan.gateway_entries == ("mcp-agent-gateway-team",) and plan.user_entries_off is True
     assert runtime.mcp_plan(spec()).gateway_entries == ()
 
 
@@ -379,7 +379,7 @@ def test_connectors_off_sets_the_claude_ai_variable(with_mcp: bool) -> None:
     job = spec(mcp=MCP, env={"GW_CAP_TOKEN": "t"}) if with_mcp else spec()
     off = build_options(job, "/tmp/claude", connectors=False)
     assert off.env[CONNECTORS_VAR] == "false" and off.strict_mcp_config is True
-    assert off.allowed_tools == (["mcp__agent-gateway-team"] if with_mcp else [])
+    assert off.allowed_tools == (["mcp__mcp-agent-gateway-team"] if with_mcp else [])
     on = build_options(job, "/tmp/claude", connectors=True)
     assert CONNECTORS_VAR not in on.env and on.strict_mcp_config is True
     assert connector_env(False) == {CONNECTORS_VAR: "false"} and connector_env(True) == {}
@@ -394,7 +394,7 @@ def test_connectors_follow_the_runtime_config() -> None:
     assert ClaudeRuntime.connectors_enforced is True
     off = ClaudeRuntime(RuntimeConfig(cli="/usr/local/bin/claude")).mcp_plan(job)
     on = ClaudeRuntime(RuntimeConfig(cli="/usr/local/bin/claude", connectors=True)).mcp_plan(job)
-    assert off.gateway_entries == on.gateway_entries == ("agent-gateway-team",)
+    assert off.gateway_entries == on.gateway_entries == ("mcp-agent-gateway-team",)
     assert off.user_entries_off is True and on.user_entries_off is True
     assert "connectors off" in off.detail and "connectors on" in on.detail
     assert CONNECTORS_VAR == "ENABLE_CLAUDEAI_MCP_SERVERS"

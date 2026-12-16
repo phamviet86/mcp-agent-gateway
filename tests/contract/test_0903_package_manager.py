@@ -9,8 +9,6 @@ service manager and are skipped as not-tested-for-real. Case 17 is retired (ADR 
 from __future__ import annotations
 
 import configparser
-import hashlib
-import http.server
 import json
 import os
 import plistlib
@@ -21,7 +19,6 @@ import signal
 import socket
 import subprocess
 import sys
-import threading
 import time
 import tomllib
 from pathlib import Path
@@ -33,7 +30,7 @@ from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, PUBLIC, ROOT, 
 
 PROD_VENV = Path(os.environ.get("GW_PROD_VENV", "/opt/prod-venv"))
 TESTER_HOME = "/home/tester"
-PROJECT_DIR = f"{TESTER_HOME}/.agent-gateway"  # the install folder that holds .venv (contract 0903, Install identity)
+PROJECT_DIR = f"{TESTER_HOME}/.mcp-agent-gateway"  # the runtime folder that holds .venv (MCP service layout v2)
 KEY_SHAPED = re.compile(r"gwk_[0-9a-f]{8}_|gwc_[0-9a-f]{8}_|sk-[A-Za-z0-9]{16,}|[A-Za-z0-9+_-]{40,}")
 DEV_ONLY = ("pytest", "pytest-asyncio", "pytest-timeout", "mypy", "pglast", "gw-testkit")
 
@@ -201,8 +198,8 @@ def test_t0903_13_notify_codex_key(gateway_factory, tmp_path: Path) -> None:  # 
 
 @pytest.mark.unit
 def test_t0903_05_launchd_template() -> None:
-    plist = plistlib.loads(render("local.agent-gateway.plist.template").encode())
-    assert plist["Label"] == "local.agent-gateway"
+    plist = plistlib.loads(render("local.mcp-agent-gateway.plist.template").encode())
+    assert plist["Label"] == "local.mcp-agent-gateway"
     assert plist["RunAtLoad"] is True and plist["KeepAlive"] is True
     assert plist["ExitTimeOut"] > 30   # SIGTERM to SIGKILL wait above the gateway's 30-second shutdown
     env = plist["EnvironmentVariables"]
@@ -213,10 +210,10 @@ def test_t0903_05_launchd_template() -> None:
 
 @pytest.mark.unit
 def test_t0903_06_systemd_template(tmp_path: Path) -> None:
-    text = render("agent-gateway.service.template")
+    text = render("mcp-agent-gateway.service.template")
     analyze = shutil.which("systemd-analyze")  # absent from python:3.13-slim; the static parse always runs
     if analyze:
-        unit = tmp_path / "agent-gateway.service"
+        unit = tmp_path / "mcp-agent-gateway.service"
         unit.write_text(text)
         proc = subprocess.run([analyze, "verify", "--user", str(unit)], capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0, proc.stderr
@@ -233,7 +230,7 @@ def test_t0903_06_systemd_template(tmp_path: Path) -> None:
 
 @pytest.mark.unit
 def test_t0903_07_no_relative_paths_or_keys() -> None:
-    files = {"plist": render("local.agent-gateway.plist.template"), "unit": render("agent-gateway.service.template"),
+    files = {"plist": render("local.mcp-agent-gateway.plist.template"), "unit": render("mcp-agent-gateway.service.template"),
              "config": (APP_DIR / "config.example.toml").read_text()}
     for name, text in files.items():
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
@@ -332,10 +329,10 @@ def test_t0903_14_setup_first_run(tmp_path: Path) -> None:
         assert entry["enabled"] is True and entry["cli"] == str(tmp_path / "bin" / cli) and entry["approvals"] == "auto"
     check = subprocess.run([MCP_GATEWAY, "check"], env=env, capture_output=True, text=True, timeout=120)
     assert check.returncode == 0, check.stdout + check.stderr
-    rows = Store_rows(tmp_path / "xdg" / "agent-gateway", "SELECT outcome, detail FROM audit WHERE action = 'admin:setup'")
+    rows = Store_rows(tmp_path / "xdg" / "mcp-agent-gateway", "SELECT outcome, detail FROM audit WHERE action = 'admin:setup'")
     assert [r["outcome"] for r in rows] == ["ok"]
     assert set(rows[0]["detail"]["runtimes"]) == set(STAND_INS)
-    checks = Store_rows(tmp_path / "xdg" / "agent-gateway", "SELECT runtime, contract_state, cli_version FROM runtime_checks")
+    checks = Store_rows(tmp_path / "xdg" / "mcp-agent-gateway", "SELECT runtime, contract_state, cli_version FROM runtime_checks")
     assert {r["runtime"]: (r["contract_state"], r["cli_version"]) for r in checks} == {
         name: ("ok", "9.9.9") for name in STAND_INS}
     assert not [p for p in a.iterdir() if p.name.startswith("gw-setup-")]
@@ -406,12 +403,12 @@ def test_t0903_16_service_install_and_uninstall(gateway: Gateway, tmp_path: Path
     home = gateway.root / "home"
     uid = os.getuid()
     base = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "GW_INSTALL_DIR": str(APP_DIR)}
-    plist = home / "Library" / "LaunchAgents" / "local.agent-gateway.plist"
-    unit = home / ".config" / "systemd" / "user" / "agent-gateway.service"
+    plist = home / "Library" / "LaunchAgents" / "local.mcp-agent-gateway.plist"
+    unit = home / ".config" / "systemd" / "user" / "mcp-agent-gateway.service"
     code, out, errtext = gateway.admin("service", "install", env={**base, "GW_SERVICE_PLATFORM": "darwin"})
     assert code == 0, out + errtext
     parsed = plistlib.loads(plist.read_bytes())
-    assert parsed["Label"] == "local.agent-gateway" and parsed["ExitTimeOut"] > 30
+    assert parsed["Label"] == "local.mcp-agent-gateway" and parsed["ExitTimeOut"] > 30
     assert parsed["EnvironmentVariables"]["HOME"] == str(home)
     assert FAKE_AGENT.rsplit("/", 1)[0] in parsed["EnvironmentVariables"]["PATH"].split(":")
     assert ["launchctl", "bootstrap", f"gui/{uid}", str(plist)] in calls(log)
@@ -422,7 +419,7 @@ def test_t0903_16_service_install_and_uninstall(gateway: Gateway, tmp_path: Path
     parser.read_string(unit.read_text())
     assert parser["Service"]["ExecStart"].startswith(str(APP_DIR)) and parser["Service"]["KillMode"] == "control-group"
     linux = [c for c in calls(log) if c[0] == "systemctl"]
-    assert linux[-2:] == [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "agent-gateway"]]
+    assert linux[-2:] == [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "mcp-agent-gateway"]]
     gateway.stop()
     start = time.monotonic()
     code, out, errtext = gateway.admin("service", "install", env={**base, "GW_SERVICE_PLATFORM": "linux"})
@@ -432,8 +429,8 @@ def test_t0903_16_service_install_and_uninstall(gateway: Gateway, tmp_path: Path
             code, out, errtext = gateway.admin("service", "uninstall", env={**base, "GW_SERVICE_PLATFORM": platform})
             assert code == 0, out + errtext
         assert not path.exists()
-    assert ["launchctl", "bootout", f"gui/{uid}/local.agent-gateway"] in calls(log)
-    assert ["systemctl", "--user", "disable", "--now", "agent-gateway"] in calls(log)
+    assert ["launchctl", "bootout", f"gui/{uid}/local.mcp-agent-gateway"] in calls(log)
+    assert ["systemctl", "--user", "disable", "--now", "mcp-agent-gateway"] in calls(log)
     assert gateway.config_path.exists() and gateway.data_dir.exists()
 
 
@@ -468,55 +465,7 @@ def test_t0903_19_setup_and_service_live() -> None:
     """On the user's Mac: gw-admin setup, then service install with launchd; each signed-in runtime passes."""
 
 
-# ---- side by side with a 0.5.0 install (T0903-20, Install identity) --------------------------------------
-
-V050_MIGRATIONS = ["0001-init.sql", "0002-audit-append-only.sql", "0003-job-pgid-boot.sql",
-                   "0004-api-key-registration.sql", "0005-api-key-tool-set.sql"]
-
-
-def v050_fixture(home: Path) -> list[Path]:
-    """Every file of the 0.5.0 column of Install identity, with a 0.x database; returns the files."""
-    import sqlite3
-
-    files = {
-        home / "mcp-gateway" / "pyproject.toml": '[project]\nname = "mcp-gateway"\nversion = "0.5.0"\n',
-        home / ".config" / "mcp-gateway" / "config.toml": 'port = 8765\nallowed_roots = ["/work"]\n',
-        home / ".config" / "mcp-gateway" / "gateway-codex.env": "export MCP_GATEWAY_API_KEY=gwk_00000000_old\n",
-        home / "Library" / "LaunchAgents" / "local.mcp-gateway.plist": "<plist>local.mcp-gateway</plist>\n",
-        home / "Library" / "Logs" / "mcp-gateway.out.log": "0.5.0 out\n",
-        home / "Library" / "Logs" / "mcp-gateway.err.log": "0.5.0 err\n",
-        home / ".config" / "systemd" / "user" / "mcp-gateway.service": "[Unit]\nDescription=mcp-gateway 0.5.0\n",
-    }
-    for path, text in files.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    db_path = home / ".local" / "share" / "mcp-gateway" / "gateway.db"
-    db_path.parent.mkdir(parents=True)
-    db = sqlite3.connect(db_path)
-    db.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, "
-               "applied_at REAL NOT NULL)")
-    db.executemany("INSERT INTO schema_migrations VALUES (?, ?, ?)",
-                   [(n, name, 1_700_000_000.0 + n) for n, name in enumerate(V050_MIGRATIONS, 1)])
-    db.commit()
-    db.close()
-    return [*files, db_path]
-
-
-def digests(root: Path) -> dict[str, str]:
-    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(root.rglob("*")) if p.is_file()}
-
-
-class Old050Health(http.server.BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802 - http.server API
-        body = b'{"status": "ok", "version": "0.5.0"}'
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args: object) -> None:
-        return None
+# ---- install layout (T0903-20, MCP service layout v2) ---------------------------------------------------
 
 
 def healthy(port: int) -> bool:
@@ -528,85 +477,72 @@ def healthy(port: int) -> bool:
 
 @pytest.mark.integration
 @pytest.mark.timeout(600)
-def test_t0903_20_side_by_side_with_0_5_0(tmp_path: Path) -> None:
+def test_t0903_20_install_layout(tmp_path: Path) -> None:
     home = tmp_path / "home"
-    old_files = v050_fixture(home)
-    old_digests = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in old_files}
-    old_trees = {d: digests(home / d) for d in ("mcp-gateway", ".config/mcp-gateway", ".local/share/mcp-gateway")}
-    listener = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Old050Health)
-    threading.Thread(target=listener.serve_forever, daemon=True).start()
     log = launch_stand_ins(tmp_path / "service-bin")
     setup_bin = stand_ins(tmp_path / "setup-bin")
     claude, claude_log = fake_client(tmp_path / "client-claude", "claude")
     codex, codex_log = fake_client(tmp_path / "client-codex", "codex")
-    for folder, name in ((tmp_path / "client-claude", "claude"), (tmp_path / "client-codex", "codex")):
-        (folder / f"{name}-servers.json").write_text('["gateway"]')     # the 0.5.0 client entries
-    root = WORK / f"side-{tmp_path.name}" / "a"
+    root = WORK / f"layout-{tmp_path.name}" / "a"
     root.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GW_", "XDG_", "MCP_", "AGENT_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GW_", "XDG_", "MCP_", "AGENT_", "CODEX_"))}
     env.update({"HOME": str(home), "PATH": f"{setup_bin}:{tmp_path / 'service-bin'}:/usr/bin:/bin",
                 "GW_SETUP_ADAPTER": "gw_testkit.fake_runtime:FakeRuntime", "GW_INSTALL_DIR": str(APP_DIR),
                 "NO_PROXY": "*", "no_proxy": "*"})
+    config_dir = home / ".config" / "mcp-agent-gateway"
+    data_dir = home / ".local" / "share" / "mcp-agent-gateway"
     serve = None
     try:
         proc = gw_admin(env, "setup", "--root", str(root))
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        config = home / ".config" / "agent-gateway" / "config.toml"
-        assert config.is_file() and tomllib.loads(config.read_text()).get("port", 8766) == 8766
+        config = config_dir / "config.toml"      # seeded by setup, edited by the owner afterwards: config
+        assert config.is_file() and stat_mode(config) == 0o600 and stat_mode(config_dir) == 0o700
         serve_log = (tmp_path / "serve.log").open("wb")
         serve = subprocess.Popen([MCP_GATEWAY, "serve"], env=env, stdout=serve_log, stderr=serve_log)
         assert wait_for(lambda: healthy(8766), 30), (tmp_path / "serve.log").read_text()[-2000:]
-        assert healthy(8765)
-        data = home / ".local" / "share" / "agent-gateway" / "gateway.db"
-        assert data.is_file()
+        assert (data_dir / "gateway.db").is_file()
         uid = os.getuid()
         for platform in ("darwin", "linux"):
             proc = gw_admin({**env, "GW_SERVICE_PLATFORM": platform}, "service", "install", timeout=120)
             assert proc.returncode == 0, (platform, proc.stdout + proc.stderr)
-        plist = home / "Library" / "LaunchAgents" / "local.agent-gateway.plist"
-        unit = home / ".config" / "systemd" / "user" / "agent-gateway.service"
-        assert plistlib.loads(plist.read_bytes())["Label"] == "local.agent-gateway" and unit.is_file()
+        plist = home / "Library" / "LaunchAgents" / "local.mcp-agent-gateway.plist"
+        unit = home / ".config" / "systemd" / "user" / "mcp-agent-gateway.service"
+        parsed = plistlib.loads(plist.read_bytes())
+        logs = home / "Library" / "Logs"
+        assert parsed["Label"] == "local.mcp-agent-gateway" and unit.is_file()
+        assert parsed["StandardOutPath"] == str(logs / "mcp-agent-gateway.out.log")
+        assert parsed["StandardErrorPath"] == str(logs / "mcp-agent-gateway.err.log")
         assert ["launchctl", "bootstrap", f"gui/{uid}", str(plist)] in calls(log)
-        assert ["systemctl", "--user", "enable", "--now", "agent-gateway"] in calls(log)
+        assert ["systemctl", "--user", "enable", "--now", "mcp-agent-gateway"] in calls(log)
         proc = gw_admin(env, "connect", "claude-code", "--cli", str(claude))
         assert proc.returncode == 0, proc.stdout + proc.stderr
         proc = gw_admin(env, "connect", "codex", "--cli", str(codex))
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert [r["argv"][:3] for r in runs(claude_log)] == [["mcp", "get", "agent-gateway"],
+        assert [r["argv"][:3] for r in runs(claude_log)] == [["mcp", "get", "mcp-agent-gateway"],
                                                              ["mcp", "add-json", "--scope"]]
         (add,) = runs(codex_log)
-        assert add["argv"][:3] == ["mcp", "add", "agent-gateway"]
-        assert add["argv"][-2:] == ["--bearer-token-env-var", "AGENT_GATEWAY_API_KEY"]
+        assert add["argv"][:3] == ["mcp", "add", "mcp-agent-gateway"]
+        assert add["argv"][-2:] == ["--bearer-token-env-var", "MCP_AGENT_GATEWAY_API_KEY"]
         assert "127.0.0.1:8766" in json.dumps(add["argv"]) and "127.0.0.1:8766" in runs(claude_log)[1]["stdin"]
-        env_file = home / ".config" / "agent-gateway" / "agent-gateway-codex.env"
-        assert env_file.read_text().startswith("export AGENT_GATEWAY_API_KEY=gwk_")
+        # the layout's exception: a key the app writes for a client on the same host, in the config folder, mode 0600
+        env_file = config_dir / "mcp-agent-gateway-codex.env"
+        assert env_file.read_text().startswith("export MCP_AGENT_GATEWAY_API_KEY=gwk_") and stat_mode(env_file) == 0o600
         for folder, name in ((tmp_path / "client-claude", "claude"), (tmp_path / "client-codex", "codex")):
-            assert json.loads((folder / f"{name}-servers.json").read_text()) == ["agent-gateway", "gateway"]
+            assert json.loads((folder / f"{name}-servers.json").read_text()) == ["mcp-agent-gateway"]
         for platform in ("darwin", "linux"):
             proc = gw_admin({**env, "GW_SERVICE_PLATFORM": platform}, "service", "uninstall")
             assert proc.returncode == 0, (platform, proc.stdout + proc.stderr)
-        assert not plist.exists() and not unit.exists() and config.exists() and data.exists()
-        argvs = [c[1:] for c in calls(log)] + [r["argv"] for r in runs(claude_log) + runs(codex_log)]
-        for argv in argvs:
-            text = " ".join(argv)
-            assert "local.mcp-gateway" not in text and "mcp-gateway.service" not in text, argv
-            assert "gateway" not in argv and "mcp-gateway" not in argv, argv
-        assert healthy(8765)
+        assert not plist.exists() and not unit.exists() and (data_dir / "gateway.db").exists()
     finally:
         if serve is not None:
             serve.send_signal(signal.SIGTERM)
             serve.wait(40)
-        listener.shutdown()
-    for path, digest in old_digests.items():
-        assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == digest, path
-    for folder, tree in old_trees.items():
-        assert digests(home / folder) == tree, folder
 
 
 @pytest.mark.live
-def test_t0903_21_side_by_side_live() -> None:
-    """On the user's Mac with the 0.5.0 gateway running: install 1.0.0 beside it, connect both clients, and run
-    a job through each gateway; both launchd agents run and nothing under the 0.5.0 folders changes."""
+def test_t0903_21_install_layout_live() -> None:
+    """On the user's Mac and on a Linux host: install as in deployment/README.md, connect both clients, and run a
+    job; the unit or agent is named mcp-agent-gateway, and the four folders hold what the layout says."""
 
 
 # ---- version 7: gw-admin runtimes check and update (ADR 0024) ------------------------------------------------
@@ -749,13 +685,40 @@ def test_t0903_25_workspaces_config(gateway_factory) -> None:  # type: ignore[no
         ({"workspaces": {"root": "teams"}}, "workspaces.root"),
         ({"workspaces": {"root": "/tmp/gw-teams"}}, "workspaces.root"),
         ({"workspaces": {"root": str(WORK)}}, "workspaces.root"),
-        ({"data_dir": str(data_dir), "workspaces": {"root": str(data_dir / "teams")}}, "workspaces.root"),
+        # a data folder inside an allowed root is refused before the workspaces are looked at (work-area rules)
+        ({"data_dir": str(data_dir), "workspaces": {"root": str(data_dir / "teams")}}, "allowed_roots"),
         ({"workspaces": {"ttl": 3}}, "workspaces.ttl"),
     ]
     for change, key in cases:
         gw = gateway_factory(config=change, start=False)
         proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
         assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)
+    # work areas (MCP service layout v2): an allowed root may not equal, contain, or lie inside the runtime,
+    # configuration (with its secrets/), data, or state folder; $HOME and / are refused as roots
+    for label in ("data", "config", "runtime", "state", "parent", "inside-config"):
+        gw = gateway_factory(start=False)
+        home = gw.root / "home"
+        folder = {"data": gw.data_dir, "config": gw.config_dir, "runtime": home / ".mcp-agent-gateway",
+                  "state": home / ".local" / "state" / "mcp-agent-gateway", "parent": gw.root,
+                  "inside-config": gw.config_dir / "secrets"}[label]
+        folder.mkdir(parents=True, exist_ok=True)
+        gw.config["allowed_roots"] = [str(folder)]
+        gw.write_config()
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and "configuration error in allowed_roots" in proc.stderr, (label, proc.stderr)
+        assert "overlaps the gateway's" in proc.stderr or label == "parent", (label, proc.stderr)
+    for root in ("/", "$HOME"):
+        gw = gateway_factory(start=False)
+        gw.config["allowed_roots"] = [str(gw.root / "home") if root == "$HOME" else root]
+        gw.write_config()
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=gw.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 2 and "configuration error in allowed_roots" in proc.stderr, (root, proc.stderr)
+    from mcp_gateway.settings import ConfigError, parse_workspaces
+    for bad in ("/", str(Path.home())):   # defense in depth: parse_workspaces refuses them even inside a root list
+        with pytest.raises(ConfigError, match="workspaces.root"):
+            parse_workspaces({"root": bad}, [bad], Path("/data"), Path("/config"))
+    with pytest.raises(ConfigError, match="overlaps the gateway's runtime folder"):
+        parse_workspaces({"root": str(Path.home() / ".mcp-agent-gateway" / "w")}, [str(Path.home())], Path("/data"), Path("/config"))
 
 
 @pytest.mark.integration

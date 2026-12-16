@@ -50,7 +50,7 @@ PROBE_TTL_S = 60.0
 MODELS_TTL_S = 600.0
 INTERRUPT_WAIT_S = 25.0
 CONTROL_POLL_S = 2.0
-WAIT_MAX_S = 110
+WAIT_MAX_S = 90   # one call stays well under 100 s: proxies cap a request (MCP service layout v2)
 MAX_WAIT_JOBS = 8
 TRANSCRIPT_MAX = 200
 TEAM_LIMITS = ("peer_jobs_per_hour", "concurrent_per_team", "chain_budget_s")
@@ -62,7 +62,7 @@ CAP_TOKEN_VAR = "GW_CAP_TOKEN"
 CHECK_HOLD_S = 900.0
 DAILY_CHECK_S = 86400.0
 UPDATING = ("updating", "stopping")
-GATEWAY_ENTRY = TEAM_ENTRY   # "agent-gateway-team", the worker's own gateway entry (contract 0607 v6, Process launch)
+GATEWAY_ENTRY = TEAM_ENTRY   # "mcp-agent-gateway-team", the worker's own gateway entry (contract 0607 v6, Process launch)
 
 
 class RuntimeSetting(Protocol):
@@ -692,7 +692,7 @@ class TeamJobEngine:
     # ---- wait, status, stop, reply ------------------------------------------------------------
 
     async def wait(self, caller: Caller, *, jobs: list[str] | None = None, team: str | None = None,
-                   timeout_s: int = 100, mode: Literal["all", "any"] = "all") -> dict[str, Any]:
+                   timeout_s: int = 60, mode: Literal["all", "any"] = "all") -> dict[str, Any]:
         _exactly_one(jobs, team, ("jobs", "team"))
         if not isinstance(timeout_s, int) or isinstance(timeout_s, bool) or not 1 <= timeout_s <= WAIT_MAX_S:
             raise EngineError("invalid_argument", f"timeout_s must be 1 to {WAIT_MAX_S}", field="timeout_s")

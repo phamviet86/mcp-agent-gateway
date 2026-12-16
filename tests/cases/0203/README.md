@@ -24,7 +24,7 @@ Unless a case says otherwise:
 | --- | --- | --- | --- |
 | T0203-01 | `submit` a follow-up with `echo two` to a session whose job runs `wait` | The second job is `queued`; after `steer` with `release` both finish in creation order | simulated |
 | T0203-02 | A follow-up `submit` with a `runtime` or `cwd` that differs from the session | `invalid_argument` naming the field; no job created | simulated |
-| T0203-03 | `submit` with a relative `cwd`; a missing folder; a folder outside `allowed_roots`; a symlink under `/work` pointing to `/etc`; the gateway's data directory | `invalid_argument` for the relative path; `cwd_not_allowed` with reasons `not a directory`, `outside allowed roots`, `outside allowed roots`, `gateway directory` | real-local |
+| T0203-03 | `submit` with a relative `cwd`; a missing folder; a folder outside `allowed_roots`; a symlink under `/work` pointing to `/etc`; the gateway's data directory | `invalid_argument` for the relative path; `cwd_not_allowed` with reasons `not a directory`, `outside allowed roots`, `outside allowed roots`, `outside allowed roots` (the data folder is outside every root: a root that overlaps it is refused at start, `T0903-25`; the engine's `gateway directory` reason stays as a second guard) | real-local |
 | T0203-04 | Two new sessions with the same `cwd`, the first running `wait` | The second receipt is accepted and `warnings` names the first session | simulated |
 | T0203-05 | `submit` with `model: nope` | `invalid_argument` listing `fake-small` and `fake-large` | simulated |
 | T0203-06 | `steer` with `extra` on a session running `wait` | `{"method": "steer"}`; the transcript has `user_message` with `steered: true`; the answer contains `steered: extra` | simulated |

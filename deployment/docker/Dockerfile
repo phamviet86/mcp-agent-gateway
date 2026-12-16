@@ -1,21 +1,23 @@
 # Production image of mcp-agent-gateway for a Linux VPS: the gateway and the three runtime CLIs (claude, codex,
 # agy) in one image. Build it on the host that runs it; nothing goes to a registry:
 #
-#   docker compose -f deployment/docker/compose.yaml build
+#   docker compose build
 #
 # The build context is the repository root (it uses only app/ and deployment/docker/entrypoint.sh; see
-# Dockerfile.dockerignore). Logins, configuration, data, and work folders live in volumes (compose.yaml), the
-# programs in the image, so an update is a rebuild: the volumes keep every login.
+# Dockerfile.dockerignore). Logins, data, and work folders live in volumes (compose.yaml), the programs in the
+# image (the gateway in /app), so an update is a rebuild: the volumes keep every login. The image runs as uid 10001,
+# or as the owner's uid and gid (GW_UID, GW_GID, from .env) because the container writes a bind-mounted workspace.
 #
 # Build arguments (all optional):
 #   CLAUDE_CODE_VERSION, CODEX_VERSION  npm version or tag of the two npm CLIs (default: latest)
 #   NODE_VERSION                        Node.js version such as v24.1.0 (default: the current LTS release)
+#   GW_UID, GW_GID                      user and group of the container (default 10001; compose passes the owner's)
 #   HTTPS_PROXY, NO_PROXY               for a build behind a proxy
 # `agy` has no version option: its installer fetches the current release.
 
 FROM python:3.13-slim AS gateway
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore \
-    UV_PROJECT_ENVIRONMENT=/opt/agent-gateway/.venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+    UV_PROJECT_ENVIRONMENT=/app/.venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 # Optional extra CA certificates (*.crt) for a TLS-inspecting proxy; the default context holds none.
 RUN --mount=type=bind,from=extra-ca,target=/extra-ca \
     sh -c 'cp /extra-ca/*.crt /usr/local/share/ca-certificates/ 2>/dev/null; update-ca-certificates >/dev/null 2>&1 || true'
@@ -31,12 +33,14 @@ FROM python:3.13-slim
 ARG CLAUDE_CODE_VERSION=latest
 ARG CODEX_VERSION=latest
 ARG NODE_VERSION=
+ARG GW_UID=10001
+ARG GW_GID=10001
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN --mount=type=bind,from=extra-ca,target=/extra-ca \
     sh -c 'cp /extra-ca/*.crt /usr/local/share/ca-certificates/ 2>/dev/null; update-ca-certificates >/dev/null 2>&1 || true'
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
-# libatomic1: Node's official tarball needs it on the slim image. git and openssh-client: workers use them; nano: edit the configuration file.
+# libatomic1: Node's official tarball needs it on the slim image. git and openssh-client: workers use them.
 # apt runs over https when a proxy CA was added, because such a proxy refuses plain-HTTP apt.
 ARG HTTPS_PROXY
 ARG NO_PROXY
@@ -45,7 +49,7 @@ RUN if ls /usr/local/share/ca-certificates/*.crt >/dev/null 2>&1 && [ -f /etc/ap
         [ -z "$HTTPS_PROXY" ] || echo "Acquire::https::Proxy \"$HTTPS_PROXY\";" > /etc/apt/apt.conf.d/99proxy; \
     fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tar gzip xz-utils git openssh-client procps nano libatomic1 \
+    && apt-get install -y --no-install-recommends ca-certificates curl tar gzip xz-utils git openssh-client procps libatomic1 \
     && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99proxy
 
 # Node.js from nodejs.org: the given version, else the newest LTS release.
@@ -70,23 +74,31 @@ RUN mkdir -p /opt/agy && curl -fsSL https://antigravity.google/cli/install.sh | 
     && rm -rf /root/.gemini /root/.local /root/.cache \
     && /opt/agy/agy --version
 
-RUN useradd --create-home --uid 1000 --shell /bin/bash gw && mkdir -p /work && chown gw:gw /work
-COPY --from=gateway /opt/agent-gateway /opt/agent-gateway
+# uid 10001 (MCP service layout), or the owner's uid and gid for a container that writes a bind-mounted workspace.
+# /data (database, keys) and the home folder (CLI logins) are owned by it, so a new named volume at each path
+# starts with that owner. /work (workspace root) and /config are bind mounts from the host.
+RUN groupadd --gid "$GW_GID" gw && useradd --create-home --uid "$GW_UID" --gid "$GW_GID" --shell /bin/bash gw \
+    && mkdir -p /data /work /config && chown gw:gw /data /work /config
+COPY --from=gateway /app /app
 COPY deployment/docker/entrypoint.sh /usr/local/bin/gw-entrypoint
 RUN chmod 0755 /usr/local/bin/gw-entrypoint
 
 # SSH_CONNECTION is a placeholder: agy keeps its login in a file under ~/.gemini only when it sees an SSH session,
 # else it wants a keyring that the image lacks. It opens no connection. The updaters are off: a rebuild updates.
-ENV PATH=/opt/agent-gateway/.venv/bin:/opt/agy:${PATH} \
+ENV PATH=/app/.venv/bin:/opt/agy:${PATH} \
     HOME=/home/gw \
     SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22" \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
     DISABLE_AUTOUPDATER=1 \
     GW_IN_CONTAINER=1 \
+    GW_CONFIG=/config/config.toml \
+    GW_DATA_DIR=/data \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 USER gw
 WORKDIR /work
 EXPOSE 8766
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8766/healthz', headers={'Host': '127.0.0.1:8766'}), timeout=2)"]
 ENTRYPOINT ["gw-entrypoint"]
 CMD ["mcp-gateway", "serve"]

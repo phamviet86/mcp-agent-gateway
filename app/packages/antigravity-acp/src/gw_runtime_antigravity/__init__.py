@@ -6,7 +6,7 @@ Native launch: the adapter starts the configured `agy` CLI itself as `agy acp`, 
 `HttpMcpServer` whose `Authorization` header carries the capability token.
 
 MCP entries (contract 0607, Process launch): `session/new` carries only the job's own team entry,
-`agent-gateway-team`, or an empty `mcpServers` list. The Antigravity CLI reads MCP servers from the global
+`mcp-agent-gateway-team`, or an empty `mcpServers` list. The Antigravity CLI reads MCP servers from the global
 `~/.gemini/config/mcp_config.json`, the workspace `<workspace>/.agents/mcp_config.json`, and enabled plugins
 (https://antigravity.google/docs/mcp); that page does not say whether `agy acp` loads them in a session, so
 whether a gateway entry the user added there reaches a worker is unverified (live case T0607-31 records it).

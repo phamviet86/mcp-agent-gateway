@@ -1,5 +1,5 @@
 # Test image of mcp-agent-gateway (contract 0701). The gateway itself runs natively under launchd or systemd;
-# Docker runs only the tests. Build from the project root: the context holds app/ (with the vendored
+# Docker runs only the tests. The build context is the project root (compose.yaml here sets `context: ../..`): it holds app/ (with the vendored
 # packages in app/packages/) and tests/, so nothing outside this folder is needed.
 FROM python:3.13-slim
 

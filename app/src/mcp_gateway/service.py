@@ -1,11 +1,13 @@
-"""`gw-admin service install` and `gw-admin service uninstall` (contract 0903 version 6).
+"""`gw-admin service install` and `gw-admin service uninstall` (contract 0903, MCP service layout v2).
 
 `install` renders the launchd agent (macOS) or the systemd user unit (Linux) from the templates in the install
 folder's `service/`, writes it, loads it with `launchctl` or `systemctl --user`, and waits up to 15 seconds for
 `/healthz`. `uninstall` unloads and removes the service file and keeps the configuration file and `data_dir`.
 
 There is no `--tunnel`: 1.0.0 listens on 127.0.0.1 unless `listen_host` says otherwise, and reaching it from beyond the host is the host's job
-(ADR 0023). The names follow the install identity of contract 0903, so 1.0.0 runs beside a 0.5.0 install.
+(ADR 0023). Every name is `mcp-agent-gateway`: unit `mcp-agent-gateway.service`, launchd label
+`local.mcp-agent-gateway`. macOS logs go to `~/Library/Logs/mcp-agent-gateway.{out,err}.log` (rotate them with
+`newsyslog`, deployment/README.md); Linux logs are in journald. The gateway writes no file log of its own.
 
 Seams: `GW_INSTALL_DIR` names the install folder (default: the folder that holds the virtual environment), and
 `GW_SERVICE_PLATFORM` (`darwin` or `linux`) picks the branch (default: `sys.platform`).
@@ -26,10 +28,10 @@ from typing import Any, TextIO
 
 from mcp_gateway.settings import Settings
 
-LABEL = "local.agent-gateway"
-UNIT = "agent-gateway"
-PLIST_TEMPLATE = "local.agent-gateway.plist.template"
-UNIT_TEMPLATE = "agent-gateway.service.template"
+LABEL = "local.mcp-agent-gateway"
+UNIT = "mcp-agent-gateway"
+PLIST_TEMPLATE = "local.mcp-agent-gateway.plist.template"
+UNIT_TEMPLATE = "mcp-agent-gateway.service.template"
 HEALTH_WAIT_S = 15.0
 BASE_PATH = {"darwin": ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"],
              "linux": ["/usr/local/bin", "/usr/bin", "/bin"]}
@@ -61,7 +63,7 @@ def service_file(plat: str, home: Path) -> Path:
 
 def log_hint(plat: str, home: Path) -> str:
     if plat == "darwin":
-        return f"{home}/Library/Logs/agent-gateway.err.log"
+        return f"{home}/Library/Logs/mcp-agent-gateway.err.log"
     return f"journalctl --user -u {UNIT}"
 
 
@@ -172,7 +174,7 @@ def uninstall(out: TextIO) -> int:
     _unload(plat, os.getuid())
     if file.exists():
         file.unlink()
-        print(f"removed {file}; the configuration file and data_dir are kept", file=out)
+        print(f"removed {file}; the configuration and the data folder are kept", file=out)
         if plat == "linux":
             _run(["systemctl", "--user", "daemon-reload"])
     else:

@@ -24,8 +24,8 @@ PRODUCTION_RUNTIMES = ("claude", "codex", "antigravity")
 SIMPLE_TOOLS = ("wait", "status", "stop", "reply", "runtimes")   # `runtimes`: client keys only (ADR 0024)
 RUNTIME_TITLES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity",
                   "fake": "the fake test agent", "fake-bare": "the bare fake test agent"}
-WAIT_MAX_S = 110
-WAIT_DEFAULT_S = 100
+WAIT_MAX_S = 90   # one call stays well under 100 s: proxies cap a request (MCP service layout v2)
+WAIT_DEFAULT_S = 60
 
 
 def obj(properties: dict[str, Any] | None = None, required: list[str] | None = None) -> dict[str, Any]:
@@ -133,7 +133,7 @@ def simple_tools() -> list[ToolDef]:
     team = {"type": "string", "pattern": TEAM, "description": "Team label"}
     return [
         ToolDef("wait", "read", False, True, {"readOnlyHint": True},
-                "Block until jobs end, for up to timeout_s seconds (default 100, at most 110). Give jobs (1 to 8 "
+                "Block until jobs end, for up to timeout_s seconds (default 60, at most 90). Give jobs (1 to 8 "
                 "job handles) or team (a team label: every job of the team, including jobs that start while you "
                 "wait). mode all returns when every job is final, mode any when the first one is. Returns the "
                 "finished job records with their answers, the handles still running, and timed_out. Call it "

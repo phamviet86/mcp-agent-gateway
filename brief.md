@@ -15,7 +15,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
 
 - One API key is one client. One session of that client, such as one Claude Code conversation, is one team, labelled `<client>.<team>`, such as `1.2`. One runtime CLI session is one worker; its jobs are labelled `<team>/<job>`, such as `1.2/3`.
 - The client is the team leader. Its first call to a runtime tool opens a team; it passes `team` in every later call of the session.
-- Every job runs in the background. The client waits with `wait` (up to 110 seconds per call) or MCP tasks, or keeps working and calls `status` later.
+- Every job runs in the background. The client waits with `wait` (up to 90 seconds per call) or MCP tasks, or keeps working and calls `status` later.
 - Two levels:
   - Level 1: every job of a team, whether the client or a worker started it.
   - Level 2: a CLI's own native subagents (Claude `Agent`, Codex `collaboration.spawn_agent`, Antigravity `invoke_subagent`), which stay inside their job; the gateway neither counts nor manages them.
@@ -24,7 +24,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
   - `auto`, the default (stack ADR 0013): the gateway starts the CLI in its own unattended mode and sets no limit on the worker. Workers start in `cwd` and write and run commands anywhere the task needs. Only the user's own CLI deny rules stop an action.
   - `cli`: the CLI's configuration decides. When a CLI asks for approval at run time, the job ends `needs_input` with a question naming the action, and the client answers with `reply`.
 - The gateway listens on `127.0.0.1` only. Exposing it to other machines or to the claude.ai connector is the host's job: a tunnel or reverse proxy the host adds, outside this project.
-- Version 1.0.0 is a new, separate install beside any 0.5.0 gateway: its own folder `~/.agent-gateway`, port 8766, service names, database, and client entry `agent-gateway`. It never reads or changes the 0.5.0 install.
+- The install follows the MCP service layout v2: every name is `mcp-agent-gateway` (folders `~/.mcp-agent-gateway`, `~/.config/mcp-agent-gateway/`, `~/.local/share/mcp-agent-gateway/`, `~/.local/state/mcp-agent-gateway/`; service, Compose project and volumes, client entry, key variable `MCP_AGENT_GATEWAY_API_KEY`), port 8766. Config is what the operator edits (`gw-admin setup` seeds `config.toml`); what only the gateway writes, such as the hashed keys and the database, is data. Run the native install or the Docker install on a host, never both.
 
 ## Users
 
@@ -41,7 +41,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
 | Wait for, follow, and collect work | `wait`, `status` |
 | Control running work and answer questions | `stop`, `reply` |
 | See each runtime's version, login, contract state, and models | `runtimes` (client keys only) |
-| Let workers start peers of another runtime in their team, within team limits | The 7 worker tools from the MCP server `agent-gateway-team`; worker instructions |
+| Let workers start peers of another runtime in their team, within team limits | The 7 worker tools from the MCP server `mcp-agent-gateway-team`; worker instructions |
 | Use the 12 tools of earlier versions | `--tools full` keys: `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers` |
 | Choose approvals per runtime | `approvals = "auto"` (default) or `"cli"` in each `[runtimes.<name>]` table |
 | Set up the host and the service | `gw-admin setup --root <folder>`, `gw-admin service install`, `service uninstall` |
@@ -49,7 +49,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
 | Manage the runtime CLIs | `gw-admin runtimes check`, `gw-admin runtimes update`; the automatic contract check before the first job on a new CLI version; `[runtimes].daily_check` |
 | Tell a local Codex lead that its job ended | `codex queue` after `done`, `needs_input`, or `failed`; `notify_codex` |
 | Operate the gateway on its host | `mcp-gateway check`, `gw-admin key`, `pause`, `resume`, `status`, `principal` |
-| Build, test, and release from this folder alone | `docker compose` test harness, GitHub Actions `test.yml` and `release.yml` |
+| Build, test, and release from this folder alone | `docker compose` test harness (`tests/docker/`), GitHub Actions `test.yml` and `release.yml` |
 
 ## Acceptance criteria
 
@@ -68,12 +68,12 @@ Each criterion lists the test ids that check it. The `T` ids are rows of the cop
 11. The gateway forces no sandbox or network setting on a CLI. Under `approvals = "cli"`, a permission request ends the job `needs_input` with a question that names the action. Under `approvals = "auto"`, each allowed request is recorded as a `permission` event and audit row with `allow`. Covered by `T0607-23`, `T0607-24`, `T0607-26`, `T0903-11`, `T0903-12`, and live case `T0607-25`.
 12. On a runtime with the `background` capability, a job stays `running` until its worker's background work ends; `interrupt` stops that work first. Covered by `T0607-26` to `T0607-28` and live case `T0607-29`.
 13. A top-level job from an interactive Codex session over `127.0.0.1` gets one `codex queue` message in that thread when it ends `done`, `needs_input`, or `failed`, and none in the other cases. Covered by the 0602 completion-message cases, `T0903-13`, and live case `T0602-70`.
-14. `gw-admin setup --root <folder>` finds each CLI, checks its login, runs the contract check, writes the configuration file with mode `0600`, and records each check. Covered by `T0903-14`, `T0903-15`, and live case `T0903-19`.
-15. `gw-admin service install` writes and loads the launchd agent `local.agent-gateway` or the systemd user unit `agent-gateway.service` and waits for `/healthz`; 1.0.0 creates nothing under the 0.5.0 install identity. Covered by the 0903 service cases, `T0903-20`, and live cases `T0903-09`, `T0903-10`, and `T0903-21`.
-16. `gw-admin connect claude-code` and `connect codex` create a key and add the server `agent-gateway` with the client's own add command; the key never appears on a command line, standard output, standard error, or a log; a failed client command revokes the key; `--dry-run` changes nothing; connecting the same client and server name again revokes the earlier key; `connect claude-code` refuses to run inside a Claude Code session; `connect claude-ai` refuses an `http`, `127.0.0.1`, or `localhost` URL; `gw-admin register` exits 2 and names `connect`. Covered by `T0401-19` to `T0401-25` and `T0401-27` to `T0401-30` (`T0401-23` live), and `T0401-32` (live, with a front proxy the host provides).
+14. `gw-admin setup --root <folder>` finds each CLI, checks its login, runs the contract check, writes `config.toml` with mode `0600` in the configuration folder, and records each check. Covered by `T0903-14`, `T0903-15`, and live case `T0903-19`.
+15. `gw-admin service install` writes and loads the launchd agent `local.mcp-agent-gateway` or the systemd user unit `mcp-agent-gateway.service` and waits for `/healthz`. Covered by the 0903 service cases, `T0903-20` (the install layout), and live cases `T0903-09`, `T0903-10`, and `T0903-21`.
+16. `gw-admin connect claude-code` and `connect codex` create a key and add the server `mcp-agent-gateway` with the client's own add command; the key never appears on a command line, standard output, standard error, or a log; a failed client command revokes the key; `--dry-run` changes nothing; connecting the same client and server name again revokes the earlier key; `connect claude-code` refuses to run inside a Claude Code session; `connect claude-ai` refuses an `http`, `127.0.0.1`, or `localhost` URL; `gw-admin register` exits 2 and names `connect`. Covered by `T0401-19` to `T0401-25` and `T0401-27` to `T0401-30` (`T0401-23` live), and `T0401-32` (live, with a front proxy the host provides).
 17. Before the first job on a new CLI version, the gateway runs the runtime's contract check once and refuses its jobs while the check fails; `gw-admin runtimes check` and `gw-admin runtimes update` check and update the CLIs, drain running jobs first, and refuse to run as root; the `runtimes` tool shows each runtime's contract state. Covered by `T0203-43` to `T0203-47`, `T0301-21` to `T0301-23`, `T0607-34` to `T0607-36`, `T0903-22` to `T0903-24`, and live case `T0607-37` (passed in the blueprint's live run 9).
-18. The project builds and tests from its own folder with nothing outside it: `docker compose build` from the project root runs `uv sync --locked` for the production and the dev environment, and every `real-local` and `simulated` case has exactly one passing test. Covered by `T0903-01`, `T0903-02`, `T0701-01`, `T0701-02`, and the `suite` job of `.github/workflows/test.yml`.
-19. Each vendored package under `app/packages/` passes its own unit tests. Covered by `docker compose run --rm packages` and the `packages` step of `.github/workflows/test.yml`.
+18. The project builds and tests from its own folder with nothing outside it: `docker compose -f tests/docker/compose.yaml build` from the project root runs `uv sync --locked` for the production and the dev environment, and every `real-local` and `simulated` case has exactly one passing test. Covered by `T0903-01`, `T0903-02`, `T0701-01`, `T0701-02`, and the `suite` job of `.github/workflows/test.yml`.
+19. Each vendored package under `app/packages/` passes its own unit tests. Covered by `docker compose -f tests/docker/compose.yaml run --rm packages` and the `packages` step of `.github/workflows/test.yml`.
 20. A pushed tag `v<version>` builds the sdist and wheel of `mcp-gateway` and of each vendored package and attaches them to the GitHub release of that tag. Covered by `.github/workflows/release.yml`; the GitHub half runs at the first tag.
 21. A client with no shared disk (web, mobile, desktop, or CLI on another host) sends input files to a team's current folder and fetches the workers' outputs with the tools `upload`, `download`, and `files`: small files inline as base64, large files through one-time URLs `<endpoint>/files/<token>` (HTTP `PUT` and `GET`, and a browser upload page). A ticket works once and expires; paths stay inside the folder; `[files]` sets the limits. Covered by `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`.
 
@@ -82,5 +82,4 @@ Each criterion lists the test ids that check it. The `T` ids are rows of the cop
 - Git operations, file transfer between hosts other than the file channel below, CI for the user's own repositories, and worktrees.
 - A stdio face, OAuth, and a gateway in a container on the real host (the CLIs' logins stay native).
 - A tunnel, reverse proxy, or firewall rule: exposing the gateway beyond the host is the host's job.
-- Changing or retiring the 0.5.0 install.
 - Publishing the packages to PyPI.

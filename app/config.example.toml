@@ -1,13 +1,14 @@
-# agent-gateway 1.0.0 configuration (contract 0903, Install identity). Copy to $GW_CONFIG,
-# $XDG_CONFIG_HOME/agent-gateway/config.toml, or ~/.config/agent-gateway/config.toml and fill in the paths.
-# This file holds no secret. A 0.5.0 install keeps its own ~/.config/mcp-gateway/config.toml and port 8765.
+# mcp-agent-gateway configuration (contract 0903, MCP service layout v2). `gw-admin setup` seeds this file; after that it is yours. Copy it to
+# $GW_CONFIG, $XDG_CONFIG_HOME/mcp-agent-gateway/config.toml, or ~/.config/mcp-agent-gateway/config.toml (folder
+# mode 0700, file mode 0600; Docker: config/config.toml of the clone) and edit it by hand. `gw-admin setup` writes
+# allowed_roots and the [runtimes.*] tables and keeps every other key. This file holds no secret.
 port = 8766                          # listener port
 listen_host = "127.0.0.1"            # bind address: 127.0.0.1 (default), ::1, 0.0.0.0, or ::; only the Docker image sets 0.0.0.0
 public_hostname = ""                 # Host that a front proxy on the host sends; empty when none
 public_path = ""                     # second endpoint path beside /mcp, such as "/agents"; empty when none
 allowed_origins = []                 # a present Origin must be listed; absent Origin passes
-allowed_roots = ["/Users/me/code"]   # cwd must lie under one of these; keep this file's folder and data_dir outside them
-data_dir = ""                        # empty: $XDG_DATA_HOME/agent-gateway or ~/.local/share/agent-gateway
+allowed_roots = ["/Users/me/code"]   # cwd must lie under one of these; keep the runtime, config, data, and state folders outside them
+data_dir = ""                        # empty: $GW_DATA_DIR, else $XDG_DATA_HOME/mcp-agent-gateway or ~/.local/share/mcp-agent-gateway
 keepalive_s = 15                     # SSE comment interval; 0 only for check C1
 # notify_codex (decision 16): when an interactive Codex session assigns a top-level job over 127.0.0.1,
 # run "<[runtimes.codex].cli> queue --thread <id> --message ..." once after the job is done, needs_input, or
@@ -15,16 +16,16 @@ keepalive_s = 15                     # SSE comment interval; 0 only for check C1
 notify_codex = true
 
 
-# gw-admin setup --root <folder> writes allowed_roots and the [runtimes.*] tables after a smoke run of each
-# runtime, keeping every other value. There is no [public] table: `gw-admin connect claude-ai --url <https URL>`
+# gw-admin setup --root <folder> writes allowed_roots and the [runtimes.*] tables to this file
+# after a smoke run of each runtime, keeping every other value. There is no [public] table: `gw-admin connect claude-ai --url <https URL>`
 # takes the public address that the host's own tunnel or reverse proxy provides.
 
 # Team folders: a new session without cwd works in <root>/<team label>, shared by the team's workers. The hourly
 # cleanup deletes a folder idle_days after the team's last activity (0: never). root defaults to
-# <first allowed root>/agent-gateway-workspaces and must lie inside an allowed root.
+# <first allowed root>/mcp-agent-gateway-workspaces and must lie inside an allowed root.
 [workspaces]
 enabled = true
-# root = "/Users/me/code/agent-gateway-workspaces"
+# root = "/Users/me/code/mcp-agent-gateway-workspaces"
 idle_days = 7
 
 # File channel: the tools upload, download, and files, and one-time URLs <endpoint>/files/<token>, move files between
@@ -39,8 +40,7 @@ ticket_ttl_s = 300                   # 10 to 3600; how long a ticket URL stays v
 enabled = true                       # false: no worker gets a capability token or gateway tools
 
 # Team limits (contract 0203, Team limits). A team is one client session; peers are jobs that its workers
-# start through the gateway, one level deep. The 0.5.0 keys depth, fanout, concurrent_per_root, and
-# root_budget_s are ignored with a warning.
+# start through the gateway, one level deep.
 [limits]
 peer_jobs_per_hour = 12              # peer jobs per team in a rolling hour; client jobs do not count
 concurrent_per_team = 8              # queued and running jobs per team, client jobs included

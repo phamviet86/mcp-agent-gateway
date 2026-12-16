@@ -296,13 +296,13 @@ class ToolLayer:
                     "answer.")
         if principal.kind == "worker":
             return (f"The peer job runs in the background in your team {team}. Call wait(jobs: [job]) to block for "
-                    "up to 110 s, or keep working and call status(job) later.")
+                    "up to 90 s, or keep working and call status(job) later.")
         if principal.tool_set == "full":
             return (f"The job runs in the background in team {team}. Keep working and call {read} later for its "
                     "answer.")
         lead = f"Pass team: \"{team}\" in every later call of this session. " if opened else ""
         return (f"The job runs in the background in team {team}. {lead}Call wait(jobs: [job]) to block for up to "
-                "110 s, or keep working and call status(job) later.")
+                "90 s, or keep working and call status(job) later.")
 
     def _notify_thread(self, ctx: CallContext) -> str | None:
         """The Codex thread to message when this client job ends, or None (contract 0602, Codex message)."""

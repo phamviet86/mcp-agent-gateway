@@ -29,20 +29,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check the install compose file
+        # compose.yaml at the root is the Docker install; the harness is tests/docker/compose.yaml.
+        run: docker compose config --quiet
+
       - name: Build the test image
-        run: docker compose build
+        run: docker compose -f tests/docker/compose.yaml build
 
       - name: packages
-        run: docker compose run --rm packages
+        run: docker compose -f tests/docker/compose.yaml run --rm packages
 
       - name: Start the shared gateway
-        run: docker compose up -d --wait gateway
+        run: docker compose -f tests/docker/compose.yaml up -d --wait gateway
 
       - name: Contract suite
         # The tests container runs as uid 1000 and writes out/junit.xml.
         run: |
           mkdir -p out && chmod 777 out
-          docker compose run --rm tests
+          docker compose -f tests/docker/compose.yaml run --rm tests
 
       - name: Make the JUnit report readable
         # The tests container (uid 1000, umask 077) writes out/junit.xml with mode 0600, which the
@@ -60,4 +64,4 @@ jobs:
 
       - name: Stop the harness
         if: always()
-        run: docker compose down -v
+        run: docker compose -f tests/docker/compose.yaml down -v

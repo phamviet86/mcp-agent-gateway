@@ -18,7 +18,7 @@ from conftest import PUBLIC, Gateway, err, run, token_of
 from gw_testkit.mcp import McpClient, RpcError
 
 DEFAULT_MARKER = "integration"  # added by conftest to every test without its own level marker
-MARKER = ".agent-gateway-team"
+MARKER = ".mcp-agent-gateway-team"
 TICKET_URL = re.compile(r"^https?://[^/]+(/[a-z]+)/files/([A-Za-z0-9_-]{43})$")
 
 

@@ -12,11 +12,11 @@ Every module of position `0701` passes these cases before it `fits` this stack. 
 
 | Id | Checks | Pass condition | Level |
 | --- | --- | --- | --- |
-| T0701-01 | `docker compose run --rm tests pytest --collect-only -q -m "unit or integration"` | Exit 0 | real-local |
+| T0701-01 | `docker compose -f tests/docker/compose.yaml run --rm tests pytest --collect-only -q -m "unit or integration"` | Exit 0 | real-local |
 | T0701-02 | `check_case_ids.py` parses every `system-design/contract-tests/*/README.md` table and compares case ids with collected test names | Every `real-local` or `simulated` case has exactly one test named after it; no test lacks a case | real-local |
 | T0701-03 | Check the markers of every collected test | Each test has exactly one of `unit`, `integration`, `live` | real-local |
 | T0701-04 | Run the deliberately failing sample in `tests/harness_samples/` alone | Exit code 1; `/out/junit.xml` lists the failure | real-local |
 | T0701-05 | Run a sample test that records the revision the `mcp_client` fixture gave it | It runs twice, once per revision `2026-07-28` and `2025-11-25`, both over `http://127.0.0.1:<port>/mcp` | real-local |
-| T0701-06 | `docker compose up -d gateway`, wait for health, then read the listening sockets from the `tests` container | The health check passes; the gateway listens only on `127.0.0.1`; the `tests` container reaches it there | real-local |
+| T0701-06 | `docker compose -f tests/docker/compose.yaml up -d gateway`, wait for health, then read the listening sockets from the `tests` container | The health check passes; the gateway listens only on `127.0.0.1`; the `tests` container reaches it there | real-local |
 | T0701-07 | `pytest -m live` without `LIVE_RUNTIME` | Every test skipped with reason `not-tested-for-real` | real-local |
 | T0701-08 | After a full run, inspect the host and the repository | No virtual environment, package install, or test output in the repository; all output under `~/Dev/0705-mcp-agent-gateway-py-bp-01` | real-local |

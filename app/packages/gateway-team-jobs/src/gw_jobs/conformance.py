@@ -10,7 +10,7 @@ and stops at the first step that fails:
    model's efforts; an adapter whose `models_source` is `fallback` fails, because the CLI sent no list.
 4. `smoke`: one smoke run with the default model (`gw_jobs.smoke`), which also proves the result parses.
 5. `interrupt`: a turn that sleeps, interrupted after one second; the process group is gone afterwards.
-6. `isolation`: `mcp_plan()` gives the worker only `agent-gateway-team` with a gateway entry and nothing without
+6. `isolation`: `mcp_plan()` gives the worker only `mcp-agent-gateway-team` with a gateway entry and nothing without
    one, and no gateway entry of the user's own CLI configuration stays on (None, unverified, passes).
 """
 

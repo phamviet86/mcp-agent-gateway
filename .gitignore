@@ -16,3 +16,6 @@ extra-ca/
 *.db
 *.db-wal
 *.db-shm
+.env
+config/*
+!config/.gitkeep

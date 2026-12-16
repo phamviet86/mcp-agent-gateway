@@ -31,7 +31,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 | `download`, `files` | both | `read` | no | no |
 | `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers` | `full` | see [Full tool set](#full-tool-set) | no | the writing tools |
 
-- A client key with three runtimes enabled sees 11 tools: the 8 above and the three file tools, which both tool sets share (a `full` key sees the 12 tools of 0.5.0 and the file tools). A worker always has the `simple` set without `runtimes` and without the file tools: 7 tools from the MCP server `agent-gateway-team`.
+- A client key with three runtimes enabled sees 11 tools: the 8 above and the three file tools, which both tool sets share (a `full` key sees the 12 tools of 0.5.0 and the file tools). A worker always has the `simple` set without `runtimes` and without the file tools: 7 tools from the MCP server `mcp-agent-gateway-team`.
 - With `[files].enabled = false` the file tools are not listed.
 - A runtime tool is named after its `[runtimes.<name>]` table. A disabled runtime's tool is hidden from `tools/list`; a direct call answers `disabled_runtime`.
 - `tools/list` is built per request from the caller's key, so a key or runtime change shows on the client's next `tools/list`.
@@ -98,7 +98,7 @@ Receipt, when the client did not request an MCP task:
 {"job": "job_81c0a1b2c3d4e5f6", "session": "ses_1f2e3d4c5b6a7980", "name": "fix-login",
  "cwd": "/home/me/code/app", "state": "queued", "warnings": [],
  "label": "1.1/1", "team": "1.1",
- "next": "The job runs in the background in team 1.1. Pass team: \"1.1\" in every later call of this session. Call wait(jobs: [job]) to block for up to 110 s, or keep working and call status(job) later."}
+ "next": "The job runs in the background in team 1.1. Pass team: \"1.1\" in every later call of this session. Call wait(jobs: [job]) to block for up to 90 s, or keep working and call status(job) later."}
 ```
 
 - From an interactive Codex session on the gateway host, with `notify_codex = true`, the receipt adds `notification` and `next` says to wait for that message or poll ([usage.md](usage.md#codex-completion-messages)).
@@ -117,13 +117,13 @@ Receipt, when the client did not request an MCP task:
 
 ## wait
 
-Block until jobs end, for up to 110 seconds.
+Block until jobs end, for up to 90 seconds.
 
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
 | `jobs` | array of strings | none | 1 to 8 job ids |
 | `team` | string | none | Wait for every job of the team, including jobs that start while waiting |
-| `timeout_s` | integer | `100` | 1 to 110 |
+| `timeout_s` | integer | `60` | 1 to 90 |
 | `mode` | string | `"all"` | `"all"` returns when every job is final; `"any"` when one is |
 
 - Give exactly one of `jobs` or `team`, else `invalid_argument`.
@@ -214,7 +214,7 @@ Rules for every path argument: relative to the folder, `/` separators, no `..` s
 | `download` | `read` | `team` and `path` (required), `inline` (default `false`) | `{"path", "size", "digest", "url", "expiresAt"}`; with `inline: true` and a file of at most `inline_max_kb`, `{"path", "size", "digest", "content"}` (base64) and no `url` |
 | `files` | `read` | `team` (required), `path` (a subfolder; default the folder itself) | `{"folder", "entries": [{"path", "size", "modified", "type"}], "truncated"}`: one level, sorted by name, at most 500 entries; `type` is `file`, `dir`, or `link`; `path` is relative to the folder |
 
-- `digest` is `sha256:<hex>`; `expiresAt` is ISO 8601 UTC. The marker file `.agent-gateway-team` is never listed and never written.
+- `digest` is `sha256:<hex>`; `expiresAt` is ISO 8601 UTC. The marker file `.mcp-agent-gateway-team` is never listed and never written.
 - `upload` writes to a temporary file in the target folder and renames it, creates missing subfolders, and refuses to replace a file unless `overwrite` is `true` (`conflict`, `reason: "exists"`). It never writes through a symlink or onto a folder. With a ticket, the refusal comes when the ticket is issued and again when the bytes arrive.
 - `content` over `inline_max_kb` is `invalid_argument` with `field: "content"`: omit it to get a ticket.
 - The URL starts with `https://<public_hostname>` (and `public_path`, else `/mcp`) when the call came through the public host, and with `http://127.0.0.1:<port>/mcp` when it came over loopback.
