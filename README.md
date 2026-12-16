@@ -8,9 +8,25 @@ An MCP server for one person that lets Claude Code, Codex, or any MCP client ope
 - Each client session is a team; a worker can start a peer of another runtime in its team through the gateway, within team limits.
 - The gateway checks each CLI against its contract before the first job on a new version; `gw-admin runtimes update` updates the CLIs safely.
 - One command each to set up the host (`gw-admin setup`), install the service (`gw-admin service install`), and connect Claude Code or Codex (`gw-admin connect`).
-- Streamable HTTP on `127.0.0.1:8766/mcp` only, with a gateway-issued API key on every request. Version 1.0.0 installs beside a 0.5.0 gateway and leaves it untouched.
+- Streamable HTTP on `127.0.0.1:8766/mcp` only (in Docker, published on the host's `127.0.0.1` only), with a gateway-issued API key on every request. Version 1.0.0 installs beside a 0.5.0 gateway and leaves it untouched.
+
+## Two ways to install
+
+- Native: install the gateway with uv into `~/.agent-gateway` on a Mac or a Linux machine, install and sign in to the `claude`, `codex`, and `agy` CLIs yourself, then run `gw-admin setup` ([Install](#install) below).
+- Docker, for a Linux VPS: build one image on the host from this repository. It holds the gateway and the three CLIs, so you only sign in to each CLI and run `gw-admin setup`. Workers see the container, not the VPS ([deployment/README.md](deployment/README.md#docker-install-linux-vps)).
+
+```bash
+docker compose -f deployment/docker/compose.yaml up -d --build
+docker compose -f deployment/docker/compose.yaml exec -it gateway claude auth login
+docker compose -f deployment/docker/compose.yaml exec -it gateway codex login --device-auth
+docker compose -f deployment/docker/compose.yaml exec -it gateway agy login --no-browser
+docker compose -f deployment/docker/compose.yaml exec gateway gw-admin setup
+docker compose -f deployment/docker/compose.yaml restart gateway
+```
 
 ## Requirements
+
+These are the requirements of the native install; the Docker install needs only Docker with Compose and about 6 GB of disk.
 
 - macOS or Linux, with the gateway running as the user who owns the CLI logins.
 - uv 0.13.15 or newer; Python 3.13 (uv can provide it).
@@ -96,7 +112,7 @@ Show the agent-gateway status of my current team. If a job needs input, show me 
 - `[files]`: the file channel's limits: `max_upload_mb` (100), `inline_max_kb` (256), `ticket_ttl_s` (300), and `enabled` ([docs/configuration.md](docs/configuration.md#files-table)).
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
 - `[runtimes] connectors` and `[runtimes.<name>] connectors`: `false` (default) keeps each CLI's own MCP servers and connectors (claude.ai connectors, ChatGPT apps, your MCP servers) away from workers; `true` leaves them on. Antigravity cannot be limited ([docs/configuration.md](docs/configuration.md#connectors)).
-- `port`: 8766 by default; the listener is always `127.0.0.1`.
+- `port`: 8766 by default. `listen_host`: `127.0.0.1` by default; only the Docker image sets `0.0.0.0`.
 
 Every key, default, and validation rule is in [docs/configuration.md](docs/configuration.md).
 
@@ -105,7 +121,7 @@ Every key, default, and validation rule is in [docs/configuration.md](docs/confi
 - Under `approvals = "auto"`, the default, each worker runs with your full user access and no gateway limit: it starts in `cwd` but may read, write, and run commands anywhere your user can. Only your own CLI deny rules stop it. Set `approvals = "cli"` for a runtime to let its own configuration decide.
 - Anyone with a client key can start such workers. Issue one key per client, never commit or paste a key, and revoke an exposed one with `gw-admin key revoke <name>`.
 - A file ticket URL (`.../files/<token>`) is a bearer credential for one transfer: it works once, for 5 minutes by default, and needs no API key. Do not paste it into a shared place.
-- The gateway serves `127.0.0.1` only. Anything that exposes it beyond the host is yours to secure.
+- The gateway serves `127.0.0.1` only (the Docker image listens on all interfaces of its container and publishes the port on the host's `127.0.0.1` only). Anything that exposes it beyond the host is yours to secure.
 - Stop all agent work at once with `gw-admin pause`.
 
 Report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
@@ -128,7 +144,7 @@ More symptoms and fixes are in [docs/troubleshooting.md](docs/troubleshooting.md
 | [docs/tools.md](docs/tools.md) | Look up every tool's parameters, results, and errors |
 | [docs/configuration.md](docs/configuration.md) | Look up every `config.toml` key |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Fix a failure by its symptom |
-| [deployment/README.md](deployment/README.md) | Install, connect clients, update runtimes, upgrade, move from 0.5.0, release |
+| [deployment/README.md](deployment/README.md) | Install natively or with Docker, connect clients, update runtimes, upgrade, move from 0.5.0, release |
 | [brief.md](brief.md) | See every feature and acceptance criterion |
 | [architecture.md](architecture.md) | See the layout, CI, release, and changes from the blueprint |
 | [test-report.md](test-report.md) | See the latest test results and open items |

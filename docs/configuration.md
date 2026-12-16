@@ -39,7 +39,7 @@ The folder that holds the file is the configuration folder. `gw-admin connect co
 ## Validation
 
 - `mcp-gateway serve`, `mcp-gateway check`, and `gw-admin` load the file at start. Any error stops them with exit code 2 and a message that names the key.
-- A missing file, invalid TOML, or an unknown key at any level is an error. A top-level `host` or `bind` key is an error: the listener is always `127.0.0.1`.
+- A missing file, invalid TOML, or an unknown key at any level is an error. A top-level `host` or `bind` key is an error: use `listen_host`.
 - The `[public]` table is an error: exposing the gateway beyond the host is the host's job.
 - The `[policy]` table and a `sandbox` or `network` key in a `[runtimes.<name>]` table are errors: set sandbox and network access in each CLI's own configuration (`~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/antigravity-cli/settings.json`).
 - The 0.5.0 `[limits]` keys `depth`, `fanout`, `concurrent_per_root`, and `root_budget_s` are accepted and ignored, with one warning each that names the team limit that replaced them.
@@ -48,7 +48,8 @@ The folder that holds the file is the configuration folder. `gw-admin connect co
 
 | Key | Type | Default | Validation and effect |
 | --- | --- | --- | --- |
-| `port` | integer | `8766` | 1024 to 65535. The listener is always `127.0.0.1:<port>`; the MCP endpoint is `http://127.0.0.1:<port>/mcp`. A 0.5.0 gateway uses 8765 |
+| `port` | integer | `8766` | 1024 to 65535. The listener is `<listen_host>:<port>`; the MCP endpoint for local clients and workers is `http://127.0.0.1:<port>/mcp` (`http://localhost:<port>/mcp` when `listen_host` is `::1`). A 0.5.0 gateway uses 8765 |
+| `listen_host` | string | `"127.0.0.1"` | One of `127.0.0.1`, `::1`, `0.0.0.0`, or `::`; any other value is an error. The address the listener binds. Leave it at the default on a native install. The Docker image sets `0.0.0.0` so Docker can forward the published port into the container; see [listen_host](#listen_host) |
 | `public_hostname` | string | `""` | Empty, or a DNS name with no scheme, port, or path. Set it to the host name that a tunnel or reverse proxy in front of the gateway sends; the `Host` check then also accepts it |
 | `public_path` | string | `""` | Empty, or a path such as `/agents`: a leading `/`, then letters, digits, `_`, or `-`, with no trailing `/`, and not `/healthz`. The gateway then serves the same MCP endpoint at this path as well as at `/mcp`. Set it when a tunnel or reverse proxy shares one host name between services by path and forwards the path unchanged |
 | `allowed_origins` | list of strings | `[]` | Each entry `https://<host>` or `http://<host>[:port]`. A request with an `Origin` header must match one entry, else 403; a request without `Origin` passes |
@@ -56,6 +57,14 @@ The folder that holds the file is the configuration folder. `gw-admin connect co
 | `data_dir` | string | `""` | Empty or an absolute path. Empty means `$XDG_DATA_HOME/agent-gateway`, else `~/.local/share/agent-gateway` |
 | `keepalive_s` | integer | `15` | 0 to 25. Interval of SSE comment lines on long responses, such as `wait`; `0` turns them off |
 | `notify_codex` | boolean | `true` | Send a message to the Codex thread that assigned a job when it ends `done`, `needs_input`, or `failed` ([usage.md](usage.md#codex-completion-messages)). Needs `[runtimes.codex].cli` to be an executable file, even with `enabled = false` |
+
+### listen_host
+
+- With a loopback value (`127.0.0.1`, `::1`) only programs on the same host reach the port. With `0.0.0.0` or `::` the gateway also accepts connections that arrive on any other interface, and logs the warning `listen_host <value> is not loopback` at start (`mcp-gateway check` prints it too). Set it only where something else limits who can connect: in the Docker image, the container's own network namespace, with the port published as `127.0.0.1:8766:8766`.
+- The checks do not depend on the bind address. The gateway still answers 421 to a `Host` other than `127.0.0.1:<port>`, `localhost:<port>`, and `public_hostname`; 403 to an `Origin` outside `allowed_origins`; and 401 to a request without a valid key. A request that arrives through Docker's published port carries the `Host` the client used (`127.0.0.1:8766` for a local client or an SSH tunnel, the public name for a front proxy), so both pass.
+- What a non-loopback bind changes: the network no longer keeps other machines out, so the `Host` and key checks are the only barrier for anything that can reach the port. A capability token (`gwc_`) is accepted only with a local `Host` (`127.0.0.1:<port>` or `localhost:<port>`); a client that can reach the port and sends such a `Host` is treated as local, exactly as with a reverse proxy that forwards `Host: 127.0.0.1:8766`. A token is a secret that only the job's own worker holds, so this adds no new way to get one, but it is another reason never to expose the port without a proxy that sets `Host` itself.
+- `::1` is for hosts where `localhost` resolves to IPv6 only: local clients must then use `localhost`, not `[::1]`, because the `Host` allow-list has no `[::1]` entry.
+- `gw-admin setup` keeps `listen_host` and every other key it does not manage.
 
 Keep the configuration folder and `data_dir` outside every allowed root: a `cwd` that is, contains, or lies under either folder is refused with `cwd_not_allowed`.
 

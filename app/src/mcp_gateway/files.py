@@ -231,7 +231,7 @@ class FileChannel:
     def base_url(self, local: bool) -> str:
         """`<public base><endpoint path>`: the public HTTPS URL for a call that came through it, else loopback."""
         if local or not self.settings.public_hostname:
-            return f"http://127.0.0.1:{self.settings.port}/mcp"
+            return self.settings.mcp_url
         return f"https://{self.settings.public_hostname}{self.settings.public_path or '/mcp'}"
 
     # ---- path safety (synchronous; call through a thread) -------------------------------------

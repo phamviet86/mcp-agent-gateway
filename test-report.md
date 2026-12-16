@@ -6,6 +6,29 @@ Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp
 
 Three changes merged: team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) with the install folder `~/.agent-gateway`; the file channel (`upload`, `download`, `files`, the one-time ticket URLs, and `[files]`; cases `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`); and the `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`; cases `T0203-59`, `T0607-38`, `T0607-39`, `T0607-41`, `T0903-27`, and the live case `T0607-40`). Run in Docker from the project folder on the merged tree: contract suite 271 passed, 17 deselected, 0 failed, 755.9 s; package unit tests 122 passed, 0 failed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). `T0701-02` found every case id and the type check `T0203-41` passed. `tools/list` cases `T0602-19`, `T0602-78`, `T0602-94`, and `T0401-27` expect the three file tools, and `T0602-94` and `T0602-95` also expect `connectors` in each runtime entry. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live. The 1.0.0 counts below are unchanged.
 
+## Unreleased: Docker install (2026-12-16)
+
+Added `listen_host` and the Docker install of a Linux VPS ([deployment/README.md](deployment/README.md#docker-install-linux-vps)); four project cases in `tests/cases/0903/README.md`: `T0903-28` (`listen_host` validation), `T0903-29` (a non-loopback bind warns and keeps the Host, Origin, and key checks), `T0903-30` (`gw-admin service` exits 2 with `GW_IN_CONTAINER=1`), and `T0903-31` (`setup` keeps `listen_host` over the image's seed file). Run in Docker from the repository root with the unchanged harness commands: contract suite 275 passed, 17 deselected, 0 failed, 768.4 s; package unit tests 122 passed, 0 failed; `T0701-02` found every case id and the type check `T0203-41` passed. An earlier full run had one failure, `T0607-28` (a timing case of the fake runtime, unrelated to this change), which passed alone and in this run.
+
+Smoke run of the production image on x86_64 (`docker compose -f deployment/docker/compose.yaml build`, then `up -d`; built behind the session's TLS proxy with `GW_EXTRA_CA_DIR` and `GW_BUILD_NETWORK=host`):
+
+| Check | Result |
+| --- | --- |
+| Image | 2.36 GB on disk, 0.65 GB compressed; Node.js v26.15.0, `claude` 2.1.42, `codex` 0.178.0, `agy` 1.5.31 |
+| Start | `ps` shows `healthy` after about 25 s; the first start wrote the seed configuration (`listen_host = "0.0.0.0"`, `allowed_roots = ["/work"]`, three runtimes disabled); a restart (`down`, `up`) kept it and the database |
+| `exec gateway claude --version`, `codex --version`, `agy --version` | Print the versions above, exit 0, as uid 1000 |
+| `agy login --status`, `claude auth status`, `codex login status` | Not signed in, exit 1, no keyring or DBus error |
+| `gw-admin status` | Exit 0; each runtime `logged_in: false` |
+| `mcp-gateway check` | Exit 0 on the seed file (runtimes skipped, one `listen_host` warning); with the runtimes enabled it exits 1 with one `fail runtime <name> ... not logged in` line each, no crash |
+| `gw-admin setup` with no login | Exit 1, three `fail ... not logged in` lines; the file kept `listen_host` and `allowed_roots` |
+| `curl -H 'Host: 127.0.0.1:8766' http://127.0.0.1:8766/healthz` from the host | `{"status":"ok"}`; `Host: evil.example` gets 421; `/mcp` with a key made by `gw-admin key create` answered `initialize` with 200, without a key 401 |
+| Published port | `docker compose port gateway 8766` prints `127.0.0.1:8766`; a request to the VPS's own address on 8766 was refused |
+| `gw-admin service install` in the container | Exit 2 with the Docker hint |
+| `gw-admin connect claude-ai --url https://gw.example.com/mcp --dry-run` | Prints the connector form values |
+| Clean up | `down -v`, `docker rmi agent-gateway:local` |
+
+Not verified: a real login to any of the three CLIs (no account was used), that `agy` keeps its login under `~/.gemini/antigravity-cli/` with the `SSH_CONNECTION` placeholder after a restart, a job run by a real CLI in the container with `cap_drop: [ALL]`, arm64, and a build on a host without a TLS proxy (the default `extra-ca` folder is empty; only `docker compose config` was run with it).
+
 ## Results per position
 
 | Position | Package in `app/packages/` | Cases passed | Tests | Live cases (`not-tested-for-real` here) |

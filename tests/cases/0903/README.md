@@ -37,6 +37,17 @@ Every module of position `0903` passes these cases before it `fits` this stack. 
 | --- | --- | --- | --- |
 | T0903-27 | `mcp-gateway serve` with `[runtimes] connectors` set to `"yes"` and `1`, and `[runtimes.fake] connectors` set to `"on"` and `""`; then the loaded settings with no key, with `[runtimes] connectors = true`, with a per-runtime `false` under a shared `true`, and with a per-runtime `true` only; then `serve` with `fake-bare` (cannot enforce) at connectors off and on | Exit 2 each time with `configuration error in runtimes.connectors` or `runtimes.fake.connectors: must be true or false`; the effective value is false by default, the shared value when a runtime has none, and the runtime's own value when it has one; one start warning `fake-bare: connectors are off in the configuration` with connectors off, none for `fake` and none with connectors on | real-local |
 
+## Docker deployment cases
+
+Project cases of this repository (the Docker install in [deployment/README.md](../../../deployment/README.md#docker-install-linux-vps)); they are not in the stack's copy of this file.
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0903-28 | `mcp-gateway serve` with `listen_host` set to `"localhost"`, `"10.0.0.5"`, `""`, `"[::1]"`, `4`, `true`, and a list; with a top-level `host`; then the loaded settings with no key and with each of `127.0.0.1`, `::1`, `0.0.0.0`, and `::` | Exit 2 each time, naming `listen_host` (`host` is an unknown key that points to `listen_host`); the default is `127.0.0.1` with no warning; the four valid values load, and only `0.0.0.0` and `::` add the not-loopback warning | simulated |
+| T0903-29 | A gateway with `listen_host = "0.0.0.0"`, and one with the default; requests with each `Host` through `127.0.0.1` and through the container's other address | The first logs `listen_host 0.0.0.0 is not loopback` once at start, and `check` prints it as a warning; it answers on both addresses and the default one only on loopback; `Host` `127.0.0.1:<port>`, `localhost:<port>`, and the public host name pass; any other `Host` gets 421 on `/healthz` and `/mcp`, a foreign `Origin` 403, and no key 401 | real-local |
+| T0903-30 | `gw-admin service install` and `service uninstall` with `GW_IN_CONTAINER=1`; `service uninstall` without it | Exit 2 with a message that names `docker compose` and the native install, nothing written; without the variable `uninstall` still exits 0 | real-local |
+| T0903-31 | `gw-admin setup` with no `--root` over the file the image seeds (`listen_host = "0.0.0.0"`, `allowed_roots`, three runtimes with `enabled = false`), with the three stand-ins on `PATH` | Exit 0; the file keeps `listen_host`, `port`, and `allowed_roots` and holds each runtime `enabled = true`; `mcp-gateway check` on the seed starts with every runtime skipped and prints the warning | real-local |
+
 ## Service cases
 
 | Id | Checks | Pass condition | Level |

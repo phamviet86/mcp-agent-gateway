@@ -18,7 +18,7 @@ REGISTRY = {
     "fake": "gw_testkit.fake_runtime:FakeRuntime",
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
-TOP_KEYS = {"port", "public_hostname", "public_path", "allowed_origins", "allowed_roots", "data_dir",
+TOP_KEYS = {"port", "listen_host", "public_hostname", "public_path", "allowed_origins", "allowed_roots", "data_dir",
             "keepalive_s", "limits", "results", "runtimes", "notify_codex", "peers", "workspaces", "files"}
 # Contract 0903 version 6 (stack 1.0.0): the team limits of contract 0203 replace the 0.5.0 delegation limits.
 LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "job_timeout_s": 3600, "chain_budget_s": 7200,
@@ -47,6 +47,11 @@ DEFAULT_APPROVALS = "auto"   # decision 13 (2026-12-14): workers run unattended 
 # Install identity of contract 0903 version 6: every 1.0.0 name differs from the 0.5.0 install on the same host.
 INSTALL_NAME = "agent-gateway"
 DEFAULT_PORT = 8766
+# `listen_host`: the address the listener binds. Loopback by default; the Docker image binds all interfaces inside
+# the container and publishes the port on the host's 127.0.0.1 only (deployment/README.md, Docker install).
+DEFAULT_LISTEN_HOST = "127.0.0.1"
+LOOPBACK_HOSTS = ("127.0.0.1", "::1")
+LISTEN_HOSTS = ("127.0.0.1", "::1", "0.0.0.0", "::")
 DNS_NAME = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 PUBLIC_PATH = re.compile(r"^(/[A-Za-z0-9_-]+)+$")
 ORIGIN = re.compile(r"^(https://[a-z0-9.-]+|http://[a-z0-9.-]+(:\d{1,5})?)$")
@@ -83,6 +88,7 @@ class Settings:
     results: dict[str, int]
     runtimes: dict[str, RuntimeSettings] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    listen_host: str = DEFAULT_LISTEN_HOST   # the bind address; loopback unless the gateway runs in a container
     notify_codex: bool = True   # decision 16 (2026-12-14): message a local Codex main session when its job ends
     peers_enabled: bool = True  # [peers].enabled: false gives no worker a capability token (version 4)
     public_path: str = ""       # a second endpoint path beside /mcp, for a front proxy that routes by path
@@ -102,8 +108,17 @@ class Settings:
         return self.limits[name]
 
     @property
+    def loopback(self) -> bool:
+        return self.listen_host in LOOPBACK_HOSTS
+
+    @property
+    def local_host(self) -> str:
+        """The name a program on this host uses to reach the listener (a `Host` the guard treats as local)."""
+        return "localhost" if self.listen_host == "::1" else "127.0.0.1"
+
+    @property
     def mcp_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/mcp"
+        return f"http://{self.local_host}:{self.port}/mcp"
 
 
 def config_path() -> Path:
@@ -178,9 +193,12 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
             raise ConfigError(key, "the [public] table is gone in 1.0.0; the gateway listens on 127.0.0.1 only, "
                                    "and gw-admin connect claude-ai takes --url")
         if key not in TOP_KEYS:
-            hint = "; the listener is always 127.0.0.1" if key in ("host", "bind") else ""
+            hint = "; use listen_host (default 127.0.0.1)" if key in ("host", "bind") else ""
             raise ConfigError(key, f"unknown key{hint}")
     port = _int(raw.get("port", DEFAULT_PORT), "port", 1024, 65535)
+    listen_host = raw.get("listen_host", DEFAULT_LISTEN_HOST)
+    if listen_host not in LISTEN_HOSTS:
+        raise ConfigError("listen_host", f"must be one of {', '.join(LISTEN_HOSTS)}")
     public_hostname = raw.get("public_hostname", "")
     if not isinstance(public_hostname, str) or (public_hostname and not DNS_NAME.match(public_hostname.lower())):
         raise ConfigError("public_hostname", "must be empty or a DNS name with no scheme, port, or path")
@@ -259,9 +277,14 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals, connectors)
     if not runtimes:
         raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
+    if listen_host not in LOOPBACK_HOSTS:
+        warnings.append(f"listen_host {listen_host} is not loopback: the port must not be reachable from outside "
+                        f"this host or container except through a TLS-terminating proxy; publish it on 127.0.0.1 "
+                        f"only (Docker: -p 127.0.0.1:{port}:{port})")
     return Settings(path=path, port=port, public_hostname=public_hostname.lower(), allowed_origins=tuple(origins),
                     allowed_roots=tuple(resolved), data_dir=data_dir, keepalive_s=keepalive, limits=limits,
-                    results=results, runtimes=runtimes, warnings=tuple(warnings), notify_codex=notify_codex,
+                    results=results, runtimes=runtimes, warnings=tuple(warnings), listen_host=listen_host,
+                    notify_codex=notify_codex,
                     peers_enabled=peers_enabled, public_path=public_path, daily_check=daily_check,
                     workspace_root=workspace_root, workspace_idle_s=workspace_idle_s, files_enabled=files_enabled,
                     files_max_upload_mb=files_values["max_upload_mb"], files_inline_max_kb=files_values["inline_max_kb"],
