@@ -79,6 +79,12 @@ def _serve(settings: Settings) -> int:
     runtimes = build_runtimes(settings)
     for warning in settings.warnings:
         log.warning("%s", warning)
+    for name, runtime in runtimes.items():
+        conf = settings.runtimes[name]
+        if conf.enabled and not conf.connectors and not runtime.connectors_enforced:
+            log.warning("%s: connectors are off in the configuration, but %s has no way to limit its own MCP "
+                        "servers; its workers may still reach them (set connectors = true to silence this)",
+                        name, name)
     try:
         app, _ = create_app(settings, runtimes)
     except (MigrationError, IntegrityFailure) as exc:

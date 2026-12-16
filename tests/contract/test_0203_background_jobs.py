@@ -683,6 +683,26 @@ def test_t0203_38_peers_off(gateway_factory, workdir: Path) -> None:  # type: ig
         assert answer.startswith("set") and "peer: echo: x" in answer
 
 
+def test_t0203_48_connectors_off_keeps_the_gateway_entry(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    """Connectors default off; `[runtimes] connectors` and `[runtimes.<name>] connectors` turn them on; peers work."""
+    text = "probe-connectors\nprobe-env GW_CAP_TOKEN\nprobe-env GW_MCP_URL\npeer fake echo x"
+    base = {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}}
+    configs = {
+        "off": ({"runtimes": base}, "off"),
+        "all on": ({"runtimes": {"connectors": True, **base}}, "on"),
+        "per runtime on": ({"runtimes": {"connectors": False, "fake": {"cli": FAKE_AGENT, "connectors": True}}}, "on"),
+        "per runtime off": ({"runtimes": {"connectors": True, "fake": {"cli": FAKE_AGENT, "connectors": False}}}, "off"),
+    }
+    for label, (config, expected) in configs.items():
+        gw = gateway_factory(config=config)
+        with gw.client(gw.key(tools="simple")) as client:
+            job = run(client, workdir, text)
+            answer = client.wait_job(job["job"], timeout=90)["answer"].splitlines()
+            # the worker's own gateway entry (URL and capability token) is there, and its peer call works
+            assert answer[:3] == [expected, "set", "set"], (label, answer)
+            assert "peer: echo: x" in answer, (label, answer)
+
+
 # ---- in-process engine cases (T0203-39 to T0203-42) -------------------------------------------------------
 
 

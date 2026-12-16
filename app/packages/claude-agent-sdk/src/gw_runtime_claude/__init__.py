@@ -12,6 +12,14 @@ configured in places such as `.mcp.json`, `~/.claude.json`, or a plugin, and loa
 `gateway` that holds a client key never reaches the worker. Native subagents of the worker see the team tools
 (live run 7, 2026-12-14); they act under the worker's own capability token (contract 0607, Native subagents).
 
+Connectors (`[runtimes] connectors`, default off): strict mode skips what the CLI reads from its own files and
+plugins, but the claude.ai connectors (Gmail, Drive, and the rest of the account) are fetched from the account,
+not from a file. With connectors off the adapter sets `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the CLI's
+environment: "Set to `false` to stop Claude Code from fetching claude.ai MCP servers"
+(https://code.claude.com/docs/en/env-vars; https://code.claude.com/docs/en/mcp, "Disable claude.ai connectors").
+Skills, plugins' skills, and the built-in tools stay. With connectors on, the adapter sets nothing: the launch is
+what it was before the key existed, strict MCP mode only.
+
 Capability token off the command line: the SDK serialises a `mcp_servers` dict into the `--mcp-config`
 argument, which any local user can read with `ps`. The adapter writes `{"mcpServers": {...}}` to a `0600`
 file in the launcher's `0700` temporary folder instead and passes its path; the SDK forwards a `str` or
@@ -115,6 +123,7 @@ FALLBACK_MODELS: dict[str, ModelSpec] = {
     "default": {"efforts": ["low", "medium", "high", "xhigh", "max"], "default": True, "default_effort": None},
 }
 MCP_CONFIG_NAME = "mcp.json"
+CONNECTORS_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"   # "false" stops the CLI from fetching claude.ai connectors
 BACKGROUND_SETTLE_S = 30.0   # after the last background task ended, wait this long for the continuation turn
 TERMINAL = frozenset({"completed", "failed", "stopped", "killed"})   # claude_agent_sdk TERMINAL_TASK_STATUSES
 LAUNCHER_CODE = (
@@ -172,8 +181,13 @@ def write_mcp_config(spec: JobSpec, folder: Path) -> Path | None:
     return path
 
 
+def connector_env(connectors: bool) -> dict[str, str]:
+    """The environment entry that turns the claude.ai connectors off; empty when `connectors` is on."""
+    return {} if connectors else {CONNECTORS_VAR: "false"}
+
+
 def build_options(spec: JobSpec, cli_path: Path | str, can_use_tool: Any = None,
-                  mcp_config: Path | None = None) -> Any:
+                  mcp_config: Path | None = None, connectors: bool = True) -> Any:
     """`ClaudeAgentOptions` of contract 0607 "Per-runtime mapping"; no sandbox or approval option (decision 11).
 
     `mcp_config` is the file from `write_mcp_config()`; without it the job gets no gateway MCP server, so the
@@ -183,6 +197,7 @@ def build_options(spec: JobSpec, cli_path: Path | str, can_use_tool: Any = None,
 
     resume = spec.vendor_session_id
     env = {k: v for k, v in child_env(spec, {}).items()}
+    env.update(connector_env(connectors))
     return ClaudeAgentOptions(
         cli_path=cli_path,
         cwd=spec.cwd,
@@ -466,7 +481,8 @@ class ClaudeRun:
 
         self.launcher, pid_file = write_launcher(self.runtime.config.cli)
         mcp_config = write_mcp_config(self.spec, self.launcher.parent)
-        options = build_options(self.spec, self.launcher, self.can_use_tool, mcp_config)
+        options = build_options(self.spec, self.launcher, self.can_use_tool, mcp_config,
+                                self.runtime.config.connectors)
         if not self.spec.vendor_session_id:
             self.vendor_session_id = str(options.session_id)
         self.client = ClaudeSDKClient(options)
@@ -635,6 +651,7 @@ class ClaudeRuntime:
     name = "claude"
     capabilities: frozenset[Capability] = frozenset({"steer", "interrupt", "delete", "resume", "delegate",
                                                      "background"})
+    connectors_enforced = True   # strict MCP mode plus ENABLE_CLAUDEAI_MCP_SERVERS=false
 
     def __init__(self, config: RuntimeConfig) -> None:
         self.config = config
@@ -660,7 +677,7 @@ class ClaudeRuntime:
         launcher, _pid = write_launcher(self.config.cli)
         try:
             options = ClaudeAgentOptions(cli_path=launcher, setting_sources=[], strict_mcp_config=True,
-                                         env=child_env(None, {}))
+                                         env={**child_env(None, {}), **connector_env(self.config.connectors)})
             async with ClaudeSDKClient(options) as client:
                 info = await client.get_server_info()
             rows = (info or {}).get("models") or []
@@ -703,14 +720,17 @@ class ClaudeRuntime:
 
     def mcp_plan(self, spec: JobSpec) -> McpPlan:
         """The options `start()` builds: `mcp_servers(spec)` only, with `strict_mcp_config` skipping the user's own."""
-        strict = bool(build_options(spec, self.config.cli).strict_mcp_config)
-        return McpPlan(tuple(mcp_servers(spec)), strict,
-                       "strict MCP configuration" if strict else "strict_mcp_config is off")
+        options = build_options(spec, self.config.cli, connectors=self.config.connectors)
+        strict = bool(options.strict_mcp_config)
+        text = "strict MCP configuration" if strict else "strict_mcp_config is off"
+        text += ("; claude.ai connectors on" if options.env.get(CONNECTORS_VAR) != "false"
+                 else "; claude.ai connectors off")
+        return McpPlan(tuple(mcp_servers(spec)), strict, text)
 
     async def close(self) -> None:
         await asyncio.gather(*(run.interrupt() for run in list(self.runs)), return_exceptions=True)
 
 
-__all__: Sequence[str] = ("Background", "ClaudeRun", "ClaudeRuntime", "build_options", "install_method",
-                          "launcher_script", "mcp_servers", "parse_auth_status", "parse_models", "permission_args",
-                          "transcript", "update_plan", "write_mcp_config")
+__all__: Sequence[str] = ("Background", "ClaudeRun", "ClaudeRuntime", "build_options", "connector_env",
+                          "install_method", "launcher_script", "mcp_servers", "parse_auth_status", "parse_models",
+                          "permission_args", "transcript", "update_plan", "write_mcp_config")

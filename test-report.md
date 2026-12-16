@@ -16,6 +16,10 @@ Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp
 
 The case tables are the copies in [tests/cases/](tests/cases/0203/README.md); retired case ids keep their rows and have no test.
 
+## Connectors change (2026-12-16)
+
+The `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`) added five cases: `T0203-48`, `T0602-96`, `T0607-38`, `T0607-39`, `T0903-25`, and the live case `T0607-40`. Contract suite: 254 passed, 17 deselected, 0 failed, 670 s (the earlier run's 249 plus the five). Package unit tests: 121 passed, 0 failed: `sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 12, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live.
+
 ## Counts
 
 | Run | Command (test folder `~/Dev/mcp-agent-gateway`) | Result |

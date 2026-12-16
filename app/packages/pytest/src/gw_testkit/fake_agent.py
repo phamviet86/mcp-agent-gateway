@@ -15,7 +15,7 @@ process group, and speaks one JSON object per line on stdin and stdout:
                     {"type": "result", "status", "answer", "usage"}   {"type": "error", "code", "message"}
 
 Directives of the contract: echo, wait, sleep, events, ask, fail, write, run, request-write, request-run,
-spawn-child, ignore-term, peer, peer-detach, probe-env, probe-cwd, background. `write` and `run` act at once, as a vendor CLI does
+spawn-child, ignore-term, peer, peer-detach, probe-env, probe-cwd, probe-connectors, background. `write` and `run` act at once, as a vendor CLI does
 when the user's own configuration allows the action; `request-write` and `request-run` first send a
 permission request, as a vendor CLI does when its configuration says to ask, act only on `allow`, and
 otherwise end the turn (stack decisions 11 and 12: the adapter answers `allow` only under `approvals = "auto"`).
@@ -35,6 +35,9 @@ still runs; when every task has ended it sends `task_notification` for each and,
 second `result` with the final answer `background: <name> exit <code>` per task (the continuation turn). A
 `stop_task` message kills the task and reports it `stopped`; an `interrupt` does not stop background tasks,
 as the Claude Code interrupt does not.
+
+`probe-connectors` answers `on` or `off`, the `[runtimes] connectors` value the fake
+adapter launched the agent with, or `unset` when no adapter set it.
 
 `fake-agent --version` prints the version; `fake-agent --delete <vendor_session_id>` removes a session.
 
@@ -67,7 +70,8 @@ SESSION_DIR = ".fake-sessions"
 INDEX = Path(os.environ.get("HOME", "/tmp")) / ".fake-agent-index"
 OUT_LOCK = threading.Lock()
 KNOWN = ("echo", "wait", "sleep", "events", "ask", "fail", "write", "run", "request-write", "request-run",
-         "spawn-child", "ignore-term", "peer", "peer-detach", "probe-env", "probe-cwd", "spawn", "token-file",
+         "spawn-child", "ignore-term", "peer", "peer-detach", "probe-env", "probe-cwd", "probe-connectors", "spawn",
+         "token-file",
          "call", "background")
 WAIT_SLICE_S = 5          # one `wait` call per slice, so an interrupt is noticed between calls
 FINAL = ("done", "needs_input", "failed", "interrupted")
@@ -427,6 +431,10 @@ def run_turn(turn: dict, inbox: Inbox) -> None:
                 answer.append("set" if os.environ.get(rest) else "unset")
             elif word == "probe-cwd":
                 answer.append(cwd)
+            elif word == "probe-connectors":
+                # what the fake adapter launched this process with: the runtime's own
+                # connectors "on" or "off", from FAKE_AGENT_CONNECTORS, which carries no GW_ prefix
+                answer.append(os.environ.get("FAKE_AGENT_CONNECTORS", "unset"))
             elif word == "background":
                 seconds, _, name = rest.partition(" ")
                 BACKGROUND.start(name.strip() or "bg", seconds, cwd)

@@ -92,6 +92,7 @@ Show the agent-gateway status of my current team. If a job needs input, show me 
 
 - `allowed_roots`: the folders where jobs may run; `setup --root` replaces the list.
 - `[runtimes.<name>] approvals`: `"auto"` (default) runs the CLI unattended; `"cli"` leaves approvals to the CLI.
+- `[runtimes] connectors` and `[runtimes.<name>] connectors`: `false` (default) keeps each CLI's own MCP servers and connectors (claude.ai connectors, ChatGPT apps, your MCP servers) away from workers; `true` leaves them on. Antigravity cannot be limited ([docs/configuration.md](docs/configuration.md#connectors)).
 - `port`: 8766 by default; the listener is always `127.0.0.1`.
 
 Every key, default, and validation rule is in [docs/configuration.md](docs/configuration.md).

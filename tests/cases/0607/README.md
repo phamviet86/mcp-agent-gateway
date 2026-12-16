@@ -11,7 +11,7 @@ Every adapter of position `0607` passes these cases before it `fits` this stack.
 - `not-tested-for-real`: needs a vendor CLI with its native login; run on the user's computer with `LIVE_RUNTIME=<name>` and the user's approval (skeleton test plan step 2).
 - `retired`: the case no longer applies and has no test; its id stays reserved and is never reused.
 
-Cases `T0607-01` to `T0607-11`, `T0607-14` to `T0607-18`, `T0607-23`, `T0607-24`, `T0607-26` to `T0607-28`, `T0607-30`, and `T0607-32` to `T0607-36` run here; `T0607-01` to `T0607-11`, `T0607-14` to `T0607-18`, `T0607-23`, and `T0607-24` run for `fake` and repeat for each vendor adapter in `T0607-19` to `T0607-21` and `T0607-25`.
+Cases `T0607-01` to `T0607-11`, `T0607-14` to `T0607-18`, `T0607-23`, `T0607-24`, `T0607-26` to `T0607-28`, `T0607-30`, `T0607-32` to `T0607-36`, `T0607-38`, and `T0607-39` run here; `T0607-01` to `T0607-11`, `T0607-14` to `T0607-18`, `T0607-23`, and `T0607-24` run for `fake` and repeat for each vendor adapter in `T0607-19` to `T0607-21` and `T0607-25`.
 
 - Cases `T0607-19` to `T0607-23` test `approvals = "cli"`; `T0607-24` and `T0607-25` test `auto`, the default ([ADR 0012](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0012-optional-auto-approval-per-runtime.md)).
 - Under `auto` the gateway sets no limit on workers ([ADR 0013](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0013-unrestricted-workers-under-auto.md)); `T0607-24`, `T0607-25`, and `T0607-26` check that.
@@ -59,9 +59,19 @@ Cases `T0607-01` to `T0607-11`, `T0607-14` to `T0607-18`, `T0607-23`, `T0607-24`
 | T0607-36 | The Antigravity probe with a stand-in `agy` whose `login --status` exits 0, 1, then 2 | `logged_in` is True, False, then None (unknown); the version is the last word of `agy --version` | simulated |
 | T0607-37 | Live on the user's computer: `gw-admin runtimes check all`, then `gw-admin runtimes update all` with the gateway running and one job per runtime in progress | Each runtime passes the check; `update` prints each vendor command before it runs, waits for the jobs, records the version before and after, and passes the check again; record which install method each runtime used, what `codex update` and `agy login --status` printed, and whether the claude model list came from the CLI. Status: passed live in live run 9 on the user's Mac (2026-12-15), with the F8 workaround for the missing `runtime_checks` table ([test-report.md](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default/test-report.md#live-run-9-on-the-users-mac-version-100-2026-12-15)) | not-tested-for-real |
 
+## Connector cases
+
+Project cases for `[runtimes] connectors` (default `false`): the runtime's own MCP servers and connectors reach a worker only when the owner sets `connectors = true`; the gateway's own team entry always stays.
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0607-38 | `RuntimeConfig(cli=...)` and `RuntimeConfig(cli=..., connectors=True)` for `FakeRuntime`, each running `probe-connectors`; the `connectors_enforced` attribute of every adapter class | The default config has `connectors` false; the fake agent answers `off`, then `on`; `fake`, `claude`, and `codex` enforce, `fake-bare` and `antigravity` do not | real-local |
+| T0607-39 | The options each vendor adapter builds with connectors off and on, for a job with and without `spec.mcp`, and a Codex configuration holding `agent-gateway`, `gmail`, and `docs` | Claude: strict MCP mode both ways, `ENABLE_CLAUDEAI_MCP_SERVERS=false` in the CLI environment only when off; Codex: off adds `features.apps=false` and `-c mcp_servers.<name>.enabled=false` for every configured name but the team entry, on adds neither and still disables `agent-gateway`; the `mcp_plan` detail names the setting; Antigravity: the same `agy acp` launch and only the team entry in `session/new` either way, and the plan says `connectors not enforced` | real-local |
+| T0607-40 | Live on the user's computer, per runtime with connectors off and on: ask the worker to list the MCP tools and connectors it can call (Claude: a claude.ai connector such as Gmail; Codex: a ChatGPT app and a `[mcp_servers]` entry; Antigravity: an entry of `~/.gemini/config/mcp_config.json`), and to run `echo hi` and fetch a web page | Off: Claude and Codex list only the gateway's `agent-gateway-team` tools (Codex may still list a plugin's own MCP server); Antigravity may still list its own servers, as documented; on: the connectors are listed as before; in both modes the built-in tools and skills work | not-tested-for-real |
+
 ## Live run steps
 
-Follow these steps for `T0607-19` to `T0607-21`, `T0607-25`, `T0607-29`, and `T0607-31` on the user's computer:
+Follow these steps for `T0607-19` to `T0607-21`, `T0607-25`, `T0607-29`, `T0607-31`, and `T0607-40` on the user's computer:
 
 - Keep the configuration file and `data_dir` outside every allowed root; a `cwd` under the configuration folder is refused with `cwd_not_allowed` (`gateway directory`).
 - For a long Claude turn, wait with `python3 -c 'import time; time.sleep(25)'`; the Claude Code harness blocks a standalone `sleep`.

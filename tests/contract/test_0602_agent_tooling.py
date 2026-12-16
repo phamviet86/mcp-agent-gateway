@@ -462,6 +462,24 @@ def test_t0602_59_catalog_approvals(gateway_factory, revision: str) -> None:  # 
     assert runtimes["fake"]["approvals"] == "auto" and runtimes["fake-bare"]["approvals"] == "cli"
 
 
+def test_t0602_96_connectors_in_runtimes_and_catalog(gateway_factory, workdir: Path) -> None:  # type: ignore[no-untyped-def]
+    """`connectors` is `off`, `on`, or `not enforced` in `runtimes` and `catalog`; `fake-bare` cannot enforce it."""
+    base = {"fake": {"cli": FAKE_AGENT}, "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}}
+    cases = [({"runtimes": base}, {"fake": "off", "fake-bare": "not enforced"}),
+             ({"runtimes": {"connectors": True, **base}}, {"fake": "on", "fake-bare": "on"}),
+             ({"runtimes": {"fake": {"cli": FAKE_AGENT, "connectors": True},
+                            "fake-bare": {"cli": FAKE_AGENT, "approvals": "cli"}}}, {"fake": "on",
+                                                                                   "fake-bare": "not enforced"})]
+    for config, expected in cases:
+        gw = gateway_factory(config=config)
+        with gw.client(gw.key("read")) as client:
+            catalog = client.call("catalog")["runtimes"]
+        with gw.client(gw.key(tools="simple")) as client:
+            listed = client.call("runtimes")["runtimes"]
+        for name, value in expected.items():
+            assert catalog[name]["connectors"] == listed[name]["connectors"] == value, (config, name)
+
+
 # ---- Codex completion message (stack decision 16) ----------------------------------------------------------
 
 THREAD = "0199a0f0-1111-7222-8333-944445555666"
@@ -768,7 +786,7 @@ def test_t0602_93_codex_message_for_a_runtime_tool(gateway_factory, tmp_path: Pa
 
 # ---- version 7: the runtimes tool and the contract state (ADR 0024) ---------------------------------------
 
-RUNTIME_ENTRY_KEYS = {"cli", "version", "logged_in", "auth_method", "approvals", "supports", "unsupported",
+RUNTIME_ENTRY_KEYS = {"cli", "version", "logged_in", "auth_method", "approvals", "connectors", "supports", "unsupported",
                       "disabled", "disabled_reason", "contract_state", "contract_checked_at",
                       "contract_cli_version", "contract_reason", "activity", "models"}
 

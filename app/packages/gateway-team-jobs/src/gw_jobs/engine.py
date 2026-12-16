@@ -74,6 +74,8 @@ class RuntimeSetting(Protocol):
     def missing(self) -> bool: ...
     @property
     def approvals(self) -> str: ...
+    @property
+    def connectors(self) -> bool: ...
 
 
 class EngineSettings(Protocol):
@@ -346,7 +348,9 @@ class TeamJobEngine:
             warnings.append(f"{name}: the CLI is being updated; new jobs are refused until the update ends")
         supports = sorted(runtime.capabilities)
         entry = {"cli": conf.cli, "version": status.version, "logged_in": status.logged_in,
-                 "auth_method": status.auth_method, "approvals": conf.approvals, "supports": supports,
+                 "auth_method": status.auth_method, "approvals": conf.approvals,
+                 "connectors": "on" if conf.connectors else ("off" if runtime.connectors_enforced else "not enforced"),
+                 "supports": supports,
                  "unsupported": sorted(set(CAPABILITIES) - set(supports)),
                  "disabled": reason is not None, "disabled_reason": reason,
                  "contract_state": contract, "contract_checked_at": iso((row or {}).get("checked_at")),

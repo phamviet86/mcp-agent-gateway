@@ -6,6 +6,7 @@ Each release of `mcp-gateway` and the packages in `app/packages/`. Record change
 
 ### Features
 
+- `connectors` in the configuration file, `[runtimes] connectors` and `[runtimes.<name>] connectors`: turns the runtimes' own third-party connectors off for workers. Default `false`: Claude Code starts in strict MCP mode with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, and Codex starts with `features.apps=false` and every MCP server of the user's Codex configuration disabled; Antigravity cannot be limited, so it is reported as `not enforced` with a warning at start. `runtimes` and `catalog` list `connectors` per runtime (`off`, `on`, `not enforced`). Behaviour change: workers lose claude.ai connectors, ChatGPT apps, and the user's own Codex MCP servers by default; set `connectors = true` to keep them. The worker's own gateway entry, skills, and built-in tools are unchanged. This is a change of this repository; blueprint 1.0.0 does not have it.
 - `public_path` in the configuration file: a second endpoint path beside `/mcp`, such as `/agents`, for a tunnel or reverse proxy that shares one host name between services by path. Default empty: only `/mcp` is served, as before. This is a change of this repository; blueprint 1.0.0 does not have it.
 
 ### Documentation

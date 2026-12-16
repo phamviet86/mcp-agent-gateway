@@ -179,7 +179,7 @@ List each runtime for a client key. No parameters. A worker's capability token g
   "runtimes": {
     "codex": {
       "cli": "/home/me/.local/bin/codex", "version": "<cli version>", "logged_in": true, "auth_method": "<method>",
-      "approvals": "auto",
+      "approvals": "auto", "connectors": "off",
       "supports": ["archive", "delegate", "delete", "interrupt", "resume", "steer"], "unsupported": ["background"],
       "disabled": false, "disabled_reason": null,
       "contract_state": "ok", "contract_checked_at": "<ISO time>", "contract_cli_version": "<cli version>",
@@ -191,6 +191,7 @@ List each runtime for a client key. No parameters. A worker's capability token g
 }
 ```
 
+- `connectors` is `off` when the runtime keeps its own MCP servers and connectors away from workers, `on` when `connectors = true`, and `not enforced` when it is off in the configuration but the runtime cannot enforce it (Antigravity); see [Connectors](configuration.md#connectors).
 - `contract_state` is `ok` or `failed` for the CLI version installed now, or `unchecked` when no check covers that version yet. `contract_reason` is set only when the state is `failed`.
 - `activity` is `updating` or `stopping` while `gw-admin runtimes update` holds the runtime, `checking` while a check runs, else null.
 - `disabled_reason` names why a runtime is off: off in configuration, CLI not found, not logged in, or `contract check failed on <version>: <reason>`.

@@ -97,6 +97,12 @@ These cases cover [Runtime contract state](https://github.com/phamviet86/viets-p
 | T0203-46 | `[runtimes].daily_check = true` and `false` on gateways with no stored check | With `true` each runtime is checked once without any job; with `false` none is | simulated |
 | T0203-47 | The engine's daily pass one hour and one day after a stored check | No check after one hour; one per enabled runtime after a day | simulated |
 
+## Connector cases
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0203-48 | Four gateways: no `connectors` key; `[runtimes] connectors = true`; `[runtimes] connectors = false` with `[runtimes.fake] connectors = true`; `[runtimes] connectors = true` with `[runtimes.fake] connectors = false`; each runs a `fake` job `probe-connectors`, `probe-env GW_CAP_TOKEN`, `probe-env GW_MCP_URL`, `peer fake echo x` | The first lines are `off`, `on`, `on`, `off` (the runtime key beats the shared key, and the default is off); `set` and `set` every time, and `peer: echo: x`: the worker's own gateway entry works with connectors off | simulated |
+
 ## Moved cases
 
 These cases moved from [contract-tests/0602](../0602/README.md) when the engine became its own position ([ADR 0022](https://github.com/phamviet86/viets-programming/blob/main/stacks/07-ai-apps/0705-mcp-agent-gateway-py/system-design/decisions/0022-split-the-job-and-team-engine-into-0203.md)). Each old id stays reserved in `0602` and is never reused. Cases `T0203-39` to `T0203-42` are new.

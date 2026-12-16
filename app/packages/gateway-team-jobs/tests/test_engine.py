@@ -40,6 +40,7 @@ class Runtime:
     cli: str = ""
     missing: bool = False
     approvals: str = "auto"
+    connectors: bool = False
 
 
 @dataclass
@@ -185,6 +186,17 @@ async def test_wait_arguments(engine: TeamJobEngine) -> None:
         with pytest.raises(EngineError) as caught:
             await engine.wait(client(), **kwargs)  # type: ignore[arg-type]
         assert caught.value.code == "invalid_argument", kwargs
+
+
+async def test_catalog_reports_connectors(engine: TeamJobEngine) -> None:
+    """`connectors` is `off` when the runtime enforces it, `not enforced` when it cannot, `on` when allowed."""
+    runtimes = (await engine.catalog())["runtimes"]
+    assert (runtimes["fake"]["connectors"], runtimes["fake-bare"]["connectors"]) == ("off", "not enforced")
+    engine.settings.runtimes["fake"] = Runtime(cli=engine.settings.runtimes["fake"].cli, connectors=True)  # type: ignore[attr-defined]
+    engine.settings.runtimes["fake-bare"] = Runtime(cli=engine.settings.runtimes["fake-bare"].cli,  # type: ignore[attr-defined]
+                                                    approvals="cli", connectors=True)
+    runtimes = (await engine.catalog())["runtimes"]
+    assert (runtimes["fake"]["connectors"], runtimes["fake-bare"]["connectors"]) == ("on", "on")
 
 
 async def test_pause_refuses_writes_and_keeps_reads(engine: TeamJobEngine, roots: Path) -> None:

@@ -233,3 +233,15 @@ def test_login_status_and_update_plan() -> None:
     assert update_plan("/u/agy").argv == ("/u/agy", "update")
     assert update_plan("/u/agy", "installer").argv == ("bash", "-c", INSTALLER)
     assert model_lines("gemini-3-pro\tGemini 3 Pro\nnoise\n") == 1 and model_lines("") == 0
+
+
+def test_connectors_are_not_enforced() -> None:
+    """Antigravity has no flag, variable, or ACP field that limits its MCP servers; the adapter says so."""
+    assert AntigravityRuntime.connectors_enforced is False
+    off = AntigravityRuntime(RuntimeConfig(cli="/u/agy"))
+    on = AntigravityRuntime(RuntimeConfig(cli="/u/agy", connectors=True))
+    assert off.config.connectors is False and on.config.connectors is True
+    assert "connectors not enforced" in off.mcp_plan(spec()).detail
+    # the launch is the same either way: `agy acp`, and `session/new` carries only the job's own entry
+    assert acp_argv("/u/agy") == ["/u/agy", "acp"]
+    assert mcp_entries(spec()) == []
