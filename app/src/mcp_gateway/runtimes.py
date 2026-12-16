@@ -98,7 +98,7 @@ class Admin:
         entries: tuple[str, ...] = ()
         if hasattr(runtime, "user_entries"):
             entries = tuple(self.store.registration_names("codex"))
-        result = await contract_check(runtime, self.settings.allowed_roots[0], entries)
+        result = await contract_check(runtime, self.settings.check_root, entries)
         self.store.record_runtime_check(name, passed=result.passed, cli_version=result.cli_version,
                                         reason=result.reason, steps=result.steps)
         return result

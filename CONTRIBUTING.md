@@ -7,7 +7,7 @@ This repository has one owner and takes no outside contributions. These rules ar
 1. Change application code here. Copy a blueprint fix in from the library repository as [architecture.md](architecture.md#taking-blueprint-fixes) describes, and keep the project's path changes. Report a feature made here, such as `public_path`, back to the library, so the blueprint can take it.
 2. Run the tests in Docker, never on the host (next section).
 3. Record the change under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), and update `project.yaml` `based_on` when the blueprint version changes.
-4. Update every document whose facts changed: [README.md](README.md), [docs/](docs/), [deployment/README.md](deployment/README.md), and [SECURITY.md](SECURITY.md). Check each parameter name, default, and command against the code. Keep every name, folder, and port as the MCP service layout v2 of the library says (`references/mcp-service-layout.md`).
+4. Update every document whose facts changed: [README.md](README.md), [docs/](docs/), [deployment/README.md](deployment/README.md), and [SECURITY.md](SECURITY.md). Check each parameter name, default, and command against the code. Keep every name, folder, and port as the MCP service layout v3 of the library says (`references/mcp-service-layout.md`): eight folder categories, secrets as files, team folders as data. Keep secret values and personal paths out of every file.
 
 ## Run the tests
 

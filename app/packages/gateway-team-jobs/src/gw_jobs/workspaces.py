@@ -1,7 +1,7 @@
 """Team folders: one shared working folder per team under `[workspaces].root`, and their cleanup.
 
 A new session that names no `cwd` works in its team's folder `<root>/<team label>`, such as
-`~/code/mcp-agent-gateway-workspaces/1.3`, so every worker and peer of the team reads and writes the same files.
+`~/.local/share/mcp-agent-gateway/teams/1.3` (the default root in the data folder since layout v3), so every worker and peer of the team reads and writes the same files.
 The gateway removes a team folder once the team has no queued or running job and no activity for
 `[workspaces].idle_days`; `gw-admin teams clean` removes them on demand.
 

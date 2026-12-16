@@ -35,19 +35,23 @@ The folder that holds the file is the configuration folder (mode `0700`; the fil
 | Folder | Path (override) | Holds | Back up |
 | --- | --- | --- | --- |
 | Runtime | `~/.mcp-agent-gateway/` | The `.venv` and the copied service templates; disposable, rebuilt on upgrade | No |
-| Configuration | `$XDG_CONFIG_HOME/mcp-agent-gateway/`, default `~/.config/mcp-agent-gateway/`, mode `0700` (`GW_CONFIG` names the file) | `config.toml` (mode `0600`), seeded by `gw-admin setup` and edited by you; the same-host Codex key file `mcp-agent-gateway-codex.env` (mode `0600`) | Yes, keep it private |
-| Data | `$XDG_DATA_HOME/mcp-agent-gateway/`, default `~/.local/share/mcp-agent-gateway/` (`GW_DATA_DIR` or `data_dir`) | The database with the hashed client keys, and its backups | Yes, the main backup |
-| Logs | journald on Linux; on macOS `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log` (launchd) | Output of the service; the gateway writes no log file itself | No |
+| Configuration | Linux `$XDG_CONFIG_HOME/mcp-agent-gateway/`, default `~/.config/mcp-agent-gateway/`, mode `0700`; macOS `~/Library/Application Support/mcp-agent-gateway/config/` (`GW_CONFIG` names the file) | `config.toml` (mode `0600`), seeded by `gw-admin setup` and edited by you; the same-host Codex key file `mcp-agent-gateway-codex.env` (mode `0600`). No secret value | Yes, keep it private |
+| Secrets | `<configuration folder>/secrets/` on Linux (mode `0700`), `~/Library/Application Support/mcp-agent-gateway/secrets/` on macOS, `/run/secrets` in Docker (`GW_SECRETS_DIR`) | One file per secret, mode `0600`; see below | Yes, keep it private |
+| Data | Linux `$XDG_DATA_HOME/mcp-agent-gateway/`, default `~/.local/share/mcp-agent-gateway/`; macOS `~/Library/Application Support/mcp-agent-gateway/data/`; Docker `/data` (`GW_DATA_DIR` or `data_dir`) | The database with the hashed client keys and its backups, and the team folders in `teams/` | Yes, the main backup |
+| State | Linux `$XDG_STATE_HOME/mcp-agent-gateway/`, default `~/.local/state/mcp-agent-gateway/`; macOS `~/Library/Application Support/mcp-agent-gateway/state/`; Docker `/state` (`GW_STATE_DIR`) | Nothing yet | No |
+| Cache | Linux `$XDG_CACHE_HOME/mcp-agent-gateway/`, default `~/.cache/mcp-agent-gateway/`; macOS `~/Library/Caches/mcp-agent-gateway/`; Docker `/cache` (`GW_CACHE_DIR`) | Nothing yet; the gateway runs with the folder empty or missing | No |
+| Runtime files | Linux `$XDG_RUNTIME_DIR/mcp-agent-gateway/`; macOS `$TMPDIR/mcp-agent-gateway/`; Docker `/tmp/mcp-agent-gateway` (`GW_RUN_DIR`) | Nothing yet | No |
+| Logs | journald on Linux (`journalctl --user -u mcp-agent-gateway`); macOS `~/Library/Logs/mcp-agent-gateway/out.log` and `err.log` (launchd); Docker `docker compose logs gateway` (`local` driver); `GW_LOG_DIR` names the file-log folder | Output of the service; the gateway writes no log file itself | No |
 
-- `$XDG_STATE_HOME/mcp-agent-gateway/` (default `~/.local/state/mcp-agent-gateway/`) is the state folder for disposable files such as logs and caches. The gateway writes nothing there today, but no allowed root may overlap it.
-- The gateway reads no `secrets/` folder: it has no credential file of its own. Client keys live with the clients, and the CLI logins stay in each CLI's own folder (`~/.claude`, `~/.codex`, `~/.gemini`). The one exception is the same-host Codex key file in the configuration folder (layout v2 allows a key file that the app writes for a same-host client, mode `0600`).
+- The gateway writes nothing to the state, cache, runtime-file, or log folders today, but no allowed root may overlap them or the other folders above.
+- Secrets are files, never environment values. The gateway reads secret `<name>` from the file that `GW_<NAME>_FILE` names, else `$CREDENTIALS_DIRECTORY/<name>` (systemd `LoadCredential=`), else the secrets folder, and refuses a file that group or others can access (mode `0600` or `0400`). No setting reads a secret yet: client keys live with the clients, the gateway stores only their hashes, and the CLI logins stay in each CLI's own folder (`~/.claude`, `~/.codex`, `~/.gemini`). `mcp-gateway check` lists each secret file by name. The one key file in the configuration folder is the same-host Codex key file (the layout allows a key file that the app writes for a same-host client, mode `0600`).
 - Retention: results `[results].ttl_s` (default 7 days), audit rows (default 90 days), and 7 daily database backups.
 - The shell sees the same defaults as the service: the unit sets only `HOME` and `PATH`, so `gw-admin` needs no wrapper. Set `GW_CONFIG` or `GW_DATA_DIR` in your shell only if you moved those folders.
 
 ## Write the file
 
 - `gw-admin setup --root <folder>` seeds `config.toml`: `allowed_roots` from the `--root` folders (repeat the flag for more), and each runtime's `cli`, `enabled`, and `approvals` after a contract check. It keeps every other value already in the file, creates the file with mode `0600` and its folder with mode `0700`, and removes the ignored 0.5.0 `[limits]` keys. After that the file is yours: edit it by hand.
-- `--root` is required when no file exists, and replaces `allowed_roots` when given. `gw-admin setup --check` runs the checks and writes nothing.
+- `--root` is optional, also on the first run: without it `allowed_roots` is `[]` and every session works in its team folder in the data folder. A given `--root` replaces `allowed_roots`. `gw-admin setup --check` runs the checks and writes nothing.
 - Every other setting: copy [app/config.example.toml](../app/config.example.toml) and edit it by hand.
 - Restart the service after an edit; the gateway reads the file only at start: `launchctl kickstart -k gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user restart mcp-agent-gateway` on Linux.
 
@@ -68,7 +72,7 @@ The folder that holds the file is the configuration folder (mode `0700`; the fil
 | `public_hostname` | string | `""` | Empty, or a DNS name with no scheme, port, or path. Set it to the host name that a tunnel or reverse proxy in front of the gateway sends; the `Host` check then also accepts it |
 | `public_path` | string | `""` | Empty, or a path such as `/agents`: a leading `/`, then letters, digits, `_`, or `-`, with no trailing `/`, and not `/healthz`. The gateway then serves the same MCP endpoint at this path as well as at `/mcp`. Set it when a tunnel or reverse proxy shares one host name between services by path and forwards the path unchanged |
 | `allowed_origins` | list of strings | `[]` | Each entry `https://<host>` or `http://<host>[:port]`. A request with an `Origin` header must match one entry, else 403; a request without `Origin` passes |
-| `allowed_roots` | list of strings | none, required | At least one entry. Each must be absolute, an existing directory, and neither `/` nor the home directory, and may not contain or lie inside the runtime, configuration, data, or state folder. A job's `cwd` must equal or lie under one of them |
+| `allowed_roots` | list of strings | `[]` | May be empty while `[workspaces].enabled` is true: clients then name no `cwd` and every session works in its team folder; with `[workspaces].enabled = false` it needs at least one entry. Each entry must be absolute, an existing directory, and neither `/` nor the home directory, and may not equal, contain, or lie inside the runtime, configuration, secrets, data, state, cache, log, or runtime-file folder. A job's `cwd` must equal or lie under one of them, or lie strictly inside the team-folder root |
 | `data_dir` | string | `""` | Empty or an absolute path; `GW_DATA_DIR` overrides it. Empty means `$XDG_DATA_HOME/mcp-agent-gateway`, else `~/.local/share/mcp-agent-gateway`. |
 | `keepalive_s` | integer | `15` | 0 to 25. Interval of SSE comment lines on long responses, such as `wait`; `0` turns them off |
 | `notify_codex` | boolean | `true` | Send a message to the Codex thread that assigned a job when it ends `done`, `needs_input`, or `failed` ([usage.md](usage.md#codex-completion-messages)). Needs `[runtimes.codex].cli` to be an executable file, even with `enabled = false` |
@@ -81,7 +85,7 @@ The folder that holds the file is the configuration folder (mode `0700`; the fil
 - `::1` is for hosts where `localhost` resolves to IPv6 only: local clients must then use `localhost`, not `[::1]`, because the `Host` allow-list has no `[::1]` entry.
 - `gw-admin setup` keeps `listen_host` and every other key it does not manage; the Docker image seeds `listen_host = "0.0.0.0"` on its first start.
 
-Keep the runtime, configuration, data, and state folders (and the clone) outside every allowed root: the gateway refuses an `allowed_roots` entry that overlaps the four folders, and a `cwd` that is, contains, or lies under the configuration or data folder with `cwd_not_allowed`. `workspaces.root` and the work areas obey the same rule, and neither may be `/` or your home folder. This keeps them from being a working folder only; it is not isolation: workers run as your user and can still read them ([SECURITY.md](../SECURITY.md)).
+Keep the gateway's folders (and the clone) outside every allowed root: the gateway refuses an `allowed_roots` entry that overlaps any folder of the table above, and a `cwd` that is, contains, or lies under the configuration or data folder with `cwd_not_allowed`. The one exception is a path strictly inside the team-folder root `<data folder>/teams`, which the gateway made for that purpose. `workspaces.root` obeys the same rule, and neither may be `/` or your home folder. This keeps them from being a working folder only; it is not isolation: workers run as your user and can still read them ([SECURITY.md](../SECURITY.md)).
 
 ## peers table
 
@@ -91,13 +95,13 @@ Keep the runtime, configuration, data, and state folders (and the clone) outside
 
 ## workspaces table
 
-Team folders: each team gets its own folder under `root`, and a new session called without `cwd` works there (unless the team's newest session works in a project folder that the client named: then the team keeps working there until the client names its team folder again), so the workers of one team read and write the same files.
+Team folders are data: each team gets its own folder under `root` (by default `<data folder>/teams`, so the database backup carries them), and a new session called without `cwd` works there (unless the team's newest session works in a project folder that the client named: then the team keeps working there until the client names its team folder again), so the workers of one team read and write the same files.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | `false`: no team folders; a new session needs `cwd` again (`invalid_argument` with `field: "cwd"`) |
-| `root` | absolute path | `<first allowed root>/mcp-agent-gateway-workspaces` | Parent folder of the team folders, such as `~/code/mcp-agent-gateway-workspaces/1.3`. It must lie strictly inside an allowed root and outside `data_dir` and the configuration folder |
-| `idle_days` | integer, 0 or more | `7` | The hourly cleanup deletes a team folder this many days after the team's last activity; `0` turns the cleanup off |
+| `root` | absolute path | `<data folder>/teams` | Parent folder of the team folders: `~/.local/share/mcp-agent-gateway/teams/1.3` on Linux, `~/Library/Application Support/mcp-agent-gateway/data/teams/1.3` on macOS, `/data/teams/1.3` in Docker. Only an explicit `root` moves them; `allowed_roots` alone does not. A `root` you set must lie strictly inside an allowed root, such as `<first allowed root>/mcp-agent-gateway-workspaces`, and may not equal, contain, or lie inside any gateway folder; those folders are then your data, outside the gateway's folders |
+| `idle_days` | integer, 0 or more | `7` | The hourly cleanup deletes a team folder, with every file in it, this many days after the team's last activity: that deletes data, so copy out what you keep or raise it; `0` turns the cleanup off |
 
 The gateway makes a team folder (mode `0700`) with a marker file `.mcp-agent-gateway-team` on the team's first job without `cwd`, and again when a follow-up finds it gone. The last activity of a team is the latest of its opening, its jobs' events, and the sessions that work in its folder.
 

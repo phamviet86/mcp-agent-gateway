@@ -1,4 +1,4 @@
-"""`gw-admin service install` and `gw-admin service uninstall` (contract 0903, MCP service layout v2).
+"""`gw-admin service install` and `gw-admin service uninstall` (contract 0903, MCP service layout v3).
 
 `install` renders the launchd agent (macOS) or the systemd user unit (Linux) from the templates in the install
 folder's `service/`, writes it, loads it with `launchctl` or `systemctl --user`, and waits up to 15 seconds for
@@ -6,8 +6,13 @@ folder's `service/`, writes it, loads it with `launchctl` or `systemctl --user`,
 
 There is no `--tunnel`: 1.0.0 listens on 127.0.0.1 unless `listen_host` says otherwise, and reaching it from beyond the host is the host's job
 (ADR 0023). Every name is `mcp-agent-gateway`: unit `mcp-agent-gateway.service`, launchd label
-`local.mcp-agent-gateway`. macOS logs go to `~/Library/Logs/mcp-agent-gateway.{out,err}.log` (rotate them with
-`newsyslog`, deployment/README.md); Linux logs are in journald. The gateway writes no file log of its own.
+`local.mcp-agent-gateway`. macOS logs go to `~/Library/Logs/mcp-agent-gateway/{out,err}.log`, a folder `install`
+creates with mode 0700 (rotate them with `newsyslog`, deployment/README.md); Linux logs are in journald.
+The gateway writes no file log of its own.
+
+Layout v3 (ADR 0027): the systemd unit creates the configuration, state, cache, logs, and runtime folders with its
+directory directives, and `install` writes one `LoadCredential=<name>:<file>` line per file in the secrets folder,
+so the gateway reads each secret from `$CREDENTIALS_DIRECTORY`; with no secret file the unit has no such line.
 
 Seams: `GW_INSTALL_DIR` names the install folder (default: the folder that holds the virtual environment), and
 `GW_SERVICE_PLATFORM` (`darwin` or `linux`) picks the branch (default: `sys.platform`).
@@ -26,7 +31,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, TextIO
 
-from mcp_gateway.settings import Settings
+from mcp_gateway.settings import INSTALL_NAME, SECRET_NAME, Settings, secrets_dir
 
 LABEL = "local.mcp-agent-gateway"
 UNIT = "mcp-agent-gateway"
@@ -61,10 +66,27 @@ def service_file(plat: str, home: Path) -> Path:
     return home / ".config" / "systemd" / "user" / f"{UNIT}.service"
 
 
+def mac_log_dir(home: Path) -> Path:
+    return home / "Library" / "Logs" / INSTALL_NAME
+
+
 def log_hint(plat: str, home: Path) -> str:
     if plat == "darwin":
-        return f"{home}/Library/Logs/mcp-agent-gateway.err.log"
+        return f"{mac_log_dir(home)}/err.log"
     return f"journalctl --user -u {UNIT}"
+
+
+def credential_lines() -> str:
+    """One `LoadCredential=<name>:<absolute file>` line per secret file in the secrets folder, sorted by name.
+
+    That `LoadCredential=` works in a user unit is unverified (MCP service layout v3); the gateway falls back to
+    reading the secrets folder itself, so a host where it fails still runs.
+    """
+    folder = secrets_dir()
+    if not folder.is_dir():
+        return ""
+    names = sorted(e.name for e in folder.iterdir() if e.is_file() and SECRET_NAME.fullmatch(e.name))
+    return "".join(f"LoadCredential={name}:{folder.resolve() / name}\n" for name in names)
 
 
 def service_path(settings: Settings, plat: str, home: Path) -> str:
@@ -78,9 +100,10 @@ def service_path(settings: Settings, plat: str, home: Path) -> str:
     return ":".join(seen)
 
 
-def render(template: Path, *, home: Path, project: Path, path: str) -> str:
+def render(template: Path, *, home: Path, project: Path, path: str, credentials: str = "") -> str:
     return (template.read_text(encoding="utf-8").replace("{{HOME}}", str(home))
-            .replace("{{PROJECT_DIR}}", str(project)).replace("{{PATH}}", path))
+            .replace("{{PROJECT_DIR}}", str(project)).replace("{{PATH}}", path)
+            .replace("{{CREDENTIALS}}\n", credentials).replace("{{CREDENTIALS}}", credentials.rstrip("\n")))
 
 
 def _run(argv: list[str]) -> tuple[int, str]:
@@ -142,7 +165,12 @@ def install(args: argparse.Namespace, settings: Settings, out: TextIO, err: Text
     file = service_file(plat, home)
     if file.exists():
         _unload(plat, uid)
-    text = render(template, home=home, project=project, path=service_path(settings, plat, home))
+    credentials = credential_lines() if plat == "linux" else ""
+    text = render(template, home=home, project=project, path=service_path(settings, plat, home),
+                  credentials=credentials)
+    if plat == "darwin":
+        # launchd writes out.log and err.log into this folder; it is made here, before the agent loads.
+        mac_log_dir(home).mkdir(parents=True, mode=0o700, exist_ok=True)
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(text, encoding="utf-8")
     print(f"wrote {file}", file=out)

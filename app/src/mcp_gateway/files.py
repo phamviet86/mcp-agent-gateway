@@ -217,6 +217,9 @@ class FileChannel:
         self.route = re.compile("^(?:" + "|".join(re.escape(p) for p in self.prefixes) + ")/files/(" + TOKEN
                                 + r")(/form)?$")
         self.gateway_dirs = (os.path.realpath(settings.data_dir), os.path.realpath(settings.config_dir))
+        # Team folders in the default root <data folder>/teams are data the clients work in (ADR 0027): a path
+        # strictly inside that root is not a gateway folder.
+        self.team_area = os.path.realpath(settings.workspace_root) if settings.workspace_root else None
 
     # ---- limits and URLs ----------------------------------------------------------------------
 
@@ -237,6 +240,8 @@ class FileChannel:
     # ---- path safety (synchronous; call through a thread) -------------------------------------
 
     def _gateway_check(self, real: str, field: str = "path") -> None:
+        if self.team_area and real != self.team_area and inside(real, self.team_area):
+            return
         if any(inside(real, g) or inside(g, real) for g in self.gateway_dirs):
             raise invalid(field, "that path is in a gateway folder")
 

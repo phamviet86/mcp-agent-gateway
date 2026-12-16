@@ -6,6 +6,18 @@ Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp
 
 Three changes merged: team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) with the install folder `~/.mcp-agent-gateway`; the file channel (`upload`, `download`, `files`, the one-time ticket URLs, and `[files]`; cases `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`); and the `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`; cases `T0203-59`, `T0607-38`, `T0607-39`, `T0607-41`, `T0903-27`, and the live case `T0607-40`). Run in Docker from the project folder on the merged tree: contract suite 271 passed, 17 deselected, 0 failed, 755.9 s; package unit tests 122 passed, 0 failed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). `T0701-02` found every case id and the type check `T0203-41` passed. `tools/list` cases `T0602-19`, `T0602-78`, `T0602-94`, and `T0401-27` expect the three file tools, and `T0602-94` and `T0602-95` also expect `connectors` in each runtime entry. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live. The 1.0.0 counts below are unchanged.
 
+## Unreleased: MCP service layout v3 (2026-12-16)
+
+Ported the library's MCP service layout v3 ([CHANGELOG.md](CHANGELOG.md#breaking-changes)): team folders in `<data folder>/teams`, optional `allowed_roots`, secrets as files, the eight folder categories, systemd directory directives, macOS folders under `~/Library`, and the `local` Docker logging driver. Run in Docker (`docker compose -f tests/docker/compose.yaml ...`, behind the session's TLS proxy with `GW_EXTRA_CA_DIR` and `GW_BUILD_NETWORK=host`):
+
+| Check | Result |
+| --- | --- |
+| Contract suite | 279 passed, 17 deselected (`live`), 0 failed, 819 s. New: `T0203-60`, `T0903-32` to `T0903-34`; changed: `T0903-03`, `T0903-04`, `T0903-06`, `T0903-15`, `T0903-20`. `T0203-41` (mypy strict) passed |
+| Package tests | 122 passed: `sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10 |
+| Production image | built from the root `compose.yaml` with `UID=1000 GID=1000` and a temporary `secrets/example-key` (mode `0600`) granted through a Compose override; `up -d --wait` reached `healthy`; `/healthz` 200, 421 for another `Host`, 401 for `/mcp` without a key; the port is published as `127.0.0.1:8766` only; logging driver `local`; the gateway ran as uid 1000; `catalog` showed `workspace_root` `/data/teams` beside `allowed_roots` `["/work"]`; `mcp-gateway check` printed `ok secrets /run/secrets: example-key (folder)` and no value; `/data`, `/cache`, and `/state` had mode `0700`, only the data and home volumes existed, and `/run/secrets/example-key` kept mode `0600` |
+
+Not verified: `LoadCredential=` in a real systemd user unit, the Keychain, launchd and systemd behaviour of the new unit and agent on real hosts, `newsyslog` rotation, a team folder made in `/data/teams` by a real job (the container's CLIs were not signed in; cases `T0903-34` and `T0203-60` cover the engine path), and real CLI logins in the container.
+
 ## Unreleased: MCP service layout v2 (2026-12-16)
 
 Renamed every install name to `mcp-agent-gateway` and applied the library's layout v2 (see [CHANGELOG.md](CHANGELOG.md#breaking-changes)). Run in Docker (`docker compose -f tests/docker/compose.yaml ...`, behind the session's TLS proxy with `GW_EXTRA_CA_DIR` and `GW_BUILD_NETWORK=host`):

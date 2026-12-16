@@ -52,6 +52,9 @@ services:
     command: ["/opt/venv/bin/pytest", "-m", "unit or integration", "--junitxml=/out/junit.xml", "-rs"]
     volumes:
       - ..:/project/tests:ro
+      # T0903-32 reads the install files that the test image does not copy.
+      - ../../compose.yaml:/project/compose.yaml:ro
+      - ../../deployment/docker/Dockerfile:/project/deployment/docker/Dockerfile:ro
       - ../../out:/out
       - work:/work
   packages:

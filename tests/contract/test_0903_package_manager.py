@@ -25,12 +25,12 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, PUBLIC, ROOT, WORK, Gateway, assign, fake_client,
-                      group_alive, pid_alive, runs, wait_for)
+from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, PUBLIC, ROOT, WORK, Gateway, assign, err, fake_client,
+                      group_alive, pid_alive, run, runs, wait_for)
 
 PROD_VENV = Path(os.environ.get("GW_PROD_VENV", "/opt/prod-venv"))
 TESTER_HOME = "/home/tester"
-PROJECT_DIR = f"{TESTER_HOME}/.mcp-agent-gateway"  # the runtime folder that holds .venv (MCP service layout v2)
+PROJECT_DIR = f"{TESTER_HOME}/.mcp-agent-gateway"  # the runtime folder that holds .venv (MCP service layout v3)
 KEY_SHAPED = re.compile(r"gwk_[0-9a-f]{8}_|gwc_[0-9a-f]{8}_|sk-[A-Za-z0-9]{16,}|[A-Za-z0-9+_-]{40,}")
 DEV_ONLY = ("pytest", "pytest-asyncio", "pytest-timeout", "mypy", "pglast", "gw-testkit")
 
@@ -38,7 +38,8 @@ DEV_ONLY = ("pytest", "pytest-asyncio", "pytest-timeout", "mypy", "pglast", "gw-
 def render(template: str) -> str:
     text = (APP_DIR / "service" / template).read_text()
     path = f"{TESTER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
-    return text.replace("{{HOME}}", TESTER_HOME).replace("{{PROJECT_DIR}}", PROJECT_DIR).replace("{{PATH}}", path)
+    return (text.replace("{{HOME}}", TESTER_HOME).replace("{{PROJECT_DIR}}", PROJECT_DIR).replace("{{PATH}}", path)
+            .replace("{{CREDENTIALS}}\n", ""))
 
 
 @pytest.mark.unit
@@ -81,7 +82,9 @@ def test_t0903_03_check(tmp_path: Path) -> None:
     lines = proc.stdout.strip().splitlines()
     assert [line.split()[:3] for line in lines] == [
         ["ok", "config", str(config)], ["ok", "database", str(tmp_path / "data")], ["ok", "notify_codex", "true"],
+        ["ok", "secrets", f"{tmp_path}/.config/mcp-agent-gateway/secrets:"],
         ["ok", "runtime", "fake:"], ["ok", "runtime", "fake-bare:"]]
+    assert lines[3].endswith(": none"), lines[3]
 
 
 INVALID = [
@@ -91,7 +94,8 @@ INVALID = [
     ({"allowed_roots": ["work"]}, "allowed_roots"),
     ({"allowed_roots": ["/"]}, "allowed_roots"),
     ({"allowed_roots": ["$HOME"]}, "allowed_roots"),
-    ({"allowed_roots": []}, "allowed_roots"),
+    # empty allowed_roots: allowed since layout v3 while team folders are on (T0903-34), refused when they are off
+    ({"allowed_roots": [], "workspaces": {"enabled": False}}, "allowed_roots"),
     ({"keepalive_s": 40}, "keepalive_s"),
     # removed in 0.3.0 by decision 11: the runtime CLIs own sandbox and network access
     ({"policy": {"on_unknown": "allow"}}, "policy"),
@@ -226,6 +230,11 @@ def test_t0903_06_systemd_template(tmp_path: Path) -> None:
     assert service["Restart"] == "on-failure" and service["KillMode"] == "control-group"
     assert int(service["TimeoutStopSec"]) > 30
     assert parser["Install"]["WantedBy"] == "default.target"
+    # MCP service layout v3: the unit creates every folder but the data folder, each with mode 0700
+    for kind in ("Configuration", "State", "Cache", "Logs", "Runtime"):
+        assert service[f"{kind}Directory"] == "mcp-agent-gateway", kind
+        assert service[f"{kind}DirectoryMode"] == "0700", kind
+    assert "LoadCredential" not in service   # no secret file, no credential line
 
 
 @pytest.mark.unit
@@ -376,8 +385,14 @@ def test_t0903_15_setup_failures_check_and_rewrite(tmp_path: Path) -> None:
     proc = gw_admin(env, "setup", "--check")
     assert proc.returncode == 1 and config.read_bytes() == before
     fresh = setup_env(tmp_path / "second", bin_dir)
-    assert gw_admin(fresh, "setup").returncode == 2 and not Path(fresh["GW_CONFIG"]).exists()
-    assert gw_admin(fresh, "setup", "--root", "relative/path").returncode == 2
+    assert gw_admin(fresh, "setup", "--root", "relative/path").returncode == 2 and not Path(fresh["GW_CONFIG"]).exists()
+    # Layout v3 (ADR 0027): a first setup without --root writes no allowed root; the contract check and every session
+    # work in the team folders of the data folder
+    proc = gw_admin(fresh, "setup")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert tomllib.loads(Path(fresh["GW_CONFIG"]).read_text())["allowed_roots"] == []
+    teams = tmp_path / "second" / "xdg" / "mcp-agent-gateway" / "teams"
+    assert teams.is_dir() and stat_mode(teams) == 0o700 and not [p for p in teams.iterdir() if p.name.startswith("gw-")]
 
 
 def launch_stand_ins(folder: Path) -> Path:
@@ -465,7 +480,7 @@ def test_t0903_19_setup_and_service_live() -> None:
     """On the user's Mac: gw-admin setup, then service install with launchd; each signed-in runtime passes."""
 
 
-# ---- install layout (T0903-20, MCP service layout v2) ---------------------------------------------------
+# ---- install layout (T0903-20, MCP service layout v3) ---------------------------------------------------
 
 
 def healthy(port: int) -> bool:
@@ -497,6 +512,7 @@ def test_t0903_20_install_layout(tmp_path: Path) -> None:
         assert proc.returncode == 0, proc.stdout + proc.stderr
         config = config_dir / "config.toml"      # seeded by setup, edited by the owner afterwards: config
         assert config.is_file() and stat_mode(config) == 0o600 and stat_mode(config_dir) == 0o700
+        assert stat_mode(config_dir / "secrets") == 0o700 and not list((config_dir / "secrets").iterdir())
         serve_log = (tmp_path / "serve.log").open("wb")
         serve = subprocess.Popen([MCP_GATEWAY, "serve"], env=env, stdout=serve_log, stderr=serve_log)
         assert wait_for(lambda: healthy(8766), 30), (tmp_path / "serve.log").read_text()[-2000:]
@@ -508,10 +524,11 @@ def test_t0903_20_install_layout(tmp_path: Path) -> None:
         plist = home / "Library" / "LaunchAgents" / "local.mcp-agent-gateway.plist"
         unit = home / ".config" / "systemd" / "user" / "mcp-agent-gateway.service"
         parsed = plistlib.loads(plist.read_bytes())
-        logs = home / "Library" / "Logs"
+        logs = home / "Library" / "Logs" / "mcp-agent-gateway"    # layout v3: one folder, made by install
         assert parsed["Label"] == "local.mcp-agent-gateway" and unit.is_file()
-        assert parsed["StandardOutPath"] == str(logs / "mcp-agent-gateway.out.log")
-        assert parsed["StandardErrorPath"] == str(logs / "mcp-agent-gateway.err.log")
+        assert parsed["StandardOutPath"] == str(logs / "out.log")
+        assert parsed["StandardErrorPath"] == str(logs / "err.log")
+        assert logs.is_dir() and stat_mode(logs) == 0o700
         assert ["launchctl", "bootstrap", f"gui/{uid}", str(plist)] in calls(log)
         assert ["systemctl", "--user", "enable", "--now", "mcp-agent-gateway"] in calls(log)
         proc = gw_admin(env, "connect", "claude-code", "--cli", str(claude))
@@ -841,3 +858,158 @@ def test_t0903_31_setup_keeps_listen_host(tmp_path: Path) -> None:
     data = tomllib.loads(config.read_text())
     assert data["listen_host"] == "0.0.0.0" and data["allowed_roots"] == [str(root)] and data["port"] == 8766
     assert all(data["runtimes"][n]["enabled"] is True for n in ("claude", "codex", "antigravity"))
+
+
+# ---- MCP service layout v3 (T0903-32 to T0903-34, ADR 0027) ---------------------------------------------
+
+LAYOUT_VARS = ("GW_CONFIG", "GW_DATA_DIR", "GW_SECRETS_DIR", "GW_STATE_DIR", "GW_CACHE_DIR", "GW_LOG_DIR", "GW_RUN_DIR",
+               "GW_PLATFORM", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+               "CREDENTIALS_DIRECTORY", "TMPDIR")
+
+
+def layout(monkeypatch: pytest.MonkeyPatch, home: Path, **env: str) -> dict[str, str | None]:
+    """The folder of each data category as the settings resolve it, for `home` and the given variables."""
+    from mcp_gateway import settings as s
+
+    for name in LAYOUT_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    run_dir = s.run_dir()
+    return {"config": str(s.config_path()), "secrets": str(s.secrets_dir()), "data": str(s.default_data_dir()),
+            "state": str(s.state_dir()), "cache": str(s.cache_dir()), "logs": str(s.log_dir()),
+            "run": str(run_dir) if run_dir else None, "runtime": str(s.runtime_dir()),
+            "teams": str(s.teams_dir(s.default_data_dir()))}
+
+
+@pytest.mark.unit
+def test_t0903_32_folder_layout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The eight categories on Linux (XDG defaults and variables), macOS (~/Library), and in the container."""
+    h = tmp_path / "home"
+    n = "mcp-agent-gateway"
+    assert layout(monkeypatch, h, GW_PLATFORM="linux") == {
+        "config": f"{h}/.config/{n}/config.toml", "secrets": f"{h}/.config/{n}/secrets",
+        "data": f"{h}/.local/share/{n}", "state": f"{h}/.local/state/{n}", "cache": f"{h}/.cache/{n}",
+        "logs": f"{h}/.local/state/log/{n}", "run": None, "runtime": f"{h}/.{n}", "teams": f"{h}/.local/share/{n}/teams"}
+    x = tmp_path / "xdg"
+    linux = layout(monkeypatch, h, GW_PLATFORM="linux", XDG_CONFIG_HOME=f"{x}/c", XDG_DATA_HOME=f"{x}/d",
+                   XDG_STATE_HOME=f"{x}/s", XDG_CACHE_HOME=f"{x}/k", XDG_RUNTIME_DIR="/run/user/1000")
+    assert linux == {"config": f"{x}/c/{n}/config.toml", "secrets": f"{x}/c/{n}/secrets", "data": f"{x}/d/{n}",
+                     "state": f"{x}/s/{n}", "cache": f"{x}/k/{n}", "logs": f"{x}/s/log/{n}", "run": f"/run/user/1000/{n}",
+                     "runtime": f"{h}/.{n}", "teams": f"{x}/d/{n}/teams"}
+    assert layout(monkeypatch, h, GW_PLATFORM="linux", XDG_CONFIG_HOME="relative")["config"] == f"{h}/.config/{n}/config.toml"
+    support = f"{h}/Library/Application Support/{n}"
+    assert layout(monkeypatch, h, GW_PLATFORM="darwin", TMPDIR="/var/folders/x/T", XDG_CONFIG_HOME=f"{x}/c") == {
+        "config": f"{support}/config/config.toml", "secrets": f"{support}/secrets", "data": f"{support}/data",
+        "state": f"{support}/state", "cache": f"{h}/Library/Caches/{n}", "logs": f"{h}/Library/Logs/{n}",
+        "run": f"/var/folders/x/T/{n}", "runtime": f"{h}/.{n}", "teams": f"{support}/data/teams"}
+    container = layout(monkeypatch, h, GW_CONFIG="/config/config.toml", GW_SECRETS_DIR="/run/secrets", GW_STATE_DIR="/state",
+                       GW_CACHE_DIR="/cache", GW_RUN_DIR="/tmp/mcp-agent-gateway", GW_LOG_DIR="/logs")
+    assert {k: container[k] for k in ("config", "secrets", "state", "cache", "run", "logs")} == {
+        "config": "/config/config.toml", "secrets": "/run/secrets", "state": "/state", "cache": "/cache",
+        "run": "/tmp/mcp-agent-gateway", "logs": "/logs"}
+    # the image sets these variables, and compose.yaml repeats them, so the container runs the same code path
+    dockerfile = (ROOT / "deployment" / "docker" / "Dockerfile").read_text()
+    for name, value in (("GW_CONFIG", "/config/config.toml"), ("GW_DATA_DIR", "/data"), ("GW_SECRETS_DIR", "/run/secrets"),
+                        ("GW_STATE_DIR", "/state"), ("GW_CACHE_DIR", "/cache")):
+        assert f"{name}={value}" in dockerfile, name
+    compose = (ROOT / "compose.yaml").read_text()
+    assert re.search(r"(?m)^    logging:\n      driver: local$", compose), "the local logging driver"
+    assert "driver: json-file" not in compose
+    assert not [m for m in re.findall(r"(?m)^      - (\S+)$", compose) if m.endswith(":/cache")], "the cache has no volume"
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(300)
+def test_t0903_33_secret_files(gateway_factory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """Secrets are files: `GW_<NAME>_FILE`, then `$CREDENTIALS_DIRECTORY`, then the secrets folder; 0600 or
+    stricter; `check` names them without values; `service install` passes them with `LoadCredential=`."""
+    from mcp_gateway import settings as s
+
+    for name in LAYOUT_VARS:
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    folder = home / ".config" / "mcp-agent-gateway" / "secrets"
+    folder.mkdir(parents=True, mode=0o700)
+    value = f"sv-{secrets.token_hex(8)}"
+    (folder / "example-key").write_text(value + "\n")
+    (folder / "example-key").chmod(0o600)
+    assert s.read_secret("example-key") == value and s.secret_path("example-key") == (folder / "example-key", "folder")
+    creds = tmp_path / "creds"
+    creds.mkdir()
+    (creds / "example-key").write_text("from-systemd")
+    (creds / "example-key").chmod(0o644)               # systemd's own copies are exempt from the mode check
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(creds))
+    assert s.read_secret("example-key") == "from-systemd"
+    pointed = tmp_path / "pointed"
+    pointed.write_text("from-variable")
+    pointed.chmod(0o400)
+    monkeypatch.setenv("GW_EXAMPLE_KEY_FILE", str(pointed))
+    assert s.read_secret("example-key") == "from-variable" and s.read_secret("absent-key") is None
+    pointed.chmod(0o644)
+    with pytest.raises(s.ConfigError, match="0644"):
+        s.read_secret("example-key")
+    with pytest.raises(s.ConfigError):
+        s.read_secret("../config.toml")
+    monkeypatch.delenv("GW_EXAMPLE_KEY_FILE")
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY")
+    # `mcp-gateway check`: one secrets line with names and sources, never a value; a loose mode fails the check
+    gw = gateway_factory(start=False)
+    env = gw.env(HOME=str(home))
+    proc = subprocess.run([MCP_GATEWAY, "check"], env=env, capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"ok secrets {folder}: example-key (folder)" in proc.stdout.splitlines() and value not in proc.stdout + proc.stderr
+    docker = subprocess.run([MCP_GATEWAY, "check"], env={**env, "GW_SECRETS_DIR": str(creds)}, capture_output=True,
+                            text=True, timeout=120)
+    assert docker.returncode == 1 and "fail secrets" in docker.stdout and "0644" in docker.stdout, docker.stdout
+    # `gw-admin service install` (Linux branch): one LoadCredential= line per secret file, never the value
+    log = launch_stand_ins(tmp_path / "bin")
+    gw.config["allowed_roots"] = [str(WORK)]
+    gw.write_config()
+    gw.start()
+    code, out, errtext = gw.admin("service", "install", env={"HOME": str(home), "GW_SERVICE_PLATFORM": "linux",
+                                                              "GW_INSTALL_DIR": str(APP_DIR),
+                                                              "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})
+    assert code == 0, out + errtext
+    unit = (home / ".config" / "systemd" / "user" / "mcp-agent-gateway.service").read_text()
+    assert f"LoadCredential=example-key:{folder.resolve() / 'example-key'}" in unit.splitlines() and value not in unit
+    assert ["systemctl", "--user", "daemon-reload"] in calls(log)
+
+
+@pytest.mark.integration
+@pytest.mark.timeout(300)
+def test_t0903_34_team_folders_are_data(gateway_factory) -> None:  # type: ignore[no-untyped-def]
+    """Without `[workspaces].root` team folders live in `<data folder>/teams`; a gateway without allowed roots runs
+    sessions there, the file channel reaches them, and owner-chosen roots stay out of every gateway folder."""
+    from mcp_gateway.settings import load_settings
+
+    gw = gateway_factory(config={"allowed_roots": [], "workspaces": {"root": None}})
+    teams = gw.data_dir / "teams"
+    assert load_settings(gw.config_path).workspace_root == os.path.realpath(teams)
+    with gw.client(gw.key(tools="simple")) as client:
+        receipt = run(client, None, "echo in-data", name="t34")
+        assert receipt["cwd"] == os.path.realpath(teams / "1.1"), receipt
+        assert client.wait_job(receipt["job"])["state"] == "done"
+        up = client.call("upload", {"team": "1.1", "path": "note.txt", "content": "aGk="})
+        assert up["path"] == "note.txt" and up["size"] == 2, up
+        assert (teams / "1.1" / "note.txt").read_text() == "hi"
+        refused = err(run(client, gw.data_dir, "echo x", name="t34-data"))
+        assert refused["code"] == "cwd_not_allowed", refused
+    assert os.stat(teams).st_mode & 0o777 == 0o700
+    # owner-chosen roots: a [workspaces].root inside the data folder, and allowed roots on the secrets, cache, and
+    # logs folders, are refused; empty allowed_roots with team folders off is refused
+    probe = gateway_factory(start=False)
+    home = probe.root / "home"
+    for change, key in (({"workspaces": {"root": str(probe.data_dir / "teams")}}, "workspaces.root"),
+                        ({"allowed_roots": [str(home / ".config" / "mcp-agent-gateway" / "secrets")]}, "allowed_roots"),
+                        ({"allowed_roots": [str(home / ".cache" / "mcp-agent-gateway")]}, "allowed_roots"),
+                        ({"allowed_roots": [str(home / ".local" / "state" / "log" / "mcp-agent-gateway")]}, "allowed_roots"),
+                        ({"allowed_roots": [], "workspaces": {"enabled": False}}, "allowed_roots")):
+        for root in change.get("allowed_roots", []):
+            Path(root).mkdir(parents=True, exist_ok=True)
+        bad = gateway_factory(config=change, start=False)
+        proc = subprocess.run([MCP_GATEWAY, "serve"], env=bad.env(HOME=str(home)), capture_output=True, text=True,
+                              timeout=60)
+        assert proc.returncode == 2 and f"configuration error in {key}" in proc.stderr, (key, proc.stderr)

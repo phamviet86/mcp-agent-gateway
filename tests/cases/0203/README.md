@@ -127,6 +127,7 @@ Project cases, not yet in the library's table, that continue the file channel ca
 | Id | Checks | Pass condition | Level |
 | --- | --- | --- | --- |
 | T0203-59 | Four gateways: no `connectors` key; `[runtimes] connectors = true`; `[runtimes] connectors = false` with `[runtimes.fake] connectors = true`; `[runtimes] connectors = true` with `[runtimes.fake] connectors = false`; each runs a `fake` job `probe-connectors`, `probe-env GW_CAP_TOKEN`, `probe-env GW_MCP_URL`, `peer fake echo x` | The first lines are `off`, `on`, `on`, `off` (the runtime key beats the shared key, and the default is off); `set` and `set` every time, and `peer: echo: x`: the worker's own gateway entry works with connectors off | simulated |
+| T0203-60 | Stateless handles (every lookup is scoped by the verified client): three jobs of client key A; their rows in `jobs` right after each receipt; `status` and `wait` on each handle from client key B of another principal; the configured `[results].ttl_s` | Each job handle matches `job_[0-9a-f]{16}` and each session handle `ses_[0-9a-f]{16}`, all distinct; each row exists before the job ends; every job ends `done`; key B gets `not_found` for each handle and tool; `ttl_s` is 604800 | simulated |
 
 ## Moved cases
 

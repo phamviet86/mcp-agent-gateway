@@ -1,13 +1,20 @@
 """Settings of contract 0903: where each folder lives, the file format, defaults, and validation (exit code 2).
 
-Layout (MCP service layout v2): `config.toml` in `$XDG_CONFIG_HOME/mcp-agent-gateway/` is config: `gw-admin setup`
-seeds it and the owner edits it. The data folder holds what only the gateway writes (database, hashed keys).
+Layout (MCP service layout v3, contract 0903, Install layout): eight data categories, each in its own folder on
+Linux (XDG, created by the systemd unit's directory directives), on macOS (`~/Library`), and in the container
+(variables `GW_*` point at the container paths). `config.toml` is config: `gw-admin setup` seeds it and the owner
+edits it. The data folder holds what only the gateway writes and the owner backs up: the database with hashed
+keys and the app-created team folders in `teams/`. Secrets are files, never environment values: `read_secret`
+looks in `GW_<NAME>_FILE`, then `$CREDENTIALS_DIRECTORY` (systemd `LoadCredential=`), then the secrets folder.
+`GW_PLATFORM` (`darwin` or `linux`) is a test seam that picks the folder branch (default: `sys.platform`).
 """
 
 from __future__ import annotations
 
 import os
 import re
+import stat
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,9 +40,10 @@ OLD_LIMITS = {"depth": "peer_jobs_per_hour (peers run at level 1)", "fanout": "p
 RESULT_DEFAULTS = {"ttl_s": 604800, "poll_interval_ms": 10000, "audit_retention_days": 90}
 RUNTIME_KEYS = {"enabled", "cli", "approvals", "connectors"}
 # [workspaces]: one shared folder per team under `root`, the cwd of a new session that names none, removed after
-# `idle_days` without activity (0 keeps it). The default root is a folder of the first allowed root.
+# `idle_days` without activity (0 keeps it). The default root is `<data folder>/teams` (layout v3, ADR 0027).
 WORKSPACE_KEYS = {"enabled", "root", "idle_days"}
-WORKSPACE_DIR = "mcp-agent-gateway-workspaces"
+WORKSPACE_DIR = "mcp-agent-gateway-workspaces"   # the layout v2 default name, for a root the owner sets
+TEAMS_DIR = "teams"          # the default team-folder root `<data folder>/teams` (layout v3, ADR 0027)
 DEFAULT_IDLE_DAYS = 7
 # [files]: the file channel (upload, download, files tools and the one-time URLs beside the MCP endpoint).
 FILES_KEYS = {"enabled", "max_upload_mb", "inline_max_kb", "ticket_ttl_s"}
@@ -48,7 +56,7 @@ RUNTIME_OWNED = "removed in 0.3.0; set sandbox and network access in each runtim
 # Stack decision 12 (2026-12-14): how each runtime CLI is launched and its permission requests answered.
 APPROVAL_MODES = ("cli", "auto")
 DEFAULT_APPROVALS = "auto"   # decision 13 (2026-12-14): workers run unattended unless a runtime says "cli"
-# The one name of the project (MCP service layout v2): folders, service unit, launchd label, MCP server name.
+# The one name of the project (MCP service layout v3): folders, service unit, launchd label, MCP server name.
 INSTALL_NAME = "mcp-agent-gateway"
 DEFAULT_PORT = 8766
 # `listen_host`: the address the listener binds. Loopback by default; the Docker image binds all interfaces inside
@@ -121,32 +129,184 @@ class Settings:
         return "localhost" if self.listen_host == "::1" else "127.0.0.1"
 
     @property
+    def check_root(self) -> str:
+        """The folder the contract check works in: the first allowed root, else the team-folder root (made 0700)."""
+        if self.allowed_roots:
+            return self.allowed_roots[0]
+        root = self.workspace_root or str(teams_dir(self.data_dir))
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        return root
+
+    @property
     def mcp_url(self) -> str:
         return f"http://{self.local_host}:{self.port}/mcp"
 
 
+def host_platform() -> str:
+    """`darwin` or `linux`: the folder branch of the install layout (`GW_PLATFORM` overrides `sys.platform`)."""
+    value = os.environ.get("GW_PLATFORM") or sys.platform
+    return "darwin" if value == "darwin" else "linux"
+
+
+def _xdg(variable: str, *default: str) -> Path:
+    """`$<variable>` when it is an absolute path (XDG Base Directory), else `~/<default>`."""
+    value = os.environ.get(variable, "")
+    return Path(value) if os.path.isabs(value) else Path.home().joinpath(*default)
+
+
+def mac_support_dir() -> Path:
+    """`~/Library/Application Support/mcp-agent-gateway`, which holds config/, secrets/, data/, and state/ on macOS."""
+    return Path.home() / "Library" / "Application Support" / INSTALL_NAME
+
+
 def config_path() -> Path:
-    """`$GW_CONFIG`, else `$XDG_CONFIG_HOME/mcp-agent-gateway/config.toml` (default `~/.config/...`)."""
+    """`$GW_CONFIG`, else `$XDG_CONFIG_HOME/mcp-agent-gateway/config.toml` (default `~/.config/...`), else on macOS
+    `~/Library/Application Support/mcp-agent-gateway/config/config.toml`."""
     if os.environ.get("GW_CONFIG"):
         return Path(os.environ["GW_CONFIG"])
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / INSTALL_NAME / "config.toml"
+    if host_platform() == "darwin":
+        return mac_support_dir() / "config" / "config.toml"
+    return _xdg("XDG_CONFIG_HOME", ".config") / INSTALL_NAME / "config.toml"
+
+
+def secrets_dir() -> Path:
+    """Category 3: `$GW_SECRETS_DIR` (the image sets /run/secrets), else `$XDG_CONFIG_HOME/mcp-agent-gateway/secrets`,
+    else on macOS `~/Library/Application Support/mcp-agent-gateway/secrets`."""
+    if os.environ.get("GW_SECRETS_DIR"):
+        return Path(os.environ["GW_SECRETS_DIR"])
+    if host_platform() == "darwin":
+        return mac_support_dir() / "secrets"
+    return _xdg("XDG_CONFIG_HOME", ".config") / INSTALL_NAME / "secrets"
 
 
 def default_data_dir() -> Path:
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / INSTALL_NAME
+    """Category 4: `$XDG_DATA_HOME/mcp-agent-gateway` (default `~/.local/share/...`), or `.../data` on macOS."""
+    if host_platform() == "darwin":
+        return mac_support_dir() / "data"
+    return _xdg("XDG_DATA_HOME", ".local", "share") / INSTALL_NAME
 
 
 def state_dir() -> Path:
-    """File logs, when a service writes any (launchd on macOS): `$XDG_STATE_HOME/mcp-agent-gateway`."""
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / INSTALL_NAME
+    """Category 5, files worth keeping but not backing up; the gateway writes none in layout v3.
+
+    `$GW_STATE_DIR`, else `$XDG_STATE_HOME/mcp-agent-gateway` (systemd `StateDirectory=`), else on macOS
+    `~/Library/Application Support/mcp-agent-gateway/state`.
+    """
+    if os.environ.get("GW_STATE_DIR"):
+        return Path(os.environ["GW_STATE_DIR"])
+    if host_platform() == "darwin":
+        return mac_support_dir() / "state"
+    return _xdg("XDG_STATE_HOME", ".local", "state") / INSTALL_NAME
+
+
+def cache_dir() -> Path:
+    """Category 6, files the gateway can rebuild; it runs with the folder empty or missing (none in layout v3).
+
+    `$GW_CACHE_DIR` (the image sets /cache), else `$XDG_CACHE_HOME/mcp-agent-gateway` (`CacheDirectory=`), else on
+    macOS `~/Library/Caches/mcp-agent-gateway`.
+    """
+    if os.environ.get("GW_CACHE_DIR"):
+        return Path(os.environ["GW_CACHE_DIR"])
+    if host_platform() == "darwin":
+        return Path.home() / "Library" / "Caches" / INSTALL_NAME
+    return _xdg("XDG_CACHE_HOME", ".cache") / INSTALL_NAME
+
+
+def log_dir() -> Path:
+    """Category 8 file logs: `$GW_LOG_DIR`, else `$XDG_STATE_HOME/log/mcp-agent-gateway` (`LogsDirectory=`; the
+    gateway itself logs to standard error, so journald), else on macOS `~/Library/Logs/mcp-agent-gateway`, where
+    launchd writes `out.log` and `err.log`."""
+    if os.environ.get("GW_LOG_DIR"):
+        return Path(os.environ["GW_LOG_DIR"])
+    if host_platform() == "darwin":
+        return Path.home() / "Library" / "Logs" / INSTALL_NAME
+    return _xdg("XDG_STATE_HOME", ".local", "state") / "log" / INSTALL_NAME
+
+
+def run_dir() -> Path | None:
+    """Category 7, sockets and pid files (none in layout v3): `$GW_RUN_DIR`, else `$XDG_RUNTIME_DIR/mcp-agent-gateway`
+    (`RuntimeDirectory=`; None when the variable is unset), else on macOS `$TMPDIR/mcp-agent-gateway`."""
+    if os.environ.get("GW_RUN_DIR"):
+        return Path(os.environ["GW_RUN_DIR"])
+    if host_platform() == "darwin":
+        return Path(os.environ.get("TMPDIR") or "/tmp") / INSTALL_NAME
+    base = os.environ.get("XDG_RUNTIME_DIR", "")
+    return Path(base) / INSTALL_NAME if os.path.isabs(base) else None
 
 
 def runtime_dir() -> Path:
-    """The virtual environment and the copied service templates: `~/.mcp-agent-gateway`."""
+    """Category 1: the virtual environment and the copied service templates, `~/.mcp-agent-gateway`."""
     return Path.home() / f".{INSTALL_NAME}"
+
+
+def teams_dir(data_dir: Path) -> Path:
+    """The default team-folder root, `<data folder>/teams`: team folders are data the owner backs up."""
+    return Path(data_dir) / TEAMS_DIR
+
+
+# ---- secrets (category 3): files, never environment values ---------------------------------------------
+
+SECRET_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def secret_variable(name: str) -> str:
+    """The variable that may hold the path of secret `name`, such as `GW_EXAMPLE_KEY_FILE` for `example-key`."""
+    return "GW_" + name.upper().replace("-", "_") + "_FILE"
+
+
+def secret_path(name: str) -> tuple[Path, str] | None:
+    """Where secret `name` is, and its source: `GW_<NAME>_FILE`, `$CREDENTIALS_DIRECTORY` (systemd), the folder.
+
+    Whether `LoadCredential=` works in a systemd user unit is unverified (MCP service layout v3), so the secrets
+    folder stays the fallback that a native install always reaches.
+    """
+    if not SECRET_NAME.fullmatch(name):
+        raise ConfigError(f"secret {name}", "a secret name is lower-case letters, digits, and '-'")
+    candidates: list[tuple[str, str]] = []
+    if os.environ.get(secret_variable(name)):
+        candidates.append((os.environ[secret_variable(name)], "variable"))
+    if os.path.isabs(os.environ.get("CREDENTIALS_DIRECTORY", "")):
+        candidates.append((os.path.join(os.environ["CREDENTIALS_DIRECTORY"], name), "credentials"))
+    candidates.append((str(secrets_dir() / name), "folder"))
+    for path, source in candidates:
+        if os.path.isfile(path):
+            return Path(path), source
+    return None
+
+
+def check_secret_file(path: Path, source: str) -> None:
+    """Refuse a secret file that a group or other users may read; systemd's own credential copies are exempt."""
+    if source == "credentials":
+        return
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if mode & 0o077:
+        raise ConfigError(f"secret {path.name}", f"{path} has mode {mode:04o}; make it 0600 or 0400 (chmod 600)")
+
+
+def read_secret(name: str) -> str | None:
+    """The value of secret `name` with one trailing newline removed, or None when no file holds it. Never log it."""
+    found = secret_path(name)
+    if found is None:
+        return None
+    path, source = found
+    check_secret_file(path, source)
+    return path.read_text(encoding="utf-8").removesuffix("\n")
+
+
+def secret_files() -> list[tuple[str, Path, str]]:
+    """Each secret file the gateway can reach, by name: `$CREDENTIALS_DIRECTORY` first, then the secrets folder."""
+    found: dict[str, tuple[str, Path, str]] = {}
+    folders = []
+    if os.path.isabs(os.environ.get("CREDENTIALS_DIRECTORY", "")):
+        folders.append((Path(os.environ["CREDENTIALS_DIRECTORY"]), "credentials"))
+    folders.append((secrets_dir(), "folder"))
+    for folder, source in folders:
+        if not folder.is_dir():
+            continue
+        for entry in sorted(folder.iterdir()):
+            if entry.is_file() and SECRET_NAME.fullmatch(entry.name) and entry.name not in found:
+                found[entry.name] = (entry.name, entry, source)
+    return list(found.values())
 
 
 def data_dir_of(raw: dict[str, Any]) -> Path:
@@ -161,9 +321,12 @@ def data_dir_of(raw: dict[str, Any]) -> Path:
 
 
 def gateway_folders(data_dir: Path, config_dir: Path) -> list[tuple[str, str]]:
-    """The folders no allowed root may contain or lie in: data, configuration, runtime, and state."""
-    return [(label, os.path.realpath(folder)) for label, folder in
-            (("data", data_dir), ("configuration", config_dir), ("runtime", runtime_dir()), ("state", state_dir()))]
+    """The folders no owner-chosen root may equal, contain, or lie in (MCP service layout v3, Work areas): data,
+    configuration, secrets, runtime, state, cache, logs, and runtime files."""
+    folders: list[tuple[str, Path | None]] = [
+        ("data", data_dir), ("configuration", config_dir), ("secrets", secrets_dir()), ("runtime", runtime_dir()),
+        ("state", state_dir()), ("cache", cache_dir()), ("logs", log_dir()), ("runtime files", run_dir())]
+    return [(label, os.path.realpath(folder)) for label, folder in folders if folder is not None]
 
 
 def _int(value: Any, key: str, low: int, high: int | None = None) -> int:
@@ -204,10 +367,9 @@ def check_roots(roots: list[str], folders: list[tuple[str, str]] | None = None) 
     """Validate `allowed_roots` (also `gw-admin setup --root`); return the resolved folders.
 
     `folders` (see `gateway_folders`) may neither lie inside a root nor contain one, so the gateway's own
-    folders stay out of reach of the workers' working folders.
+    folders stay out of reach of the workers' working folders. The list may be empty since layout v3: clients then
+    name no `cwd`, and every session works in its team folder (`parse_settings` requires team folders then).
     """
-    if not roots:
-        raise ConfigError("allowed_roots", "must list at least one folder")
     home = os.path.realpath(str(Path.home()))
     resolved: list[str] = []
     for root in roots:
@@ -269,6 +431,8 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
     results = {k: _int(results_raw.get(k, v), f"results.{k}", 1) for k, v in RESULT_DEFAULTS.items()}
     workspace_root, workspace_idle_s = parse_workspaces(_table(raw, "workspaces", WORKSPACE_KEYS), resolved,
                                                         data_dir, path.parent)
+    if not resolved and workspace_root is None:
+        raise ConfigError("allowed_roots", "must list at least one folder when [workspaces] is off")
     files_enabled, files_values = parse_files(_table(raw, "files", FILES_KEYS))
     runtimes_raw = raw.get("runtimes", {})
     if not isinstance(runtimes_raw, dict) or not runtimes_raw:
@@ -347,9 +511,10 @@ def parse_workspaces(table: dict[str, Any], roots: list[str], data_dir: Path, co
                      ) -> tuple[str | None, int]:
     """Validate `[workspaces]`; return the resolved root (None when off) and the idle time in seconds.
 
-    The root must lie strictly inside one allowed root, so a team folder passes the cwd rules and the cleanup
-    never scans an allowed root itself, and must not be `/` or the home directory, nor overlap the gateway's runtime, configuration, data, or state folder
-    (a `secrets/` folder lies inside the configuration folder).
+    Without `root` (the default since layout v3, ADR 0027) the team folders are data: `<data folder>/teams`, created by
+    the gateway with mode 0700 and backed up with the database. A `root` the owner sets must lie strictly inside
+    one allowed root, so the cleanup never scans an allowed root itself, and must not be `/` or the home
+    directory, nor equal, contain, or lie inside any of the gateway's own folders (`gateway_folders`).
     """
     enabled = table.get("enabled", True)
     if not isinstance(enabled, bool):
@@ -362,12 +527,14 @@ def parse_workspaces(table: dict[str, Any], roots: list[str], data_dir: Path, co
         raise ConfigError("workspaces.root", "must be an absolute path or empty")
     if not enabled:
         return None, idle_days * 86400
-    root = os.path.realpath(root_value or os.path.join(roots[0], WORKSPACE_DIR))
+    if not root_value:
+        return os.path.realpath(teams_dir(data_dir)), idle_days * 86400
+    root = os.path.realpath(root_value)
     if not any(_inside(root, r) and root != r for r in roots):
         raise ConfigError("workspaces.root", f"{root} must be a folder inside one of allowed_roots, not a root itself")
     if root == "/" or root == os.path.realpath(str(Path.home())):
         raise ConfigError("workspaces.root", f"{root} may not be / or the home directory")
-    for label, gateway_dir in gateway_folders(data_dir, config_dir):   # runtime, config (and secrets/), data, state
+    for label, gateway_dir in gateway_folders(data_dir, config_dir):
         if _inside(root, gateway_dir) or _inside(gateway_dir, root):
             raise ConfigError("workspaces.root", f"{root} overlaps the gateway's {label} folder {gateway_dir}")
     if os.path.exists(root) and not os.path.isdir(root):

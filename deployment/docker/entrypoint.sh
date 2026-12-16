@@ -1,7 +1,9 @@
 #!/bin/sh
 # Entry of the gateway image. On the first start it seeds a configuration file that the gateway accepts before
 # any CLI is signed in: listen on all interfaces of the container (compose publishes the port on the host's
-# 127.0.0.1 only), allow /work, and list the three CLIs disabled. The owner edits the file afterwards, so it is
+# 127.0.0.1 only), allow /work for the owner's projects, and list the three CLIs disabled. Team folders default to
+# /data/teams in the data volume. The file holds no secret: secrets come as files at /run/secrets (Compose
+# secrets). The owner edits the file afterwards, so it is
 # config (`config/config.toml` of the clone, mounted at /config); `gw-admin setup` then enables each CLI that
 # passes its checks and keeps every other key. An existing file is never touched.
 set -eu

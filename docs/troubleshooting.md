@@ -19,14 +19,14 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | `uv sync --locked` fails to find a `gw-*` package | The sync ran in `~/.mcp-agent-gateway` instead of `app/` of the clone; the vendored packages resolve only inside the clone | Run the sync in `app/` of the clone with `UV_PROJECT_ENVIRONMENT="$HOME/.mcp-agent-gateway/.venv"` |
 | `uv sync --locked` says the lockfile needs to be updated | `uv.lock` and `pyproject.toml` disagree | Fix it in the repository, never on the host |
 | After an upgrade, the gateway still runs the old code | A plain `uv sync` keeps the local packages, whose version stays 1.0.0 | Sync again with `--reinstall-package` for the 8 local packages ([deployment/README.md](../deployment/README.md#upgrade-and-rollback)) |
-| `gw-admin setup` prints `error: no configuration file at <path>; pass --root <folder> for the first setup` | First setup without `--root` | Pass `--root <folder>` once per allowed root |
+| `gw-admin setup` exits 2 with `pass --root <folder>: team folders are off` | `[workspaces].enabled = false` and no allowed root | Pass `--root <folder>`, or turn team folders on; a first setup without `--root` is otherwise fine and leaves `allowed_roots = []` |
 | `gw-admin setup` exits 2 naming `allowed_roots` | A root is relative, missing, `/`, or your home folder | Pass narrower folders that exist, such as `~/code` |
 | `gw-admin setup` prints `fail <name> <reason>` | That CLI is missing, logged out, or failed a contract-check step | Install or sign in to the CLI as the user who runs the gateway, then run `setup` again; the runtime stays `enabled = false` until it passes |
 | `mcp-gateway check` or `serve` exits 2 naming a key | The named key is missing, unknown, or invalid | Fix that key; [configuration.md](configuration.md) lists every rule |
 | `configuration error` naming `public` | A `[public]` table from an older file | Delete it; set `public_hostname` only when the host adds a front proxy |
 | A warning names `depth`, `fanout`, `concurrent_per_root`, or `root_budget_s` | Old `[limits]` keys in `config.toml` | Delete them from `config.toml`; the team limits replace them |
 | `serve` refuses the database as from an older version | The data folder holds a 0.x database | Point `data_dir` (or `GW_DATA_DIR`) at a data folder of this project; 1.x never upgrades a 0.x database |
-| `configuration error in allowed_roots: ... overlaps the gateway's <data, configuration, runtime, or state> folder` | A root contains or lies inside one of the gateway's own folders | Choose a root outside `~/.mcp-agent-gateway`, the configuration, data, and state folders |
+| `configuration error in allowed_roots: ... overlaps the gateway's <data, configuration, secrets, runtime, state, cache, logs, or runtime files> folder` | A root equals, contains, or lies inside one of the gateway's own folders | Choose a root outside `~/.mcp-agent-gateway` and the configuration, secrets, data, state, cache, and log folders (a team folder inside `<data folder>/teams` is the one exception) |
 
 ## Service
 
@@ -36,7 +36,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | `gw-admin service install` prints `error: /healthz did not answer 200 within 15 s; log: <path>` | The gateway did not start; the log names the cause | Read the log; a port in use means another program holds `port`, such as the Docker install of this project on 8766. Stop it, or set a free `port` and run `service install` again |
 | `linger is off: run loginctl enable-linger <user> once` | Linux user units stop at logout without linger | Run the printed command once |
 | A runtime works in a terminal but fails under launchd or systemd | A service runs no login shell, so `PATH` lacks a folder the CLI needs, such as the folder of `node` | Run `gw-admin service install` again, which puts each configured CLI's folder on `PATH`; add any other folder to the service file by hand |
-| Logs | | macOS: `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log`. Linux: `journalctl --user -u mcp-agent-gateway` |
+| Logs | | macOS: `~/Library/Logs/mcp-agent-gateway/out.log` and `err.log`. Linux: `journalctl --user -u mcp-agent-gateway`. Docker: `docker compose logs gateway` |
 
 ## Connect clients
 
@@ -85,7 +85,7 @@ Seen on a Linux VPS with `agy` 1.5.31, signed in over SSH, with no keyring daemo
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `cwd_not_allowed` with `reason: "outside allowed roots"` | `cwd` is not under any `allowed_roots` entry (symlinks are resolved first) | Use a folder under an allowed root, or run `gw-admin setup --root` with the parent added and restart |
-| `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under the configuration or data folder | Move the configuration and data folders outside every allowed root, or pick another `cwd` |
+| `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under a gateway folder (configuration, secrets, data, state, cache, or logs); the team folders in `<data folder>/teams` are the exception | Move the gateway folders outside every allowed root, or pick another `cwd` |
 | `cwd_not_allowed` with `reason: "not a directory"` | The folder does not exist | Create it first |
 | `invalid_argument` with `field: "team"` | The `team` label conflicts with the session's team, or has a bad form | Pass the team from the session's first receipt, or leave `team` out for a new session |
 | `not_found` for a job or team you started from another conversation | The simple tools see only the teams of your key, and only those you name | Pass `team` with that label, or use a `full` key |

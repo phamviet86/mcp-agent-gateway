@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- launchd agent of contract 0903 (MCP service layout v2). `gw-admin service install` renders it: {{HOME}} is the user's home (for
+<!-- launchd agent of contract 0903 (MCP service layout v3). `gw-admin service install` renders it: {{HOME}} is the user's home (for
      example /Users/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.mcp-agent-gateway, or the app/ folder inside the
      repository checkout, because the module path dependencies resolve from it), and {{PATH}} each configured
      runtime CLI's folder, then {{HOME}}/.local/bin, /opt/homebrew/bin, /usr/local/bin, /usr/bin, and /bin.
-     It writes ~/Library/LaunchAgents/local.mcp-agent-gateway.plist. Add the folder that holds node to PATH when a
-     runtime CLI is a Node script in another folder. -->
+     It writes ~/Library/LaunchAgents/local.mcp-agent-gateway.plist and creates ~/Library/Logs/mcp-agent-gateway/
+     (mode 0700), where launchd writes out.log and err.log. Add the folder that holds node to PATH when a runtime
+     CLI is a Node script in another folder. The gateway keeps its configuration, secrets, data, and state in
+     ~/Library/Application Support/mcp-agent-gateway/{config,secrets,data,state}/ and its cache in
+     ~/Library/Caches/mcp-agent-gateway/ (contract 0903, Install layout). -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
   <dict>
@@ -32,8 +35,8 @@
     <key>ExitTimeOut</key>
     <integer>40</integer>
     <key>StandardOutPath</key>
-    <string>{{HOME}}/Library/Logs/mcp-agent-gateway.out.log</string>
+    <string>{{HOME}}/Library/Logs/mcp-agent-gateway/out.log</string>
     <key>StandardErrorPath</key>
-    <string>{{HOME}}/Library/Logs/mcp-agent-gateway.err.log</string>
+    <string>{{HOME}}/Library/Logs/mcp-agent-gateway/err.log</string>
   </dict>
 </plist>

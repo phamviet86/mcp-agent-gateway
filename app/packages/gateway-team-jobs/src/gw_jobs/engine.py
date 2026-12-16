@@ -320,6 +320,23 @@ class TeamJobEngine:
 
     # ---- cwd rules ----------------------------------------------------------------------------
 
+    def in_team_area(self, real: str) -> bool:
+        """True for a resolved path strictly inside the team-folder root (contract 0203 version 5, ADR 0027).
+
+        The default root `<data folder>/teams` lies inside the data folder, so a team folder there passes the cwd
+        rules although no allowed root holds it; the settings already checked a root the owner set.
+        """
+        root = self.workspace_root
+        return root is not None and real != os.path.realpath(root) and _under(real, os.path.realpath(root))
+
+    def check_root(self) -> str:
+        """The folder of the contract check: the first allowed root, else the team-folder root (made 0700)."""
+        if self.settings.allowed_roots:
+            return self.settings.allowed_roots[0]
+        root = self.workspace_root or os.path.join(str(self.settings.data_dir), "teams")
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        return root
+
     def check_cwd(self, raw: str) -> str:
         """Contract 0203, cwd rules 1 to 6; returns the resolved path."""
         if not os.path.isabs(raw):
@@ -327,6 +344,8 @@ class TeamJobEngine:
         real = os.path.realpath(raw)
         if not os.path.isdir(real):
             raise EngineError("cwd_not_allowed", f"{raw} is not a directory", cwd=raw, reason="not a directory")
+        if self.in_team_area(real):
+            return real
         if not any(_under(real, root) for root in self.settings.allowed_roots):
             raise EngineError("cwd_not_allowed", f"{raw} is outside the allowed roots", cwd=raw,
                               reason="outside allowed roots")
@@ -463,7 +482,7 @@ class TeamJobEngine:
             if hasattr(runtime, "user_entries"):
                 entries = tuple(await self.db(self.store.registration_names, "codex"))
             log.info("contract check of %s", name)
-            result = await contract_check(runtime, self.settings.allowed_roots[0], entries)
+            result = await contract_check(runtime, self.check_root(), entries)
             await self.db(self.store.record_runtime_check, name, passed=result.passed,
                           cli_version=result.cli_version, reason=result.reason, steps=result.steps)
             await self.db(self.store.audit, correlation_id=secrets.token_hex(8), actor="gateway",

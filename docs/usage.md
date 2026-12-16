@@ -28,13 +28,13 @@ Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to
 
 ## Team folders
 
-Each team gets a shared folder, `<workspaces root>/<team label>`, such as `~/code/mcp-agent-gateway-workspaces/1.3`. The root defaults to `mcp-agent-gateway-workspaces` in the first allowed root; [configuration.md](configuration.md#workspaces-table) sets it.
+Each team gets a shared folder, `<workspaces root>/<team label>`. The team folders are data: the root defaults to `<data folder>/teams`, such as `~/.local/share/mcp-agent-gateway/teams/1.3` on Linux, `~/Library/Application Support/mcp-agent-gateway/data/teams/1.3` on macOS, and `/data/teams/1.3` in Docker. Only an explicit `[workspaces].root` moves them, not `allowed_roots`; [configuration.md](configuration.md#workspaces-table) sets it. With no `allowed_roots`, every session works in its team folder.
 
 - Call a runtime tool without `cwd`: the new session works in its team's folder, and the receipt's `cwd` names it. Every worker of the team that starts without `cwd` uses the same folder, so one worker reads what another wrote.
 - Name the files you want by relative path in the task; ask the worker to name its outputs the same way in its final answer.
-- Pass `cwd` to work in a project folder instead, for example when the client and the gateway share a host and the workers must edit that project. The team keeps working there: a later new session of the same team (`team` set) without `cwd` works in the folder of the team's newest session that you opened. Name another `cwd` to move the team to another project, or name its team folder (the receipt `cwd` of its first session, such as `~/code/mcp-agent-gateway-workspaces/1.4`) to move it back; the gateway makes that folder again if the cleanup deleted it. Follow-ups (`session`) always stay in their session's folder.
+- Pass `cwd` to work in a project folder instead, for example when the client and the gateway share a host and the workers must edit that project. The team keeps working there: a later new session of the same team (`team` set) without `cwd` works in the folder of the team's newest session that you opened. Name another `cwd` to move the team to another project, or name its team folder (the receipt `cwd` of its first session, such as `~/.local/share/mcp-agent-gateway/teams/1.4`) to move it back; the gateway makes that folder again if the cleanup deleted it. Follow-ups (`session`) always stay in their session's folder.
 - The cleanup deletes only team folders under the workspaces root. It never deletes a project folder you named, or anything outside the root.
-- The gateway deletes a team folder `idle_days` (default 7) after the team's last job, and archives its sessions. Copy outputs you keep out of the folder before then.
+- The gateway deletes a team folder, with every file in it, `idle_days` (default 7) after the team's last job, and archives its sessions. That deletes data: copy outputs you keep out of the folder before then, raise `[workspaces].idle_days`, or set it to `0` to keep every folder. Keep your own files out of team folders.
 
 To clean up by hand on the gateway host, run `gw-admin teams clean`. It keeps a folder whose team has a queued or running job.
 

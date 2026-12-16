@@ -1,6 +1,6 @@
 # Deploy mcp-agent-gateway
 
-Install the gateway on its host, run it on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. The install follows the MCP service layout v2 of the owner's library: one name, `mcp-agent-gateway`, for the folders, the service, the Docker project and volumes, the client entry, and the key variable. If you installed an earlier build (names `agent-gateway`, folder `~/.agent-gateway`), uninstall it first and install again: nothing carries over ([Uninstall an earlier build](#uninstall-an-earlier-build)).
+Install the gateway on its host, run it on `127.0.0.1:8766`, connect each client, keep the runtime CLIs up to date, and upgrade or release it. The install follows the MCP service layout v3 of the owner's library (eight folder categories, secrets as files, team folders as data): one name, `mcp-agent-gateway`, for the folders, the service, the Docker project and volumes, the client entry, and the key variable. If you installed an earlier build (names `agent-gateway`, folder `~/.agent-gateway`), uninstall it first and install again: nothing carries over ([Uninstall an earlier build](#uninstall-an-earlier-build)).
 
 ## Choose an install
 
@@ -47,26 +47,44 @@ This section and the next ones up to [Service](#service) are the native install.
 
 ## Folders and names
 
-Every name is `mcp-agent-gateway` (MCP service layout v2). Each folder follows the XDG Base Directory specification, <https://specifications.freedesktop.org/basedir-spec/latest/>.
+Every name is `mcp-agent-gateway` (MCP service layout v3). The gateway sorts its files into eight categories and keeps each in its own folder. The Linux folders follow the XDG Base Directory specification, <https://specifications.freedesktop.org/basedir-spec/latest/>, and the macOS folders follow Apple's `~/Library` folders.
+
+| Category | Linux (systemd user unit) | macOS (launchd agent) | Docker |
+| --- | --- | --- | --- |
+| 1. Code and runtime | Clone (source for install and upgrade only, never written by the app); `~/.mcp-agent-gateway/`: the `.venv` and the copied service templates, rebuilt on upgrade | Same as Linux | The image: the gateway in `/app`, run as your uid and gid (`UID` and `GID` in `.env`) |
+| 2. Config | `$XDG_CONFIG_HOME/mcp-agent-gateway/` (default `~/.config/mcp-agent-gateway/`, mode `0700`): `config.toml` (mode `0600`), seeded by `gw-admin setup` and edited by you; the Codex key file `mcp-agent-gateway-codex.env` (mode `0600`) | `~/Library/Application Support/mcp-agent-gateway/config/` | `config/config.toml` of the clone, bind-mounted read-write at `/config`; the entrypoint seeds it on the first start; `.env` holds no secret |
+| 3. Secrets | `~/.config/mcp-agent-gateway/secrets/` (mode `0700`, made by `gw-admin setup`): one file per secret, mode `0600` | `~/Library/Application Support/mcp-agent-gateway/secrets/` (the Keychain is optional and unverified) | `./secrets/<name>` of the clone, granted as a Compose secret, read at `/run/secrets/<name>` |
+| 4. Data | `$XDG_DATA_HOME/mcp-agent-gateway/` (default `~/.local/share/mcp-agent-gateway/`, mode `0700`, made by the gateway): database, hashed client keys, backups, and the team folders in `teams/` | `~/Library/Application Support/mcp-agent-gateway/data/` (team folders in `teams/`) | Volume `mcp-agent-gateway-data` at `/data` (team folders in `/data/teams`) |
+| 5. State | `$XDG_STATE_HOME/mcp-agent-gateway/` (default `~/.local/state/mcp-agent-gateway/`): empty, the gateway keeps no state file | `~/Library/Application Support/mcp-agent-gateway/state/` | `/state` in the container layer; no volume |
+| 6. Cache | `$XDG_CACHE_HOME/mcp-agent-gateway/` (default `~/.cache/mcp-agent-gateway/`): empty, the gateway runs without it | `~/Library/Caches/mcp-agent-gateway/` | `/cache` in the container layer; no volume |
+| 7. Runtime files | `$XDG_RUNTIME_DIR/mcp-agent-gateway/`, removed when the unit stops: empty, the gateway writes no pid or socket file | `$TMPDIR/mcp-agent-gateway/` | `/tmp/mcp-agent-gateway`; no volume |
+| 8. Logs | `journalctl --user -u mcp-agent-gateway`; the gateway writes no log file, and `$XDG_STATE_HOME/log/mcp-agent-gateway/` is made for any file log | `~/Library/Logs/mcp-agent-gateway/out.log` and `err.log`, written by launchd | `docker compose logs gateway`, kept by the `local` logging driver |
 
 | Item | Native install | Docker install |
 | --- | --- | --- |
-| Clone | Anywhere, such as `~/src/mcp-agent-gateway`; source for install and upgrade only, never written by the app | `~/mcp-agent-gateway`, which holds `compose.yaml`, an optional `.env` (mode `0600`), and `config/` |
-| Runtime | `~/.mcp-agent-gateway/`: the `.venv` and the copied service templates; disposable, rebuilt on upgrade | The image: the gateway in `/app`, run as your uid and gid (`UID` and `GID` in `.env`) |
-| Config | `$XDG_CONFIG_HOME/mcp-agent-gateway/` (default `~/.config/mcp-agent-gateway/`, mode `0700`): `config.toml` (mode `0600`), seeded by `gw-admin setup` and edited by you; the Codex key file `mcp-agent-gateway-codex.env` (mode `0600`) | `config/config.toml` of the clone, bind-mounted read-write at `/config`; the entrypoint seeds it on the first start |
-| Data | `$XDG_DATA_HOME/mcp-agent-gateway/` (default `~/.local/share/mcp-agent-gateway/`): database, hashed client keys, backups. The only folder to back up besides the configuration | Volume `mcp-agent-gateway-data` at `/data` |
-| Logs | `journalctl --user -u mcp-agent-gateway` on Linux; `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log` on macOS. The gateway writes no log file, so there is no state folder in use | `docker compose logs gateway` (driver `json-file`, 10 MB, 3 files) |
 | CLI logins | Each CLI's own folder (`~/.claude`, `~/.codex`, `~/.gemini`); workers share them | Volume `mcp-agent-gateway-home` at `/home/gw`: fresh headless logins made inside the container, not copies of your own |
 | Service | systemd user unit `mcp-agent-gateway.service`; launchd label `local.mcp-agent-gateway`, `~/Library/LaunchAgents/local.mcp-agent-gateway.plist` | Compose project `mcp-agent-gateway`, image `mcp-agent-gateway:local`, volumes `mcp-agent-gateway-data` and `mcp-agent-gateway-home`, and the workspace bind mount |
 | Port | `127.0.0.1:8766` (registry: 8765 `mcp-gdrive-rag`, 8766 `mcp-agent-gateway`, 8767 the next MCP project) | Published as `127.0.0.1:8766:8766` only |
 | MCP server name in clients | `mcp-agent-gateway` | `mcp-agent-gateway` |
-| Client key variable | `MCP_AGENT_GATEWAY_API_KEY`; the Codex key file `mcp-agent-gateway-codex.env` sits in the configuration folder (mode `0600`; layout v2 allows a same-host key file the app writes) | A key you create is given to the client by hand |
-| Settings variables | `GW_CONFIG`, `GW_DATA_DIR` (both optional) | `GW_CONFIG=/config/config.toml`, `GW_DATA_DIR=/data` |
+| Client key variable | `MCP_AGENT_GATEWAY_API_KEY`; the Codex key file `mcp-agent-gateway-codex.env` sits in the configuration folder (mode `0600`; the layout allows a same-host key file the app writes) | A key you create is given to the client by hand |
+| Settings variables | `GW_CONFIG`, `GW_DATA_DIR`, `GW_SECRETS_DIR`, `GW_STATE_DIR`, `GW_CACHE_DIR`, `GW_LOG_DIR`, `GW_RUN_DIR` (all optional) | The same, pointed at the container: `GW_CONFIG=/config/config.toml`, `GW_DATA_DIR=/data`, `GW_SECRETS_DIR=/run/secrets`, `GW_STATE_DIR=/state`, `GW_CACHE_DIR=/cache`, `GW_RUN_DIR=/tmp/mcp-agent-gateway` |
 
-- Config is what you edit (`config.toml` after setup seeds it, `.env`); data is what only the gateway writes (the database, the hashed keys). The gateway writes no file log, so it has no state folder or volume ([docs/configuration.md](../docs/configuration.md#folders)).
-- The gateway reads no `secrets/` folder: it has no credential file of its own, so the Docker install has no `/secrets` mount. Give API-key logins to a CLI through `.env`.
-- Keep the clone and the four folders outside every `allowed_roots` entry; the gateway refuses a root that overlaps the runtime, config, data, or state folder. This only stops them being a working folder, and the gateway also refuses a workspaces root that is `/`, your home folder, or overlaps those folders. It is not isolation: workers run as your user and can read them under `approvals = "auto"` ([SECURITY.md](../SECURITY.md)).
+- Back up the configuration, secrets, and data folders (categories 2, 3, and 4), and keep the secrets private. The state, cache, runtime-file, and log folders can be lost.
+- Config is what you edit (`config.toml` after setup seeds it, `.env`); data is what only the gateway writes ([docs/configuration.md](../docs/configuration.md#folders)). Keep secret values out of both.
+- **Team folders are data.** A session that names no `cwd` works in `<data folder>/teams/<team label>`: `~/.local/share/mcp-agent-gateway/teams/` on Linux, `~/Library/Application Support/mcp-agent-gateway/data/teams/` on macOS, `/data/teams/` in the Docker volume. Only an explicit `[workspaces].root` moves them; `allowed_roots` alone does not, and `allowed_roots` may be empty.
+- **Expiry deletes data.** `[workspaces].idle_days` (default 7) removes a team folder, with every file in it, that many days after its team's last activity; `0` keeps every folder. The gateway deletes only the folders it made and marked, named like a team label. Copy out what you keep, raise the setting, and never put your own files in a team folder.
+- Keep the clone and the gateway's folders outside every `allowed_roots` entry. The gateway refuses a root you chose (an `allowed_roots` entry or `[workspaces].root`) that equals, contains, or lies inside its runtime, configuration, secrets, data, state, cache, log, or runtime-file folder, and a root that is `/` or your home folder. The one exception is a path strictly inside the team-folder root `<data folder>/teams`, which the gateway made for that purpose. This is not isolation: workers run as your user and can read every one of these folders under `approvals = "auto"` ([SECURITY.md](../SECURITY.md)).
 - The commands `mcp-gateway` and `gw-admin` are the same names as in earlier builds. Call them by their absolute path, such as `~/.mcp-agent-gateway/.venv/bin/gw-admin`.
+
+### Secrets
+
+The gateway issues its own client keys and keeps only their hashes, and each CLI keeps its own login, so no gateway feature reads a secret file yet. The mechanism is in place for the first one. A secret is a file, never an environment value. The gateway looks for secret `<name>` (lower-case letters, digits, and `-`) in this order:
+
+1. The file named by `GW_<NAME>_FILE` (the variable holds only a path; `-` becomes `_`).
+2. `$CREDENTIALS_DIRECTORY/<name>`, which systemd fills from the unit's `LoadCredential=` lines.
+3. The secrets folder of the table above.
+
+A file outside `$CREDENTIALS_DIRECTORY` must have mode `0600` or `0400`: a file that group or others can access is refused. `gw-admin service install` writes one `LoadCredential=<name>:<file>` line into the Linux unit for each file in the secrets folder. Whether `LoadCredential=` works in a systemd user unit on your host is unverified; if it fails, the gateway reads the secrets folder directly. `mcp-gateway check` prints one `secrets` line with each file's name and source, never a value. In Docker, put each secret in `./secrets/<name>` (folder `0700`, file `0600`, owned by `UID`) and grant it in `compose.yaml` under `secrets:`; Compose bind-mounts it with the host owner and mode, so the container user must be able to read the file.
 
 ## Install
 
@@ -91,21 +109,21 @@ Every name is `mcp-agent-gateway` (MCP service layout v2). Each folder follows t
    ```
 
    `gw-admin service install` reads the templates from `service/` of the folder that holds `.venv`.
-4. Set up the host, once per folder where clients may send work:
+4. Set up the host. `--root` is optional: pass it once per folder where clients may name a `cwd`. Without it, `allowed_roots` stays empty and every session works in its team folder in the data folder:
 
    ```bash
    ~/.mcp-agent-gateway/.venv/bin/gw-admin setup --root ~/code --root ~/work
    ```
 
-   It finds each CLI (the configured path, then `claude`, `codex`, `agy` on `PATH`), checks its login, runs the contract check per runtime (version, login, models, a smoke run, an interrupt, and the isolation of the gateway entries), records each result, and seeds `config.toml` with mode `0600` in `~/.config/mcp-agent-gateway/` (mode `0700`), keeping any other key already there. Expect exit code 0, one `pass <name> <version> approvals <mode>` line per working runtime, and a note on the vendors' terms. Fix each `fail <name> <reason>` line and run `setup` again. `--check` runs the checks and writes nothing. Each check spends a little model usage.
-5. Review `~/.config/mcp-agent-gateway/config.toml`; it is yours from now on (copy settings from `config.example.toml`). `approvals` is `"auto"` for every runtime by default, which runs each CLI unattended with your full user access ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)). Keep the runtime, configuration, data, and state folders outside every allowed root.
+   It finds each CLI (the configured path, then `claude`, `codex`, `agy` on `PATH`), checks its login, runs the contract check per runtime (version, login, models, a smoke run, an interrupt, and the isolation of the gateway entries), records each result, and seeds `config.toml` with mode `0600` in `~/.config/mcp-agent-gateway/` (mode `0700`), keeping any other key already there; it also makes the empty secrets folder `~/.config/mcp-agent-gateway/secrets/` (mode `0700`). Expect exit code 0, one `pass <name> <version> approvals <mode>` line per working runtime, and a note on the vendors' terms. Fix each `fail <name> <reason>` line and run `setup` again. `--check` runs the checks and writes nothing. Each check spends a little model usage.
+5. Review `~/.config/mcp-agent-gateway/config.toml`; it is yours from now on (copy settings from `config.example.toml`). `approvals` is `"auto"` for every runtime by default, which runs each CLI unattended with your full user access ([docs/configuration.md](../docs/configuration.md#approvals-modes), [SECURITY.md](../SECURITY.md)). Keep the gateway's folders outside every allowed root, and read the warning about team folders in [Folders and names](#folders-and-names): an idle team folder is deleted with its files after `[workspaces].idle_days`.
 6. Check the installation:
 
    ```bash
    ~/.mcp-agent-gateway/.venv/bin/mcp-gateway check
    ```
 
-   Expect exit code 0, one `ok` line each for `config`, `database`, and `notify_codex`, and one line per runtime that ends with `approvals <mode>`.
+   Expect exit code 0, one `ok` line each for `config`, `database`, `notify_codex`, and `secrets` (it lists each secret file by name, `none` when the folder is empty), and one line per runtime that ends with `approvals <mode>`.
 7. Install the service ([Service](#service)), then connect the clients ([Connect clients](#connect-clients)).
 
 End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 11 tools of `mcp-agent-gateway`.
@@ -122,12 +140,12 @@ Install, replace, or remove the service with one command each, as the user who r
 ~/.mcp-agent-gateway/.venv/bin/gw-admin service uninstall
 ```
 
-- `service install` renders `service/local.mcp-agent-gateway.plist.template` (macOS) or `service/mcp-agent-gateway.service.template` (Linux) with your home folder, the install folder, and a `PATH` that holds each configured CLI's folder; writes it to `~/Library/LaunchAgents/local.mcp-agent-gateway.plist` or `~/.config/systemd/user/mcp-agent-gateway.service`; loads it; and waits up to 15 seconds for `/healthz`. On macOS it also creates the log folder `~/.local/state/mcp-agent-gateway/` (`out.log`, `err.log`). Exit 0 means the service answers. An existing service file is unloaded and replaced. The unit sets `PATH`, because a service gets no login-shell `PATH`.
+- `service install` renders `service/local.mcp-agent-gateway.plist.template` (macOS) or `service/mcp-agent-gateway.service.template` (Linux) with your home folder, the install folder, and a `PATH` that holds each configured CLI's folder; writes it to `~/Library/LaunchAgents/local.mcp-agent-gateway.plist` or `~/.config/systemd/user/mcp-agent-gateway.service`; loads it; and waits up to 15 seconds for `/healthz`. On macOS it also creates the log folder `~/Library/Logs/mcp-agent-gateway/` (mode `0700`), where launchd writes `out.log` and `err.log`. On Linux the unit sets `ConfigurationDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=`, and `RuntimeDirectory=` to `mcp-agent-gateway`, each with mode `0700`, so systemd creates those folders; the gateway creates the data folder itself. When the secrets folder holds files, the unit gets one `LoadCredential=<name>:<file>` line per file, never a value. Exit 0 means the service answers. An existing service file is unloaded and replaced. The unit sets `PATH`, because a service gets no login-shell `PATH`.
 - On Linux, `service install` prints `loginctl enable-linger <user>` when linger is off. Run it once, so the user manager starts at boot and stays after logout. <https://www.freedesktop.org/software/systemd/man/latest/loginctl.html>
 - `service uninstall` unloads and removes the service file and keeps the configuration and the data folder.
 - Restart after a configuration change: `launchctl kickstart -k gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user restart mcp-agent-gateway` on Linux.
 - Status: `launchctl print gui/$(id -u)/local.mcp-agent-gateway` on macOS, `systemctl --user status mcp-agent-gateway` on Linux.
-- Logs: `~/Library/Logs/mcp-agent-gateway.out.log` and `.err.log` on macOS, which launchd does not rotate; rotate them with `newsyslog` (a file in `/etc/newsyslog.d/` that names the two logs, a size limit, and a count; unverified). `journalctl --user -u mcp-agent-gateway` on Linux (unverified).
+- Logs: `~/Library/Logs/mcp-agent-gateway/out.log` and `err.log` on macOS, which launchd does not rotate; rotate them with `newsyslog` (a file in `/etc/newsyslog.d/` that names the two logs, a size limit, and a count; unverified). `journalctl --user -u mcp-agent-gateway` on Linux (unverified).
 - The launchd agent sets `ExitTimeOut` to 40 seconds and the systemd unit `TimeoutStopSec=40` with `KillMode=control-group`, above the gateway's 30-second shutdown, so running jobs are interrupted and their process groups killed before the service manager kills the gateway. launchd's own default is "system-defined" per the launchd.plist(5) man page (unverified on a current Apple page). <https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html>
 - A service runs no login shell. When a runtime CLI is a Node script, the folder of `node` must be on the service `PATH`; edit the service file by hand when `service install` did not add it.
 - Fallback when user units are unavailable on Linux: a system unit with `User=<user>`; the CLIs must then be logged in under that user.
@@ -254,6 +272,15 @@ Builds before the MCP service layout used the names `agent-gateway` (folder `~/.
 3. Delete `~/.agent-gateway`, `~/.config/agent-gateway`, and `~/.local/share/agent-gateway` (the old database), and the old logs `~/Library/Logs/agent-gateway.*.log`.
 4. Do [Install](#install), [Service](#service), and [Connect clients](#connect-clients). Clients now list the tools of `mcp-agent-gateway` (Claude Code: `mcp__mcp-agent-gateway__<tool>`).
 
+### From layout v2 to layout v3
+
+The folders changed again without migration code, so install fresh: stop the service, `service uninstall`, and (Docker) `docker compose down`. What changed for an existing install:
+
+- Team folders now default to `<data folder>/teams/<team label>`, not `<first allowed root>/mcp-agent-gateway-workspaces/<team label>`. Folders left in the old place stay there and are no longer cleaned up. To keep using them, set `[workspaces].root` to that folder in `config.toml`.
+- macOS logs moved from `~/Library/Logs/mcp-agent-gateway.{out,err}.log` to `~/Library/Logs/mcp-agent-gateway/{out,err}.log`; configuration, data, and state moved under `~/Library/Application Support/mcp-agent-gateway/`. Linux paths are unchanged, apart from the new secrets, state, cache, and log folders. Move `config.toml` and the data folder by hand if you want to keep them, and remove the old log files.
+- Docker logs use the `local` driver instead of `json-file`; `docker compose up -d` recreates the container with it.
+- `allowed_roots` may be empty, and `gw-admin setup` needs no `--root` on the first run.
+
 ## Reach beyond the host
 
 The gateway serves loopback only (`listen_host = "127.0.0.1"`); in the Docker install it listens on all interfaces of its container, and Docker publishes the port on the host's `127.0.0.1` only. Either way, the address to reach is `127.0.0.1:8766` on the host. Exposing it to other machines or to the claude.ai connector is the host's job, outside this project.
@@ -304,11 +331,12 @@ Run every command from the root of the clone, where `compose.yaml` is.
    cd ~/src/mcp-agent-gateway
    cp .env.example .env            # set UID and GID to `id -u` and `id -g`
    mkdir -p ~/mcp-workspace/mcp-agent-gateway config   # as yourself, so you own them
+   mkdir -m 0700 secrets                                # only when you add a secret file
    docker compose build
    docker compose up -d
    ```
 
-   Expect `docker compose ps` to show `gateway` as `healthy` within about 30 seconds. The container runs as your uid and gid, so the folders it writes belong to you. On its first start the entrypoint writes `config/config.toml` with `listen_host = "0.0.0.0"`, `allowed_roots = ["/work"]`, and all three runtimes disabled, so the gateway starts before any CLI is signed in. `.env` (optional, mode `0600`) holds `UID`, `GID`, the workspace folder `MCP_WORKSPACE_DIR` (default `~/mcp-workspace/mcp-agent-gateway`), build versions, proxy values, and API-key logins. Rebuild after you change `UID` or `GID`.
+   Expect `docker compose ps` to show `gateway` as `healthy` within about 30 seconds. The container runs as your uid and gid, so the folders it writes belong to you. On its first start the entrypoint writes `config/config.toml` with `listen_host = "0.0.0.0"`, `allowed_roots = ["/work"]`, and all three runtimes disabled, so the gateway starts before any CLI is signed in. `.env` (optional, mode `0600`) holds `UID`, `GID`, the workspace folder `MCP_WORKSPACE_DIR` (default `~/mcp-workspace/mcp-agent-gateway`), build versions, and proxy values, and never a secret value: a secret is a file in `./secrets/` that you grant in `compose.yaml` ([Secrets](#secrets)). Rebuild after you change `UID` or `GID`.
 2. Sign in to each CLI in the container. Each command prints a URL: open it in a browser on your own computer, and paste the code it gives back, or enter the device code it prints.
 
    ```bash
@@ -317,7 +345,7 @@ Run every command from the root of the clone, where `compose.yaml` is.
    docker compose exec -it gateway agy login --no-browser
    ```
 
-   Other methods are in each vendor's documentation: `claude setup-token`, `codex login --with-api-key`, and API keys. Never write a key into a file of this repository. The logins land in the volume `mcp-agent-gateway-home` (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`), so they survive `down`, `up`, and a rebuild. Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
+   Other methods are in each vendor's documentation: `claude setup-token`, `codex login --with-api-key`, and API keys. Never write a key into a file of this repository or into `.env`. The logins land in the volume `mcp-agent-gateway-home` (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`), so they survive `down`, `up`, and a rebuild. Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
 3. Run setup. It finds the three CLIs on `PATH`, checks each login, runs the contract check per runtime (a little model usage), and updates `/config/config.toml` with `enabled = true` for each runtime that passes, keeping `listen_host` and `allowed_roots`:
 
    ```bash
@@ -358,7 +386,7 @@ A client on another machine reaches the gateway through the host's `127.0.0.1:87
 
 - Never edit `compose.yaml` to publish the port on `0.0.0.0`, and never publish it by `-p 8766:8766`: the gateway would then answer on the VPS's public address without HTTPS. The compose file binds `127.0.0.1:8766:8766`; check with `docker compose port gateway 8766`, which prints `127.0.0.1:8766`.
 
-Clients send container paths in `cwd`, for example `/work/code/app`, never VPS paths. A new session with no `cwd` works in its team folder under `/work/mcp-agent-gateway-workspaces/`.
+Clients send container paths in `cwd`, for example `/work/code/app`, never VPS paths. A new session with no `cwd` works in its team folder `/data/teams/<team label>` in the data volume; the seeded `allowed_roots = ["/work"]` does not move it. To keep team folders in a host folder instead, set `[workspaces].root` to a folder inside `/work` in `config/config.toml`, such as `/work/mcp-agent-gateway-workspaces`; those folders are then your data on the host, and the gateway still deletes an idle one after `idle_days`.
 
 ### Mount project folders
 
@@ -373,6 +401,8 @@ Workers can read and write only what the container holds: the volumes, `/config`
       - /srv/code:/work/code
 ```
 
+Do not bind-mount a host folder over `/data`, `/state`, `/cache`, `/config`, or `/run/secrets` in this way: the gateway refuses an allowed root that equals, contains, or lies inside them.
+
 The container runs as your uid and gid, so the folder must be writable by you (`chown -R $(id -u):$(id -g) /srv/code`); keep the gateway's own folders out of it, then run `docker compose up -d` to apply it. The path `/work` is the one `allowed_roots` entry; to allow another folder, mount it elsewhere and run `docker compose exec gateway gw-admin setup --root /work --root /srv/other`.
 
 ### Volumes and what lives where
@@ -380,10 +410,12 @@ The container runs as your uid and gid, so the folder must be writable by you (`
 | Where | What | Survives `down`/`up` and a rebuild |
 | --- | --- | --- |
 | Image | `claude`, `codex`, `agy`, Node.js, the gateway in `/app` (your uid and gid); versions are fixed by the build | Replaced by every rebuild |
-| Volume `mcp-agent-gateway-data` at `/data` | The database, hashed client keys, and backups: the data to back up | Yes; `down -v` deletes it |
+| Volume `mcp-agent-gateway-data` at `/data` | The database, hashed client keys, backups, and the team folders in `/data/teams`: the data to back up | Yes; `down -v` deletes it, and the gateway deletes an idle team folder after `idle_days` |
 | `config/` of the clone at `/config` (read-write bind mount) | `config.toml`, seeded on the first start and rewritten by `gw-admin setup` | It is on the host |
 | Volume `mcp-agent-gateway-home` at `/home/gw` | CLI logins (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`): fresh headless logins made in the container, not your own | Yes; `down -v` deletes it |
-| Bind mount `MCP_WORKSPACE_DIR` at `/work` | Team folders (`mcp-agent-gateway-workspaces/`) and anything workers create under `/work` | They are on the host |
+| Bind mount `MCP_WORKSPACE_DIR` at `/work` | The allowed root: your own project folders and anything workers create under `/work` | They are on the host |
+| Compose secrets from `./secrets/` at `/run/secrets` | One file per secret you add; none by default | They are on the host |
+| `/cache`, `/state`, `/tmp/mcp-agent-gateway` (container layer) | Empty: the gateway keeps no cache, state, or runtime file yet | No; no volume backs them |
 | Bind mounts under `/work` | The host folders you chose | They are on the host |
 
 The CLIs are in the image on purpose: Docker fills a named volume only the first time, so CLIs kept in a volume would silently stay old after an update. For the same reason `gw-admin runtimes update` is not the way to update here, and both vendors' self-updaters are off in the image (`DISABLE_AUTOUPDATER=1`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`).
@@ -400,14 +432,14 @@ docker compose up -d
 
 ### Logs, stop, restart
 
-- `docker compose logs -f gateway` shows the gateway log; `ps` shows the health.
+- `docker compose logs -f gateway` shows the gateway log, kept by the `local` logging driver (it rotates by default and keeps 100 MB per container); `ps` shows the health.
 - `restart gateway` after every change of `config/config.toml` or `.env`; `stop` and `down` interrupt running jobs within 30 seconds (the compose file allows 40).
 - The container restarts after a reboot or a crash (`restart: unless-stopped`) when the Docker service starts at boot (`systemctl enable docker`).
 - `gw-admin service install` and `uninstall` exit 2 in the container (`GW_IN_CONTAINER=1`): Docker is the service manager.
 
 ### Back up
 
-Back up the volume `mcp-agent-gateway-data` (the database and the hashed keys) and your `config/`, `.env`, and the workspace folder; treat a copy like a password. The CLI logins are in `mcp-agent-gateway-home`: back it up only if you do not want to sign in again, and treat that copy like a password too. Stop the gateway first so the SQLite files are consistent:
+Back up the volume `mcp-agent-gateway-data` (the database, the hashed keys, and the team folders) and your `config/`, `secrets/`, `.env`, and the workspace folder; treat a copy like a password. The CLI logins are in `mcp-agent-gateway-home`: back it up only if you do not want to sign in again, and treat that copy like a password too. Stop the gateway first so the SQLite files are consistent:
 
 ```bash
 docker compose stop gateway
@@ -430,7 +462,7 @@ Sign out from each vendor's account page when you delete the volumes for good, a
 ### What the container isolates
 
 - Files: a worker reaches the volumes and your mounts, not the rest of the VPS. A worker with `approvals = "auto"` still has full access inside the container, including the CLI logins in `/home/gw`, the gateway's database in `/data`, and your `config/`. This is not an isolation promise: the container limits what a worker reaches on the host, not what it reaches inside.
-- The image has a `HEALTHCHECK` on `/healthz`; `docker compose ps` shows it. Logs rotate (json-file, 10 MB, 3 files).
+- The image has a `HEALTHCHECK` on `/healthz`; `docker compose ps` shows it. Logs rotate (the `local` driver, 100 MB per container in 5 compressed files).
 - A `tasks/result` call (MCP tasks) blocks until the job ends and sends SSE pings, as the specification requires; behind a proxy with a short timeout, poll `tasks/get` instead. Tool calls such as `wait` return within 90 s.
 - The container drops every Linux capability, sets `no-new-privileges`, runs as your uid and gid (workers too, so uid separation from the gateway is not available), and is not privileged. `compose.yaml` sets `mem_limit: 4g`; CPU and process limits are commented examples.
 - It does not limit the network: a worker can reach any host the VPS can, and the vendors' tokens sit in the volume. Anyone with a gateway key can start workers. Read [SECURITY.md](../SECURITY.md#docker-install).
@@ -438,7 +470,7 @@ Sign out from each vendor's account page when you delete the volumes for good, a
 
 ### Check the real logins (manual)
 
-No automated test signs in to a real account. After step 3, from a client connected as above, call `runtimes` and expect each signed-in runtime with `contract_state: ok`, then run one short job per runtime with `cwd` `/work`. This is the `live` check of the Docker install; the automated checks are the cases `T0903-28` to `T0903-31` and the smoke run recorded in [test-report.md](../test-report.md).
+No automated test signs in to a real account. After step 3, from a client connected as above, call `runtimes` and expect each signed-in runtime with `contract_state: ok`, then run one short job per runtime, once with no `cwd` (it works in `/data/teams/<team label>`) and once with `cwd` `/work`. This is the `live` check of the Docker install; the automated checks are the cases `T0903-28` to `T0903-31` and the smoke run recorded in [test-report.md](../test-report.md).
 
 ## Release
 
