@@ -26,7 +26,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | `configuration error` naming `public` | A `[public]` table from an older file | Delete it; set `public_hostname` only when the host adds a front proxy |
 | A warning names `depth`, `fanout`, `concurrent_per_root`, or `root_budget_s` | Old `[limits]` keys in `config.toml` | Delete them from `config.toml`; the team limits replace them |
 | `serve` refuses the database as from an older version | The data folder holds a 0.x database | Point `data_dir` (or `GW_DATA_DIR`) at a data folder of this project; 1.x never upgrades a 0.x database |
-| `configuration error in allowed_roots: ... overlaps the gateway's <data, configuration, secrets, runtime, state, cache, logs, or runtime files> folder` | A root equals, contains, or lies inside one of the gateway's own folders | Choose a root outside `~/.mcp-agent-gateway` and the configuration, secrets, data, state, cache, and log folders (a team folder inside `<data folder>/teams` is the one exception) |
+| `configuration error in allowed_roots: ... overlaps the gateway's <data, configuration, secrets, runtime, state, cache, logs, or runtime files> folder` | A root equals, contains, or lies inside one of the gateway's own folders | Choose a root outside `~/.mcp-agent-gateway` and the configuration, secrets, data, state, cache, log, and runtime-file folders. There is no exception for `allowed_roots`; team folders under `<data folder>/teams` work as a job's `cwd` without being listed |
 
 ## Service
 
@@ -60,7 +60,7 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 | Jobs end `failed` with `contract_failed`, or calls return `disabled_runtime` naming `contract check failed on <version>` | The installed CLI version failed a contract step | Run `gw-admin runtimes check <runtime>` to see the step; roll the CLI back with the vendor's method, or wait for a fixed adapter, then check again |
 | Calls return `runtime_updating` | `gw-admin runtimes update` holds the runtime | Wait for it to finish |
 | `gw-admin runtimes update` prints the vendor's commands and runs nothing | The install method of that CLI is unknown | Run the command that fits your install, or pass `--method <method>`, then run `gw-admin runtimes check <runtime>` |
-| `gw-admin runtimes update` stops with jobs still running | The drain timed out (`--timeout`, default 600 s) | Wait for the jobs, or pass `--force` to stop them |
+| `gw-admin runtimes update` stops with jobs still running | The drain timed out (`--timeout`, default 600 s) | Wait for the jobs, or pass `--force` (add `--timeout 0` to stop them at once instead of after the timeout) |
 | `error: do not run gw-admin runtimes as root` | The command ran as root | Run it as the user who owns the gateway and the CLIs |
 | `runtimes` shows `contract_state: "unchecked"` | No check covers the installed version yet | Run `gw-admin runtimes check <runtime>`, or let the next job trigger the check |
 | A runtime is `disabled` with `not logged in` | The CLI's login check failed as the service user | Sign in as that user, then run `gw-admin runtimes check <runtime>` |
@@ -84,8 +84,8 @@ Seen on a Linux VPS with `agy` 1.5.31, signed in over SSH, with no keyring daemo
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `cwd_not_allowed` with `reason: "outside allowed roots"` | `cwd` is not under any `allowed_roots` entry (symlinks are resolved first) | Use a folder under an allowed root, or run `gw-admin setup --root` with the parent added and restart |
-| `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under a gateway folder (configuration, secrets, data, state, cache, or logs); the team folders in `<data folder>/teams` are the exception | Move the gateway folders outside every allowed root, or pick another `cwd` |
+| `cwd_not_allowed` with `reason: "outside allowed roots"` | `cwd` is not under any `allowed_roots` entry (symlinks are resolved first) | Use a folder under an allowed root, or add the parent to `allowed_roots` in `config.toml` (or pass every root to `gw-admin setup --root`, which replaces the list) and restart |
+| `cwd_not_allowed` with `reason: "gateway directory"` | `cwd` is, contains, or lies under the gateway's configuration or data folder; the team folders in `<data folder>/teams` are the exception (another gateway folder gives `outside allowed roots`) | Move the gateway folders outside every allowed root, or pick another `cwd` |
 | `cwd_not_allowed` with `reason: "not a directory"` | The folder does not exist | Create it first |
 | `invalid_argument` with `field: "team"` | The `team` label conflicts with the session's team, or has a bad form | Pass the team from the session's first receipt, or leave `team` out for a new session |
 | `not_found` for a job or team you started from another conversation | The simple tools see only the teams of your key, and only those you name | Pass `team` with that label, or use a `full` key |
@@ -107,6 +107,7 @@ The gateway serves `127.0.0.1` only; a tunnel or reverse proxy in front is the h
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| A direct client of a Docker install gets 421 on its published host port, though `docker compose ps` shows `healthy` | The host port differs from the gateway's `port` (for example `127.0.0.1:18766:8766`), so the `Host` carries the wrong port | Publish `127.0.0.1:8766:8766`; or listen on port 8766 on the SSH client and forward to the gateway's actual published port; or change `port`, both sides of the mapping, and the health check together ([configuration.md](configuration.md#listen_host)) |
 | Every request through the front proxy gets 421 | `public_hostname` is empty or differs from the `Host` the proxy sends | Set `public_hostname` to that host name and restart |
 | The front proxy's path gets 404 | The proxy forwards a path other than `/mcp`, and `public_path` is empty or differs | Set `public_path` to that path, such as `/agents`, and restart |
 | A browser-based client gets 403 | Its `Origin` is not in `allowed_origins` | Add `https://<host>` of that client to `allowed_origins` |

@@ -1,8 +1,9 @@
-# systemd user unit of contract 0903 (MCP service layout v3). `gw-admin service install` renders it: {{HOME}} is
-# the user's home (for example /home/me), {{PROJECT_DIR}} the install folder that holds .venv (~/.mcp-agent-gateway,
-# or the app/ folder inside the repository checkout), {{PATH}} each configured runtime CLI's folder, then
-# {{HOME}}/.local/bin, /usr/local/bin, /usr/bin, and /bin, and the CREDENTIALS placeholder one LoadCredential= line per file in
-# the secrets folder ~/.config/mcp-agent-gateway/secrets/ (none when it holds no file). It writes
+# systemd user unit of contract 0903 (MCP service layout v3). `gw-admin service install` renders the HOME,
+# PROJECT_DIR, PATH, and CREDENTIALS placeholders: HOME is the user's home (for example /home/me), PROJECT_DIR
+# the install folder that holds .venv (~/.mcp-agent-gateway, or the app/ folder inside a checkout), PATH each
+# configured runtime CLI's folder, then ~/.local/bin, /usr/local/bin, /usr/bin, and /bin, and CREDENTIALS one
+# LoadCredential= line per file in the secrets folder ($XDG_CONFIG_HOME/mcp-agent-gateway/secrets/, default
+# ~/.config/mcp-agent-gateway/secrets/; none when it holds no file). It writes
 # ~/.config/systemd/user/mcp-agent-gateway.service and runs `systemctl --user daemon-reload` and
 # `systemctl --user enable --now mcp-agent-gateway`; run `loginctl enable-linger <user>` once.
 #

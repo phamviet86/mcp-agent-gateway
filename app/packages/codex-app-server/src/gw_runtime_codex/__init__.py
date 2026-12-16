@@ -20,8 +20,9 @@ and `turn/start` carries `approvalPolicy: "never"`: no sandbox and no approval p
 access" combination (https://learn.chatgpt.com/docs/agent-approvals-security, "Run without approval prompts";
 `sandbox_mode = read-only | workspace-write | danger-full-access`,
 https://learn.chatgpt.com/docs/config-file/config-reference). The app-server page shows only
-`"sandbox": "workspace-write"` (https://learn.chatgpt.com/docs/app-server, "Start or resume a thread"), so that
-`thread/start` takes the same `danger-full-access` spelling is unverified. Under decision 14 the gateway sets no
+`"sandbox": "workspace-write"` (https://learn.chatgpt.com/docs/app-server, "Start or resume a thread");
+`thread/start` and `thread/resume` with `danger-full-access` worked in live jobs on 2026-12-16 (codex-cli 0.178.0).
+Under decision 14 the gateway sets no
 limit on the worker: an approval request that still arrives is accepted with `{"decision": "accept"}`, and an
 `item/permissions/requestApproval` is granted what it requested with `scope: "session"` (the page: "Respond with
 `permissions` containing only the granted subset"; the request field that carries the requested permissions is
@@ -277,7 +278,7 @@ def parse_login_status(code: int, output: str) -> tuple[bool | None, str | None]
 
 
 async def package_version(cli: str) -> str | None:
-    """The CLI reference page names no version flag (unverified); try `--version`, as the npm package does."""
+    """Run `codex --version` (it prints `codex-cli <version>` on codex-cli 0.178.0)."""
     code, output = await run_status_command([cli, "--version"])
     if code == 0 and output.strip():
         return output.strip().split()[-1]

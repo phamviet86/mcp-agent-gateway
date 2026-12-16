@@ -1,7 +1,7 @@
 """The smoke run of contract 0607 (section Smoke run): one job that proves a runtime works unattended.
 
 The adapter is driven directly with the contract's `JobSpec` (text asking for `ok`, a new temporary folder under
-the first allowed root, `mcp` None, 120 seconds), without the store: `gw-admin setup` runs it before any
+the first allowed root, else `<data folder>/teams` when `allowed_roots` is empty, `mcp` None, 120 seconds), without the store: `gw-admin setup` runs it before any
 configuration file, database, or service exists (contract 0903, gw-admin setup). Pass and fail follow the
 engine's own end rules: the run must complete without a lead question and with no denied permission request.
 `TeamJobEngine.smoke_run` uses the same function.

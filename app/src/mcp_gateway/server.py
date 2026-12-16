@@ -190,7 +190,7 @@ async def _check(settings: Settings) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mcp-gateway", description="MCP agent gateway")
     parser.add_argument("--version", action="store_true", help="print the package version")
-    parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG or the XDG path)")
+    parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG, else the platform default of docs/configuration.md)")
     parser.add_argument("command", nargs="?", choices=["serve", "check"])
     args = parser.parse_args(argv)
     if args.version:
