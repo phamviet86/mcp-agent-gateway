@@ -103,7 +103,7 @@ Every name of 1.0.0 differs from 0.5.0, so both run at once (library contract 09
    Expect exit code 0, one `ok` line each for `config`, `database`, and `notify_codex`, and one line per runtime that ends with `approvals <mode>`.
 7. Install the service ([Service](#service)), then connect the clients ([Connect clients](#connect-clients)).
 
-End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 8 tools of `agent-gateway`.
+End state: `curl -s http://127.0.0.1:8766/healthz` returns `{"status":"ok"}`, and a connected client lists the 11 tools of `agent-gateway`.
 
 - Running `uv sync` in `~/.agent-gateway` instead of `app/` of the clone fails: the vendored packages under `app/packages/` resolve only inside the clone.
 - Keep the Mac logged in: whether a launchd agent reads Keychain logins with no console login is unverified (stack gap G4).
@@ -169,7 +169,7 @@ On the gateway host, in a terminal of your own, not inside a Claude Code session
 - Options: `--name`, `--principal`, `--scopes`, `--tools simple|full`, `--no-peers`, `--url`, `--server-name`, `--cli`, `--env-var`, `--replace`, `--dry-run`.
 - To connect again, pass a new `--name`: `connect codex --name codex-2` replaces the Codex entry, and `connect claude-code --name claude-2 --replace` removes and re-adds the Claude Code entry. Once the client accepts the new key, `gw-admin` revokes the earlier key of the same client and server name and prints its key id. A failed client command revokes the new key and restores the earlier env file.
 - Both commands act only on `agent-gateway`. The 0.5.0 entry `gateway`, its env file, and its keys stay as they are.
-- Check: `claude mcp get agent-gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `agent-gateway` (and, unchanged, `gateway`); each client lists the 8 tools of `agent-gateway` and answers `runtimes`.
+- Check: `claude mcp get agent-gateway` shows `Authorization: [REDACTED]`; `codex mcp list` lists `agent-gateway` (and, unchanged, `gateway`); each client lists the 11 tools of `agent-gateway` and answers `runtimes`.
 
 ### claude.ai connector
 
@@ -177,7 +177,7 @@ claude.ai connects from Anthropic's cloud, so it needs a public HTTPS URL that t
 
 1. On the gateway host, in a terminal, run `~/.agent-gateway/.venv/bin/gw-admin connect claude-ai --url https://<public host>/mcp`. It refuses a missing URL, `http://`, `127.0.0.1`, and `localhost`, and prints the form values: name `agent-gateway`, the URL, authentication "Static headers", header `Authorization`, value `Bearer <key>`.
 2. In claude.ai, add a custom connector with those values, then clear the key from the terminal scrollback.
-3. Open a chat, enable the connector, and ask it to list its tools. Expect the 8 tools.
+3. Open a chat, enable the connector, and ask it to list its tools. Expect the 11 tools.
 
 - claude.ai cannot edit connector authentication: to change the key, run `connect claude-ai` again, remove the connector, and add it again; the new key revokes the earlier one. <https://claude.com/docs/connectors/building/authentication>
 - On Team and Enterprise plans every member shares that key; add `--principal team` when members must not see the owner's sessions.
@@ -460,9 +460,9 @@ The user creates each release; agents do not push tags.
 
 - `mcp-gateway check` exits 0, `/healthz` returns `{"status":"ok"}` on port 8766, and the 0.5.0 gateway, when present, still answers on its own port (case `T0903-21`).
 - `gw-admin setup` passed each signed-in runtime (case `T0903-19`), and `gw-admin runtimes check all` exits 0.
-- Claude Code and Codex, each connected with `gw-admin connect`, list the 8 tools, start a job with a runtime tool, and collect it with `wait` (case `T0602-50`).
+- Claude Code and Codex, each connected with `gw-admin connect`, list the 11 tools, start a job with a runtime tool, and collect it with `wait` (case `T0602-50`).
 - Docker install: `docker compose -f deployment/docker/compose.yaml ps` shows `gateway` as `healthy`, `port gateway 8766` prints `127.0.0.1:8766`, and the three logins and `gw-admin setup` passed as in [Docker install](#docker-install-linux-vps).
-- With a front proxy that the host provides, the claude.ai connector lists the 8 tools (cases `T0401-17` and `T0401-32`).
+- With a front proxy that the host provides, the claude.ai connector lists the 11 tools (cases `T0401-17` and `T0401-32`).
 
 ## If it fails
 

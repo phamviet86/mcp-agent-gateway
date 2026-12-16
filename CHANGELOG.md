@@ -20,6 +20,7 @@ Each release of `mcp-gateway` and the packages in `app/packages/`. Record change
 
 ### Documentation
 
+- [README.md](README.md) rewritten to the library's README structure: requirements for both install paths, a short Install section for each (native, Docker on a Linux VPS) with an observable check, a Security section, and a documentation table; the tool count a client lists after connecting is 11 in [deployment/README.md](deployment/README.md) (it said 8).
 - Two install paths in [README.md](README.md) and [deployment/README.md](deployment/README.md): native, and Docker for a Linux VPS (build, sign in, setup, clients, mounts, update, backup, uninstall); the Docker threat notes in [SECURITY.md](SECURITY.md#docker-install).
 - Linux service with `agy` signed in over SSH: the symptom, its detection, and a systemd drop-in that lets the service use the login ([deployment/README.md](deployment/README.md#antigravity-signed-in-over-ssh-linux)).
 - Cloudflare Tunnel settings for a shared host name ([deployment/README.md](deployment/README.md#cloudflare-tunnel)).
