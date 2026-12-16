@@ -1,4 +1,5 @@
-# Docker install of mcp-agent-gateway for a Linux VPS (deployment/README.md, Docker install). Build and run from
+# Docker install of mcp-agent-gateway for a Linux VPS; it also builds on Docker Desktop for Mac (deployment/README.md,
+# Docker install). Build and run from
 # the repository root; the image is built on this host, nothing goes to a registry:
 #
 #   docker compose up -d --build
@@ -15,13 +16,13 @@
 # /run/secrets/<name>; empty unless you add one).
 # Create the workspace folder as yourself before the first start (mkdir -p ~/mcp-workspace/mcp-agent-gateway):
 # the container runs as your uid and gid, so you can edit and delete what the workers write without sudo, and
-# Docker would otherwise create the folder as root. The image is built with that uid and gid: rebuild after a change.
+# Docker would otherwise create the folder as root. Create config/ as yourself too (mode 0700). Keep the ids stable
+# after the first start: a rebuild leaves the ownership of existing volumes and bind mounts as it is.
 # Data (database, hashed client keys, and the team folders in /data/teams that sessions work in) is in the volume
 # mcp-agent-gateway-data: back it up. The CLI logins in mcp-agent-gateway-home are secrets (no plain backup). The
 # gateway keeps no state file and no runtime file, so there is no state volume; its cache, /cache, lives in the
 # container layer and may vanish with the container. Logs go to `docker compose logs`, kept by the local driver.
-# Do not run this install and a direct (systemd or launchd) install of the same project at the same time: both
-# want 127.0.0.1:8766.
+# The native and Docker installs can share a host when the native install uses another port in its config.toml.
 #
 # Behind a TLS-inspecting proxy, set GW_EXTRA_CA_DIR to a folder with its *.crt and GW_BUILD_NETWORK=host
 # (the default, deployment/docker/no-extra-ca/, is an empty folder).
@@ -56,7 +57,8 @@ services:
       GW_CACHE_DIR: /cache
       GW_RUN_DIR: /tmp/mcp-agent-gateway
     # The owner's uid and gid (from .env), so the workspace the container writes stays editable by the owner.
-    # Without .env the default is uid 10001 of the layout, which then owns the workspace folder.
+    # Without .env both default to 10001 of the layout; the host config/ and workspace folders must then be
+    # writable by that id.
     user: "${UID:-10001}:${GID:-10001}"
     init: true
     restart: unless-stopped
@@ -66,8 +68,9 @@ services:
       driver: local
     # The gateway ends its jobs within 30 s of SIGTERM.
     stop_grace_period: 40s
-    # Only the host's own loopback reaches the gateway (Docker Engine 28 or later keeps it unreachable from the
-    # LAN). Never write "8766:8766" or "0.0.0.0:8766:8766": the port would be open to the internet. Reach it from
+    # Publish the port on the host's loopback (Docker Engine 28 or later keeps it unreachable from the LAN); the
+    # container listens on all its interfaces, so other containers on the same Docker network reach it too. Keep
+    # the port at 8766 on both sides: the gateway checks the port of the Host header. Never write "8766:8766" or "0.0.0.0:8766:8766": the port would be open to the internet. Reach it from
     # other machines through a TLS tunnel or reverse proxy that forwards to 127.0.0.1:8766 on this host
     # (deployment/README.md, Reach beyond the host).
     ports:

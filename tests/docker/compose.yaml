@@ -88,7 +88,7 @@ services:
       - ../../out:/out
   lock:
     # Runs in the test image (uv, Python, and any extra CA from GW_EXTRA_CA_DIR are already in it), so no host
-    # file such as a CA bundle path is mounted; works on macOS and Linux. Run `docker compose build` first.
+    # file such as a CA bundle path is mounted; works on macOS and Linux. Run `docker compose -f tests/docker/compose.yaml build` first.
     image: mcp-agent-gateway-tests
     profiles: ["lock"]
     network_mode: ${GW_BUILD_NETWORK:-bridge}

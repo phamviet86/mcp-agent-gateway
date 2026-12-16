@@ -110,8 +110,9 @@ Receipt, when the client did not request an MCP task:
 1. `cwd` must be absolute, else `invalid_argument`.
 2. The gateway resolves symlinks and `..` with `realpath`.
 3. The resolved path must be an existing directory, else `cwd_not_allowed` with `reason: "not a directory"`.
-4. It must equal or lie under one entry of `allowed_roots`, else `cwd_not_allowed` with `reason: "outside allowed roots"`.
-5. It must not be, contain, or lie under the gateway's data folder or configuration folder, else `cwd_not_allowed` with `reason: "gateway directory"`.
+4. When `[workspaces].enabled` is true and the path lies strictly inside `[workspaces].root` (by default `<data folder>/teams`), it is allowed.
+5. Otherwise it must equal or lie under one entry of `allowed_roots`, else `cwd_not_allowed` with `reason: "outside allowed roots"`.
+6. Otherwise it must not be, contain, or lie under the gateway's data folder or configuration folder, else `cwd_not_allowed` with `reason: "gateway directory"`.
 
 `cwd` is only where the worker starts. Under `approvals = "auto"` the worker may read, write, and run commands anywhere the user can ([SECURITY.md](../SECURITY.md)).
 
@@ -198,7 +199,7 @@ List each runtime for a client key. No parameters. A worker's capability token g
 - `connectors` is `off` when the runtime keeps its own MCP servers and connectors away from workers, `on` when `connectors = true`, and `not enforced` when it is off in the configuration but the runtime cannot enforce it (Antigravity); see [Connectors](configuration.md#connectors).
 - `contract_state` is `ok` or `failed` for the CLI version installed now, or `unchecked` when no check covers that version yet. `contract_reason` is set only when the state is `failed`.
 - `activity` is `updating` or `stopping` while `gw-admin runtimes update` holds the runtime, `checking` while a check runs, else null.
-- `disabled_reason` names why a runtime is off: off in configuration, CLI not found, not logged in, or `contract check failed on <version>: <reason>`.
+- `disabled_reason` names why a runtime is off: `disabled in configuration`, `CLI not found at <cli>`, `not logged in`, or `contract check failed on <version>: <reason>`.
 - Version and login status are cached for 60 seconds, model lists for 10 minutes; a failed model listing returns the last known list with a warning.
 - No field reports the latest available CLI version: no vendor documents a command for it.
 
@@ -272,4 +273,4 @@ The file tools use the same codes: `invalid_argument` for a bad `path` or `conte
 
 Job `error.code` values in a job record: `interrupted`, `timeout`, `gateway_restart` (the gateway restarted while the job was unfinished), `contract_failed` (the runtime's contract check failed on the installed CLI version), `runtime_failed`, `runtime_unavailable`, and `runtime_auth`.
 
-HTTP answers for a ticket URL are in [Ticket URLs](#ticket-urls). HTTP answers before any tool runs: 421 for a bad `Host`, 403 for a present `Origin` not in `allowed_origins`, 404 for another path, 405 for `GET` or `DELETE` on `/mcp` or `public_path`, 400 for a key in the query string, 413 for a body over 4 MiB, 401 for a missing or invalid key, and 429 with `Retry-After` after repeated failed key attempts.
+HTTP answers for a ticket URL are in [Ticket URLs](#ticket-urls). HTTP answers before any tool runs: 421 for a bad `Host`, 403 for a present `Origin` not in `allowed_origins`, 404 for another path, 405 for any method other than `POST` on `/mcp` or `public_path`, 400 for a key in the query string, malformed JSON-RPC, or an unsupported protocol revision (in `_meta`, or in the `MCP-Protocol-Version` header of a request after `initialize` that has no `_meta` revision), 413 for a body over 4 MiB, 401 for a missing or invalid key, and 429 with `Retry-After` after repeated failed key attempts.

@@ -5,7 +5,7 @@
 #
 # The build context is the repository root (it uses only app/ and deployment/docker/entrypoint.sh; see
 # Dockerfile.dockerignore). Logins, data, and work folders live in volumes (compose.yaml), the programs in the
-# image (the gateway in /app), so an update is a rebuild: the volumes keep every login. The image runs as uid 10001,
+# image (the gateway in /app), so an update is a rebuild, which preserves the volumes. The image runs as uid 10001,
 # Folders follow MCP service layout v3: team folders in /data/teams, secrets as files at /run/secrets (Compose
 # secrets), cache at /cache in the container layer, logs to stdout and stderr only. No secret is baked in.
 # or as the owner's uid and gid (GW_UID, GW_GID, from .env) because the container writes a bind-mounted workspace.
@@ -80,15 +80,18 @@ RUN mkdir -p /opt/agy && curl -fsSL https://antigravity.google/cli/install.sh | 
 # /data (database, keys, team folders) and the home folder (CLI logins) are owned by it, so a new named volume at
 # each path starts with that owner. /work (the allowed root) and /config are bind mounts from the host; /cache and
 # /state stay in the container layer (the gateway writes no file there yet).
-RUN groupadd --gid "$GW_GID" gw && useradd --create-home --uid "$GW_UID" --gid "$GW_GID" --shell /bin/bash gw \
-    && mkdir -p /data /work /config /cache /state && chown gw:gw /data /work /config /cache /state \
+# The owner's gid may already exist in Debian (a Mac user has gid 20, Debian's dialout): the user then joins that group.
+RUN { getent group "$GW_GID" >/dev/null || groupadd --gid "$GW_GID" gw; } \
+    && useradd --create-home --uid "$GW_UID" --gid "$GW_GID" --shell /bin/bash gw \
+    && mkdir -p /data /work /config /cache /state && chown "$GW_UID:$GW_GID" /data /work /config /cache /state \
     && chmod 0700 /data /cache /state
 COPY --from=gateway /app /app
 COPY deployment/docker/entrypoint.sh /usr/local/bin/gw-entrypoint
 RUN chmod 0755 /usr/local/bin/gw-entrypoint
 
-# SSH_CONNECTION is a placeholder: agy keeps its login in a file under ~/.gemini only when it sees an SSH session,
-# else it wants a keyring that the image lacks. It opens no connection. The updaters are off: a rebuild updates.
+# SSH_CONNECTION is a placeholder that asks agy for its SSH login behavior (a file under ~/.gemini instead of a
+# keyring the image lacks); it opens no connection. That the login survives a restart is unverified. The
+# updaters are off: a rebuild updates.
 ENV PATH=/app/.venv/bin:/opt/agy:${PATH} \
     HOME=/home/gw \
     SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22" \

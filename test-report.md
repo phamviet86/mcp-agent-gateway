@@ -2,6 +2,39 @@
 
 Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` (library commit `aa9ac0d`, which includes the F8 fix of migration `0002-runtime-checks.sql`). Result: pass. Every `real-local` and `simulated` contract case passed in Docker from the project folder alone: 198 cases as 249 tests, 0 failed, 16 `live` cases deselected. No `live` case ran in full from this repository; five ran in part on a Linux VPS ([Live run on Linux VPS](#live-run-on-linux-vps-2026-12-15)). The other live results below are inherited from the blueprint, whose application code this project does not change. ISO/IEC 25010:2023 characteristics tested: functional suitability, security, reliability, compatibility (side by side with 0.5.0), maintainability, flexibility (installability).
 
+## Unreleased: native and Docker installs on a Mac (2026-12-16)
+
+Both installs of commit `49d05fc` ran on one Mac: macOS 27.3 arm64, uv 0.13.16, `claude` 2.1.348, `codex` 0.178.0, `agy` 1.5.32, Docker Desktop 4.103.0 (Docker 29.10.2, Compose 5.8.1). The Docker run also used the Dockerfile fix of this branch. The documents were corrected against these results ([CHANGELOG.md](CHANGELOG.md)).
+
+Native install (launchd agent, user logged in), steps 1 to 4 of the README unchanged:
+
+| Check | Result |
+| --- | --- |
+| Install | `uv sync`, `gw-admin setup` (3 `pass` lines), `gw-admin service install` (ok), and `/healthz` passed |
+| Folders | The Mac wrote `~/Library/Application Support/mcp-agent-gateway/{config,secrets,data}/` (mode `0700`; `config.toml`, database, and backups `0600`) and `~/Library/Logs/mcp-agent-gateway/` (`out.log`, `err.log`); the gateway-specific folders under `~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`, and `~/Library/Caches` were absent. A setup without `--root` left `allowed_roots = []`, and sessions worked in `data/teams/<label>` |
+| launchd | The rendered plist (label, `PATH`, `ExitTimeOut` 40, log paths) matched the template; the agent ran under `launchctl` |
+| `mcp-gateway check` | Exit 0: `ok` for config, database, secrets (`none`), `notify_codex`, and the enabled runtimes; `skip` for the disabled `claude` |
+| Live jobs through MCP | `claude`, `codex`, and `antigravity` each wrote a file and answered a follow-up in the same session; a `claude` worker started `codex` and `antigravity` peers. The agent wrote under folders of the home folder (Documents, Dev) with no macOS privacy error |
+| Client | `gw-admin connect claude-code` in a terminal outside a Claude session added the server at user scope; `--server-name` also worked. Codex was not connected as a client |
+| Runtime off | With `[runtimes.claude] enabled = false` and a restart, `tools/list` lacked `claude`, `runtimes` listed it as disabled, and a direct call returned `disabled_runtime` |
+| HTTP | No key, a bad key, and a revoked key gave 401; the server negotiated protocol 2025-11-25 and a different `MCP-Protocol-Version` gave 400; `gw-admin key list` printed only its header once every key was revoked |
+
+Docker install on arm64 (Docker Desktop), with `UID=501 GID=20` in `.env`:
+
+| Check | Result |
+| --- | --- |
+| Build | The first build failed with `groupadd: GID '20' already exists` (Debian's `dialout`); the Dockerfile now joins an existing group, and the rebuild passed. Image 2.76 GB on disk (778 MB content), aarch64, Node v26.15.0, Python 3.13.18 |
+| Run | Published as `127.0.0.1:18766` through a Compose override beside the native gateway on 8766; both stayed healthy. The process ran as 501:20 with no capabilities, `no-new-privileges`, a 4 GiB limit, and the `local` log driver; `/data`, `/cache`, `/state` were `0700` and `config.toml` `0600` |
+| `Host` and key checks | `/healthz` 200 with `Host: 127.0.0.1:8766`; 421 with the mapped port's own `Host` (`127.0.0.1:18766`) and with `evil.example`; `/mcp` without a key 401 |
+| Commands | `mcp-gateway check` exit 0; with no login `gw-admin setup` exit 1 with three `fail ... not logged in` lines and kept `listen_host` and `allowed_roots`; `gw-admin service install` exit 2; `connect claude-ai --dry-run` printed the form |
+| MCP with a key | `initialize` negotiated 2025-11-25; `tools/list` gave 8 tools (the three disabled runtimes are not listed); a call to `codex` gave `disabled_runtime`; the key survived `down` and `up` and gave 401 after revoke |
+| Backup and restore | The backup (`tar` run as the service user, `umask 077`) and the restore of [deployment/README.md](deployment/README.md#back-up) ran as written in bash and zsh: a `0600` archive, a restored database `0600` owned by the service user, the keys of the archive back, and the gateway `healthy`; an unreadable archive stopped the restore before any change |
+| Update build | `docker compose build --pull` straight after a build left the Node, npm (`claude`, `codex`), and `agy` steps `CACHED`, so the update command needs `--no-cache`. A source-only change in `app/` and in a vendored package did reach the image, so the uv cache mount needs no change |
+| CLI sandbox | `codex sandbox -- sh -c ...` in the container failed: `bwrap` has no permission to create a namespace. The Codex adapter requests `danger-full-access` in `auto` mode |
+| Test harness (`tests/docker/compose.yaml`) | Package tests 122 passed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). Contract suite on arm64: 279 passed, 17 deselected (`live`), 0 failed, 630.41 s, on commit `49d05fc`, before this branch's documentation changes |
+
+Not verified: a Mac with no console login (launchd and the Keychain), CLI logins and real jobs in the container, whether `agy` keeps its login in the container after a restart, the Keychain for secrets, `newsyslog` rotation, systemd (Linux), and `LoadCredential=` in a systemd user unit.
+
 ## Unreleased: team folders, file channel, and connectors (2026-12-16)
 
 Three changes merged: team folders (`[workspaces]`, cases `T0203-48` to `T0203-51` and `T0903-25`) with the install folder `~/.mcp-agent-gateway`; the file channel (`upload`, `download`, `files`, the one-time ticket URLs, and `[files]`; cases `T0602-96` to `T0602-99`, `T0203-52` to `T0203-58`, and `T0903-26`); and the `connectors` key (`[runtimes] connectors` and `[runtimes.<name>] connectors`; cases `T0203-59`, `T0607-38`, `T0607-39`, `T0607-41`, `T0903-27`, and the live case `T0607-40`). Run in Docker from the project folder on the merged tree: contract suite 271 passed, 17 deselected, 0 failed, 755.9 s; package unit tests 122 passed, 0 failed (`sqlite` 21, `gateway-team-jobs` 17, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 22, `antigravity-acp` 14, `pytest` 10). `T0701-02` found every case id and the type check `T0203-41` passed. `tools/list` cases `T0602-19`, `T0602-78`, `T0602-94`, and `T0401-27` expect the three file tools, and `T0602-94` and `T0602-95` also expect `connectors` in each runtime entry. No real Claude Code, Codex, or Antigravity CLI ran: the per-runtime launch options are checked as built values, and `T0607-40` is live. The 1.0.0 counts below are unchanged.
@@ -71,13 +104,13 @@ The case tables are the copies in [tests/cases/](tests/cases/0203/README.md); re
 
 | Run | Command (test folder `~/Dev/mcp-agent-gateway`) | Result |
 | --- | --- | --- |
-| Image build | `docker compose build` with `GW_EXTRA_CA_DIR=$PWD/ca GW_BUILD_NETWORK=host` (the session's TLS proxy) | pass: `uv sync --locked --no-dev --no-editable` into `/opt/prod-venv` and `uv sync --locked --no-editable --group dev` into `/opt/venv`, build context = project folder only, with the rewritten `app/uv.lock` |
-| Contract suite | `docker compose up -d --wait gateway`, `docker compose run --rm tests` | 249 passed, 16 deselected, 0 failed, 691.5 s (0203 69, 0301 22, 0401 30, 0602 62, 0607 27, 0701 8, 0903 31); JUnit in `out/junit.xml` of the test folder |
-| Live cases | `docker compose run --rm tests pytest -m live -rs -q` | 16 skipped, each `not-tested-for-real` |
-| Package unit tests | `docker compose run --rm packages` | 111 passed, 0 failed: `sqlite` 21, `gateway-team-jobs` 16, `gateway-api-keys` 7, `fastmcp` 11, `claude-agent-sdk` 15, `codex-app-server` 18, `antigravity-acp` 13, `pytest` 10 |
-| Release build | `docker compose --profile build run --rm build` | pass: 18 files in `out/dist`, the sdist and wheel of `mcp-gateway`, `gw-jobs`, `gw-store`, `gw-auth`, `gw-tooling`, `gw-runtime-claude`, `gw-runtime-codex`, `gw-runtime-antigravity`, and `gw-testkit`, all 1.0.0 |
+| Image build | `docker compose -f tests/docker/compose.yaml build` with `GW_EXTRA_CA_DIR=$PWD/ca GW_BUILD_NETWORK=host` (the session's TLS proxy) | pass: `uv sync --locked --no-dev --no-editable` into `/opt/prod-venv` and `uv sync --locked --no-editable --group dev` into `/opt/venv`, build context = project folder only, with the rewritten `app/uv.lock` |
+| Contract suite | `docker compose -f tests/docker/compose.yaml up -d --wait gateway`, `docker compose -f tests/docker/compose.yaml run --rm tests` | 249 passed, 16 deselected, 0 failed, 691.5 s (0203 69, 0301 22, 0401 30, 0602 62, 0607 27, 0701 8, 0903 31); JUnit in `out/junit.xml` of the test folder |
+| Live cases | `docker compose -f tests/docker/compose.yaml run --rm tests pytest -m live -rs -q` | 16 skipped, each `not-tested-for-real` |
+| Package unit tests | `docker compose -f tests/docker/compose.yaml run --rm packages` | 111 passed, 0 failed: `sqlite` 21, `gateway-team-jobs` 16, `gateway-api-keys` 7, `fastmcp` 11, `claude-agent-sdk` 15, `codex-app-server` 18, `antigravity-acp` 13, `pytest` 10 |
+| Release build | `docker compose -f tests/docker/compose.yaml --profile build run --rm build` | pass: 18 files in `out/dist`, the sdist and wheel of `mcp-gateway`, `gw-jobs`, `gw-store`, `gw-auth`, `gw-tooling`, `gw-runtime-claude`, `gw-runtime-codex`, `gw-runtime-antigravity`, and `gw-testkit`, all 1.0.0 |
 | Lockfile | `uv lock --check --offline` in `/project/app` of the test image | pass: 89 packages resolved; the lock equals the blueprint's lock except the 8 local package paths (`packages/<module-id>` instead of `../../../../../modules/...`). `T0903-01` passes inside the suite |
-| Case tables | `docker compose run --rm tests pytest -q tests/contract/test_0701_harness.py`, after copying the final `tests/cases/` | 8 passed: `T0701-02` found every case id in `tests/cases/`, and `T0701-08` found no `.venv`, `out`, data, or secrets in the project folder or `app/` |
+| Case tables | `docker compose -f tests/docker/compose.yaml run --rm tests pytest -q tests/contract/test_0701_harness.py`, after copying the final `tests/cases/` | 8 passed: `T0701-02` found every case id in `tests/cases/`, and `T0701-08` found no `.venv`, `out`, data, or secrets in the project folder or `app/` |
 
 The type checks (`T0607-01` against the `AgentRuntime` Protocol, and `tests/typecheck/job_engine_check.py` for the 0203 job engine) ran inside the contract suite. The blueprint defines no linter, so no lint ran. No source file changed during the test run, so nothing was copied back.
 
@@ -125,7 +158,7 @@ The 0.5.0 report (212 passed, 17 deselected; 73 package tests) and the 0.4.0 rep
 
 1. Gate 3 (owner approval of the preview in `project.yaml` and this report) has not happened.
 2. Release `v1.0.0` waits for the owner to push the tag (see [deployment/README.md](deployment/README.md#release)); the `test` workflow ran on GitHub for commit `339c353`: 111 package tests and 249 contract tests passed (16 `live` deselected), and only the JUnit upload failed because the report file had mode `0600`; the workflow now makes `out/` readable before the upload. The `release` workflow has not run.
-3. Live runs of this project's own checkout on the user's Mac: not done. Every live case in [Results per position](#results-per-position) is `not-tested-for-real` here.
+3. Live runs of this project's own checkout on the user's Mac: jobs of all three CLIs ran by hand on 2026-12-16 ([native and Docker installs](#unreleased-native-and-docker-installs-on-a-mac-2026-12-16)), but no `live` case of the suite ran in full. Every live case in [Results per position](#results-per-position) is `not-tested-for-real` here.
 4. `T0401-32` (claude.ai connector through a front proxy the host provides) has no automated test and ran live only in part. `T0401-17`, `T0602-50`, `T0607-31`, and `T0903-10` are partial too; [Live run on Linux VPS](#live-run-on-linux-vps-2026-12-15) lists what is left.
 5. Rollback from 1.0.0 to an earlier 1.0.x after a migration has not been tested; see [deployment/README.md](deployment/README.md#upgrade-and-rollback).
 6. The vendored package `README.md` files keep links into the library repository that do not resolve in the standalone repository, as in 0.5.0.
@@ -142,8 +175,8 @@ docker compose -f tests/docker/compose.yaml run --rm packages
 docker compose -f tests/docker/compose.yaml up -d --wait gateway
 docker compose -f tests/docker/compose.yaml run --rm tests
 docker compose -f tests/docker/compose.yaml run --rm tests pytest -m live -rs
-docker compose --profile build run --rm build
-docker compose down -v
+docker compose -f tests/docker/compose.yaml --profile build run --rm build
+docker compose -f tests/docker/compose.yaml down -v
 ```
 
-Live cases on the user's computer: run `uv sync --locked --no-editable --group dev` in `app/`, then from the project root `LIVE_RUNTIME=<claude|codex|antigravity> app/.venv/bin/pytest -m live -rs`.
+Live cases need the CLI logins of a real host, so they are the one exception to running tests in Docker. On the user's computer, run `uv sync --locked --no-editable --group dev` in `app/`, then from the project root `LIVE_RUNTIME=<claude|codex|antigravity> app/.venv/bin/pytest -m live -rs`.

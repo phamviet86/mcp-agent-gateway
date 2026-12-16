@@ -49,7 +49,7 @@ Unverified vendor facts (contract 0607): the config option ids `model` and `thou
 `agy conversations clean -y <id>` for delete. The version command `agy --version` is named on the
 getting-started page, and `agy login --status` (exit 0 signed in, 1 otherwise) on the CLI reference page
 (https://antigravity.google/docs/getting-started?tab=cli, https://antigravity.google/docs/cli/reference, read
-2026-12-15); that `agy login --status` works under launchd is unverified until live case T0607-36 runs.
+2026-12-15); `agy login --status` worked under launchd in a logged-in macOS session on 2026-12-16 (agy 1.5.32).
 """
 
 from __future__ import annotations

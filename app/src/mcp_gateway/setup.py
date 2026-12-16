@@ -72,7 +72,7 @@ class Outcome:
 def add_setup_parser(subparsers: Any) -> None:
     st = subparsers.add_parser("setup", help="find and contract-check each runtime, then write the config file")
     st.add_argument("--root", action="append", default=[], help="an allowed root folder (repeat for more)")
-    st.add_argument("--check", action="store_true", help="run the checks and write nothing")
+    st.add_argument("--check", action="store_true", help="run the checks and record the results in the database, without writing config.toml")
 
 
 # ---- configuration file ----------------------------------------------------------------------------

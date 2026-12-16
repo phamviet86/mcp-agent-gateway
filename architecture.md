@@ -28,14 +28,14 @@ Stack 1.0.0 rebuilt the gateway in place (stack ADR 0023). The parts a reader of
 | --- | --- | --- |
 | Teams | One API key is one client, one client session is one team (`1.2`), one runtime CLI session is one worker; jobs are labelled `1.2/3` | Contract 0203, ADR 0019 |
 | Peers | A worker starts a peer of another runtime in its team through the gateway, at level 1, within `peer_jobs_per_hour`, `concurrent_per_team`, `job_timeout_s`, and `chain_budget_s`; native subagents are level 2 | Contract 0203, ADR 0019 |
-| Tool sets | `simple` (default): 8 tools for a client key with three runtimes (`claude`, `codex`, `antigravity`, `wait`, `status`, `stop`, `reply`, `runtimes`), 7 for a worker (no `runtimes`); `full`: the 12 tools of 0.5.0 | Contract 0602, ADRs 0020 and 0024 |
+| Tool sets | `simple` (default): 8 core tools (`claude`, `codex`, `antigravity`, `wait`, `status`, `stop`, `reply`, `runtimes`) plus the 3 file tools (`upload`, `download`, `files`; when `[files].enabled` is true) = 11 for a client key with three enabled runtimes, 7 for a worker with all three runtimes available (no `runtimes`, no file tools); `full`: the 12 tools of 0.5.0 plus the 3 file tools (when `[files].enabled` is true) | Contract 0602, ADRs 0020 and 0024 |
 | Background jobs | Every job runs in the background; `wait` blocks up to 90 seconds | Contract 0203, ADR 0021 |
 | Job engine | Its own module `gateway-team-jobs` (`gw_jobs`); the gateway's `tool_layer.py` is the MCP face over it | Contract 0203, ADR 0022 |
 | Runtime management | The `runtimes` tool; `gw-admin runtimes check` and `update`; a contract check before the first job on a new CLI version; optional `[runtimes].daily_check` | Contracts 0203, 0607, 0903, ADR 0024 |
 | Host setup | `gw-admin setup --root <folder>` seeds `config.toml` after a contract check per runtime (you edit it afterwards); `gw-admin service install` writes and loads the service | Contract 0903, ADR 0017 |
 | Clients | `gw-admin connect claude-code`, `connect codex`, `connect claude-ai --url <https URL>`; `gw-admin register` is removed | Contract 0401, ADR 0018 |
 | MCP service layout v3 | One name, `mcp-agent-gateway`, for the runtime `~/.mcp-agent-gateway`, the eight data categories (config and secrets in `~/.config/mcp-agent-gateway/`, data with the database and the team folders in `~/.local/share/mcp-agent-gateway/`, state, cache, runtime files, logs; macOS under `~/Library`), `local.mcp-agent-gateway`, `mcp-agent-gateway.service` with its directory directives and `LoadCredential=` lines, server name `mcp-agent-gateway`, key variable `MCP_AGENT_GATEWAY_API_KEY`, port 8766; Docker: root `compose.yaml`, project and volumes `mcp-agent-gateway-*`, Compose secrets at `/run/secrets`, the `local` logging driver, owner uid and gid, workspace bind mount; team folders in `<data folder>/teams` | Library `references/mcp-service-layout.md` |
-| Exposure | `127.0.0.1` only; a tunnel or reverse proxy in front is the host's job; no Cloudflare runbook and no `[public]` table | ADR 0023 |
+| Exposure | `127.0.0.1` by default (`listen_host`); a tunnel or reverse proxy in front is the host's job; no `[public]` table | ADR 0023 |
 | Database | One `0001-initial-schema.sql` plus `0002-runtime-checks.sql`; a 0.x database is refused before any write | Contract 0301 |
 
 ## Layout
@@ -102,7 +102,7 @@ Reason: the same commands run locally under `~/Dev/mcp-agent-gateway` and in CI,
 
 ## Deployment
 
-The platform is the user's own host, as the stack decided: a Mac with a launchd agent, or a Linux host with a systemd user unit, listening on `127.0.0.1:8766` only. Install natively with `uv sync --locked --no-dev --no-editable` from `app/` of a clone into `~/.mcp-agent-gateway`, or run the Docker install from the root `compose.yaml`, never both. [deployment/README.md](deployment/README.md) is the runbook.
+The platform is the user's own host, as the stack decided: a Mac with a launchd agent, or a Linux host with a systemd user unit, listening on `127.0.0.1:8766` only. Install natively with `uv sync --locked --no-dev --no-editable` from `app/` of a clone into `~/.mcp-agent-gateway`, or run the Docker install from the root `compose.yaml`; both want port 8766 by default, so run one per host or give the native install another `port`. [deployment/README.md](deployment/README.md) is the runbook.
 
 ## Taking blueprint fixes
 

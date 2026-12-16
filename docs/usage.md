@@ -32,7 +32,7 @@ Each team gets a shared folder, `<workspaces root>/<team label>`. The team folde
 
 - Call a runtime tool without `cwd`: the new session works in its team's folder, and the receipt's `cwd` names it. Every worker of the team that starts without `cwd` uses the same folder, so one worker reads what another wrote.
 - Name the files you want by relative path in the task; ask the worker to name its outputs the same way in its final answer.
-- Pass `cwd` to work in a project folder instead, for example when the client and the gateway share a host and the workers must edit that project. The team keeps working there: a later new session of the same team (`team` set) without `cwd` works in the folder of the team's newest session that you opened. Name another `cwd` to move the team to another project, or name its team folder (the receipt `cwd` of its first session, such as `~/.local/share/mcp-agent-gateway/teams/1.4`) to move it back; the gateway makes that folder again if the cleanup deleted it. Follow-ups (`session`) always stay in their session's folder.
+- Pass `cwd` to work in a project folder instead, for example when the client and the gateway share a host and the workers must edit that project. The team keeps working there: a later new session of the same team (`team` set) without `cwd` works in the folder of the team's newest session that you opened. Name another `cwd` to move the team to another project, or name its team folder (the receipt `cwd` of its first session, such as `<data folder>/teams/1.4`) to move it back; the gateway makes that folder again if the cleanup deleted it. Follow-ups (`session`) always stay in their session's folder.
 - The cleanup deletes only team folders under the workspaces root. It never deletes a project folder you named, or anything outside the root.
 - The gateway deletes a team folder, with every file in it, `idle_days` (default 7) after the team's last job, and archives its sessions. That deletes data: copy outputs you keep out of the folder before then, raise `[workspaces].idle_days`, or set it to `0` to keep every folder. Keep your own files out of team folders.
 
@@ -185,7 +185,7 @@ When an interactive Codex session on the gateway host starts a job, the gateway 
 
 ## The full tool set
 
-A key created with `--tools full` gets the 12 tools of 0.5.0 (`assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers`) instead of the simple set. Those tools read every session of the key's principal, so a job assigned from one client can be collected from another. Use it for a client that needs transcripts or session housekeeping; [tools.md](tools.md#full-tool-set) lists them.
+A key created with `--tools full` gets the 12 tools of 0.5.0 (`assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers`) plus the 3 file tools (`upload`, `download`, `files`, when `[files].enabled` is true) instead of the simple set. The full session tools let clients with keys for the same principal collect each other's jobs; the file tools reach the current folder of a team that the calling key owns. Use it for a client that needs transcripts or session housekeeping; [tools.md](tools.md#full-tool-set) lists them.
 
 ## Stop everything
 

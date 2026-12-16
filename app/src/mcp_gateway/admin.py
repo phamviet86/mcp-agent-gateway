@@ -163,7 +163,7 @@ def teams_clean(store: Store, settings: Any, args: argparse.Namespace, out: Text
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gw-admin", description="Operator commands of the MCP agent gateway")
-    parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG or the XDG path)")
+    parser.add_argument("--config", help="configuration file path (default: $GW_CONFIG, else the platform default of docs/configuration.md)")
     sub = parser.add_subparsers(dest="command", required=True)
     add_key_parser(sub)
     add_connect_parser(sub)

@@ -160,8 +160,8 @@ def mac_support_dir() -> Path:
 
 
 def config_path() -> Path:
-    """`$GW_CONFIG`, else `$XDG_CONFIG_HOME/mcp-agent-gateway/config.toml` (default `~/.config/...`), else on macOS
-    `~/Library/Application Support/mcp-agent-gateway/config/config.toml`."""
+    """`$GW_CONFIG`, else on macOS `~/Library/Application Support/mcp-agent-gateway/config/config.toml`, else on Linux
+    `$XDG_CONFIG_HOME/mcp-agent-gateway/config.toml` (default `~/.config/mcp-agent-gateway/config.toml`)."""
     if os.environ.get("GW_CONFIG"):
         return Path(os.environ["GW_CONFIG"])
     if host_platform() == "darwin":
@@ -170,8 +170,9 @@ def config_path() -> Path:
 
 
 def secrets_dir() -> Path:
-    """Category 3: `$GW_SECRETS_DIR` (the image sets /run/secrets), else `$XDG_CONFIG_HOME/mcp-agent-gateway/secrets`,
-    else on macOS `~/Library/Application Support/mcp-agent-gateway/secrets`."""
+    """Category 3: `$GW_SECRETS_DIR` (the image sets /run/secrets), else on macOS
+    `~/Library/Application Support/mcp-agent-gateway/secrets`, else on Linux `$XDG_CONFIG_HOME/mcp-agent-gateway/secrets`
+    (default `~/.config/mcp-agent-gateway/secrets`)."""
     if os.environ.get("GW_SECRETS_DIR"):
         return Path(os.environ["GW_SECRETS_DIR"])
     if host_platform() == "darwin":
@@ -189,8 +190,8 @@ def default_data_dir() -> Path:
 def state_dir() -> Path:
     """Category 5, files worth keeping but not backing up; the gateway writes none in layout v3.
 
-    `$GW_STATE_DIR`, else `$XDG_STATE_HOME/mcp-agent-gateway` (systemd `StateDirectory=`), else on macOS
-    `~/Library/Application Support/mcp-agent-gateway/state`.
+    `$GW_STATE_DIR`, else on macOS `~/Library/Application Support/mcp-agent-gateway/state` (not created), else on
+    Linux `$XDG_STATE_HOME/mcp-agent-gateway` (default `~/.local/state/mcp-agent-gateway`, systemd `StateDirectory=`).
     """
     if os.environ.get("GW_STATE_DIR"):
         return Path(os.environ["GW_STATE_DIR"])
@@ -202,8 +203,8 @@ def state_dir() -> Path:
 def cache_dir() -> Path:
     """Category 6, files the gateway can rebuild; it runs with the folder empty or missing (none in layout v3).
 
-    `$GW_CACHE_DIR` (the image sets /cache), else `$XDG_CACHE_HOME/mcp-agent-gateway` (`CacheDirectory=`), else on
-    macOS `~/Library/Caches/mcp-agent-gateway`.
+    `$GW_CACHE_DIR` (the image sets /cache), else on macOS `~/Library/Caches/mcp-agent-gateway` (not created), else on
+    Linux `$XDG_CACHE_HOME/mcp-agent-gateway` (default `~/.cache/mcp-agent-gateway`, `CacheDirectory=`).
     """
     if os.environ.get("GW_CACHE_DIR"):
         return Path(os.environ["GW_CACHE_DIR"])
@@ -213,9 +214,9 @@ def cache_dir() -> Path:
 
 
 def log_dir() -> Path:
-    """Category 8 file logs: `$GW_LOG_DIR`, else `$XDG_STATE_HOME/log/mcp-agent-gateway` (`LogsDirectory=`; the
-    gateway itself logs to standard error, so journald), else on macOS `~/Library/Logs/mcp-agent-gateway`, where
-    launchd writes `out.log` and `err.log`."""
+    """Category 8 file logs: `$GW_LOG_DIR`, else on macOS `~/Library/Logs/mcp-agent-gateway` (where launchd writes
+    `out.log` and `err.log`), else on Linux `$XDG_STATE_HOME/log/mcp-agent-gateway` (default
+    `~/.local/state/log/mcp-agent-gateway`, `LogsDirectory=`; the gateway itself logs to standard error, so journald)."""
     if os.environ.get("GW_LOG_DIR"):
         return Path(os.environ["GW_LOG_DIR"])
     if host_platform() == "darwin":
@@ -224,8 +225,9 @@ def log_dir() -> Path:
 
 
 def run_dir() -> Path | None:
-    """Category 7, sockets and pid files (none in layout v3): `$GW_RUN_DIR`, else `$XDG_RUNTIME_DIR/mcp-agent-gateway`
-    (`RuntimeDirectory=`; None when the variable is unset), else on macOS `$TMPDIR/mcp-agent-gateway`."""
+    """Category 7, sockets and pid files (none in layout v3): `$GW_RUN_DIR`, else on macOS `$TMPDIR/mcp-agent-gateway`
+    (or `/tmp/mcp-agent-gateway`, not created), else on Linux `$XDG_RUNTIME_DIR/mcp-agent-gateway` (`RuntimeDirectory=`;
+    None when `XDG_RUNTIME_DIR` is unset or relative)."""
     if os.environ.get("GW_RUN_DIR"):
         return Path(os.environ["GW_RUN_DIR"])
     if host_platform() == "darwin":
@@ -310,7 +312,7 @@ def secret_files() -> list[tuple[str, Path, str]]:
 
 
 def data_dir_of(raw: dict[str, Any]) -> Path:
-    """The data folder: `$GW_DATA_DIR`, else `data_dir` of the configuration, else the XDG default."""
+    """The data folder: `$GW_DATA_DIR`, else `data_dir` of the configuration, else `default_data_dir()` (macOS or XDG)."""
     value = os.environ.get("GW_DATA_DIR") or raw.get("data_dir", "")
     key = "GW_DATA_DIR" if os.environ.get("GW_DATA_DIR") else "data_dir"
     if not isinstance(value, str):

@@ -6,7 +6,7 @@ peers flag of `--no-peers`; the key name defaults to the client name. `connect c
 prints the connector form values for claude.ai's "Static headers" authentication, the one case where the key
 appears on standard output, so it runs only on a terminal and needs `--url https://...`.
 
-Defaults follow the MCP service layout v2: server name `mcp-agent-gateway`, Codex key variable
+Defaults follow the MCP service layout v3: server name `mcp-agent-gateway`, Codex key variable
 `MCP_AGENT_GATEWAY_API_KEY`, env file `<config folder>/<server-name>-codex.env` (mode 0600: the layout's exception
 for a key the app writes for a client on the same host). The command acts only on `<server-name>`.
 
