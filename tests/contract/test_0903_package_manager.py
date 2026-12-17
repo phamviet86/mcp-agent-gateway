@@ -8,7 +8,9 @@ service manager and are skipped as not-tested-for-real. Case 17 is retired (ADR 
 
 from __future__ import annotations
 
+import argparse
 import configparser
+import io
 import json
 import os
 import plistlib
@@ -27,6 +29,8 @@ import httpx
 import pytest
 from conftest import (APP_DIR, FAKE_AGENT, GW_ADMIN, MCP_GATEWAY, PUBLIC, ROOT, WORK, Gateway, assign, err, fake_client,
                       group_alive, pid_alive, run, runs, wait_for)
+
+from mcp_gateway import service
 
 PROD_VENV = Path(os.environ.get("GW_PROD_VENV", "/opt/prod-venv"))
 TESTER_HOME = "/home/tester"
@@ -398,13 +402,14 @@ def test_t0903_15_setup_failures_check_and_rewrite(tmp_path: Path) -> None:
 
 
 def launch_stand_ins(folder: Path) -> Path:
-    """`launchctl` and `systemctl` stand-ins that record their argv and exit 0."""
+    """`launchctl` and `systemctl` stand-ins that record their argv and exit 0; `launchctl print` finds no service."""
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / "service-argv.jsonl"
     for name in ("launchctl", "systemctl"):
         script = folder / name
         script.write_text(f"#!{os.path.realpath(sys.executable)}\nimport json, sys\n"
-                          f"open({str(log)!r}, 'a').write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')\n")
+                          f"open({str(log)!r}, 'a').write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')\n"
+                          "sys.exit(113 if sys.argv[1] == 'print' else 0)\n")
         script.chmod(0o755)
     return log
 
@@ -1071,3 +1076,56 @@ def test_t0903_35_state_folder(gateway: Gateway, tmp_path: Path) -> None:
     code, out, errtext = install()
     assert code == 1 and "cannot make the state folder" in errtext and calls(log) == [], out + errtext
     assert state.read_text() == "a file"
+
+
+@pytest.mark.integration
+def test_t0903_36_launchd_reload(gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`service install` and `service uninstall` wait until launchd has dropped the old service."""
+    log = launch_stand_ins(tmp_path / "bin")
+    polls = tmp_path / "polls"      # how many more times `print` finds the service that bootout is stopping
+    (tmp_path / "bin" / "launchctl").write_text(
+        f"#!{os.path.realpath(sys.executable)}\nimport json, pathlib, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"polls = pathlib.Path({str(polls)!r})\n"
+        "if polls.read_text() == 'no session':\n"
+        "    sys.exit(112)\n"
+        "left = int(polls.read_text())\n"
+        "if sys.argv[1] == 'print':\n"
+        "    polls.write_text(str(max(0, left - 1)))\n"
+        "    sys.exit(0 if left else 113)\n"
+        "if sys.argv[1] == 'bootstrap' and left:\n"
+        "    sys.exit(5)\n")
+    home = gateway.root / "home"
+    plist = home / "Library" / "LaunchAgents" / "local.mcp-agent-gateway.plist"
+    env = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "GW_INSTALL_DIR": str(APP_DIR),
+           "GW_SERVICE_PLATFORM": "darwin"}
+    polls.write_text("0")
+    code, out, errtext = gateway.admin("service", "install", env=env)
+    assert code == 0 and [c[0] for c in calls(log)] == ["bootout", "print", "bootstrap"], (out + errtext, calls(log))
+    for command, last in (("install", ["bootstrap"]), ("uninstall", [])):
+        log.unlink()
+        polls.write_text("3")
+        code, out, errtext = gateway.admin("service", command, env=env)
+        assert code == 0, out + errtext
+        assert [c[0] for c in calls(log)] == ["bootout", "print", "print", "print", "print", *last]
+    assert not plist.exists()
+    polls.write_text("no session")
+    code, out, errtext = gateway.admin("service", "uninstall", env=env)
+    assert code == 0, out + errtext
+    # the old service never stops, or `print` fails for another reason: the file stays and nothing is loaded over it
+    plist.write_text("old")
+    for name, value in {**env, "HOME": str(home)}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(service, "UNLOAD_WAIT_S", 1.0)
+    for left in ("1000", "broken"):
+        for command in ("install", "uninstall"):
+            log.unlink()
+            polls.write_text(left)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            code = (service.install(argparse.Namespace(), None, stdout, stderr)  # type: ignore[arg-type]
+                    if command == "install" else service.uninstall(stdout, stderr))
+            assert code == 1 and "did not stop" in stderr.getvalue(), (left, command, stdout.getvalue())
+            assert ("`launchctl print` exited with status 1" in stderr.getvalue()) == (left == "broken")
+            probe = ["print", f"gui/{os.getuid()}/local.mcp-agent-gateway"]
+            assert calls(log)[0][0] == "bootout" and calls(log)[1:] == [probe] * (len(calls(log)) - 1)
+            assert plist.read_text() == "old" and len(calls(log)) > 2      # polled more than once

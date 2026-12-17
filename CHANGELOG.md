@@ -48,6 +48,7 @@ The project then adopts the MCP service layout v3 of the owner's library (`refer
 
 - Docker image: the build no longer fails when the owner's gid already exists in Debian (a Mac user has gid 20, Debian's `dialout`); the container user then joins that group, and the directories are owned by the numeric `UID:GID`.
 - systemd user unit: `gw-admin service install` makes the state folder `~/.local/state/mcp-agent-gateway` (mode `0700`) before the unit starts. Without it, systemd 254 and later made that path a symlink to the configuration folder, so deleting the state folder's contents deleted `config.toml` and `secrets/`. Running `service install` again replaces such a link with a real folder and leaves the configuration, any other link, and an existing folder alone ([deployment/README.md](deployment/README.md#state-folder-linked-to-the-configuration-folder-linux)). New case `T0903-35`; changed case `T0903-06`.
+- launchd agent: `gw-admin service install` and `service uninstall` wait up to 45 seconds until launchd has dropped the running service. Before, `install` over a running gateway could load the new agent while the old one was still stopping; `launchctl bootstrap` then failed with `5: Input/output error` and the gateway stayed down. When the service does not stop in time, both commands exit 1 and keep the service file.
 - systemd user unit: `Wants=` and `After=network-online.target` are removed. The user manager has no such unit, so the lines ordered nothing.
 
 ### Documentation
