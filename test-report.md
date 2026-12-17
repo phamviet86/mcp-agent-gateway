@@ -35,6 +35,21 @@ Docker install on arm64 (Docker Desktop), with `UID=501 GID=20` in `.env`:
 
 Not verified: a Mac with no console login (launchd and the Keychain), CLI logins and real jobs in the container, whether `agy` keeps its login in the container after a restart, the Keychain for secrets, `newsyslog` rotation, systemd (Linux), and `LoadCredential=` in a systemd user unit.
 
+## Unreleased: Docker upgrade on an ARM64 Linux VPS (2026-12-17)
+
+The Docker install of commit `2ee1de8` (layout v2) was upgraded in place to `344f96d` (layout v3). Host: Ubuntu 26.04 ARM64, Docker Engine 29.10.2, Compose 5.8.1, behind a remotely-managed Cloudflare Tunnel. The session that operates the VPS reported these results. No `live` case ran in full, so none counts as passed.
+
+| Check | Result |
+| --- | --- |
+| Upgrade | The backup block for the data volume, `docker compose build --pull --no-cache`, and `docker compose up -d` passed. The volumes, `config.toml`, and logins carried over; the database stayed at schema 2; the container was `healthy` and published on `127.0.0.1:8766` only |
+| CLIs | `claude` 2.1.351, `codex` 0.178.0, `agy` 1.5.32; `gw-admin runtimes check all` gave contract ok for all three |
+| Logins after `docker compose restart gateway` | All three stayed signed in; `agy login --status` exit 0. The logins were copied earlier from the host into the home volume, not made in the container |
+| Jobs from the claude.ai connector through the tunnel | `claude` (3 s) and `codex` (10 s) in `/data/teams/<team>`, `antigravity` (15 s) with `cwd` `/work`; each wrote a file |
+| Ticket URLs through the tunnel, Path `^/agents(/files/.*)?$` | `PUT` of a 2.7 MB file 201, `GET` 200 with identical content, a second use of the upload URL 404 |
+| From outside | `/agents` without a key 401; `/mcp`, `/healthz`, and `/agents/other` 404; port 8766 closed |
+
+Not verified: a fresh install at `344f96d`, a login made inside the container (`agy login --no-browser` included), a restore on the VPS, a rollback, a reboot of the host, a `wait` of the full 90 seconds through the tunnel, and these checks on x86_64.
+
 ## Unreleased: launchd reload (2026-12-17)
 
 The launchd fix of [CHANGELOG.md](CHANGELOG.md#fixes):

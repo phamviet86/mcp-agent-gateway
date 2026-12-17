@@ -31,7 +31,7 @@ The project adopts the MCP service layout v2 of the owner's library (`references
 - The test harness moved from the root `Dockerfile` and `compose.yaml` to `tests/docker/Dockerfile` and `tests/docker/compose.yaml` (Compose project `mcp-agent-gateway-tests`); run it with `docker compose -f tests/docker/compose.yaml ...` ([CONTRIBUTING.md](CONTRIBUTING.md)).
 - Case `T0903-20` and live case `T0903-21` now check the install layout; the side-by-side install with a 0.5.0 gateway is dropped.
 
-The project then adopts the MCP service layout v3 of the owner's library (`references/mcp-service-layout.md`). Layout v2 never had a release, so the points below replace the v2 points above where they differ. Nothing is migrated: there is no migration code, so install fresh ([deployment/README.md](deployment/README.md#from-layout-v2-to-layout-v3)). The release number is left to the owner.
+The project then adopts the MCP service layout v3 of the owner's library (`references/mcp-service-layout.md`). Layout v2 never had a release, so the points below replace the v2 points above where they differ. There is no migration code: install a native install fresh; a Docker install upgrades in place ([deployment/README.md](deployment/README.md#from-layout-v2-to-layout-v3)). The release number is left to the owner.
 
 - Team folders are data. Without `[workspaces].root` they are `<data folder>/teams/<team label>`: `~/.local/share/mcp-agent-gateway/teams/` on Linux, `~/Library/Application Support/mcp-agent-gateway/data/teams/` on macOS, `/data/teams` in the Docker volume `mcp-agent-gateway-data` (was `<first allowed root>/mcp-agent-gateway-workspaces/<team label>`). Only an explicit `[workspaces].root` moves them; `allowed_roots` alone does not, so the Docker install, whose seeded `allowed_roots` is `["/work"]`, keeps them in `/data/teams`. Folders in the old place stay there; set `[workspaces].root` to that folder to keep using them. The data backup now carries the team folders and grows with the work in them.
 - `[workspaces].idle_days` (default 7) deletes an idle, app-created team folder with every file in it; the install guide, `config.example.toml`, and `compose.yaml` now say so. `0` keeps every folder.
@@ -52,6 +52,8 @@ The project then adopts the MCP service layout v3 of the owner's library (`refer
 - systemd user unit: `Wants=` and `After=network-online.target` are removed. The user manager has no such unit, so the lines ordered nothing.
 
 ### Documentation
+
+Docker results from an ARM64 Ubuntu VPS on 2026-12-17 ([test-report.md](test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)) replace the earlier notes on untested jobs and login persistence: a Docker install of layout v2 upgrades in place, jobs of all three CLIs run in the container, copied logins survive a restart, and ticket URLs work through Cloudflare Tunnel. New note: `docker compose exec -T` reads the rest of a script sent on standard input. A login made inside the container stays unverified.
 
 Corrected after a native macOS install and a Docker Desktop (arm64) trial, both on 2026-12-16 ([test-report.md](test-report.md#unreleased-native-and-docker-installs-on-a-mac-2026-12-16)), and two audits of the documents against the code:
 

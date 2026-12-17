@@ -283,7 +283,12 @@ Builds before the MCP service layout used the names `agent-gateway` (folder `~/.
 
 ### From layout v2 to layout v3
 
-The folders changed again without migration code, so install fresh: stop the service, `service uninstall`, and (Docker) `docker compose down`. What changed for an existing install:
+The folders changed again without migration code.
+
+- Docker: upgrade in place. [Back up](#back-up) the data volume, then follow [Update](#update). An install of `2ee1de8` upgraded this way to `344f96d` on 2026-12-17 and kept its volumes, `config.toml`, and logins ([test-report.md](../test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)).
+- Native: install fresh. Stop the service and run `gw-admin service uninstall` first.
+
+What changed for an existing install:
 
 - Team folders now default to `<data folder>/teams/<team label>`, not `<first allowed root>/mcp-agent-gateway-workspaces/<team label>`. Folders left in the old place stay there and are no longer cleaned up. To keep using them, set `[workspaces].root` to that folder in `config.toml`.
 - macOS logs moved from `~/Library/Logs/mcp-agent-gateway.{out,err}.log` to `~/Library/Logs/mcp-agent-gateway/{out,err}.log`; configuration, data, and state moved under `~/Library/Application Support/mcp-agent-gateway/`. Linux paths are unchanged, apart from the new secrets, state, cache, and log folders. Move `config.toml` and the data folder by hand if you want to keep them, and remove the old log files.
@@ -315,6 +320,7 @@ Settings for a published route of a Cloudflare Tunnel that runs on the gateway h
 | `public_path` in `config.toml` | `/agents`, the path the regex matches; leave it empty when the route publishes `/mcp` |
 
 - The Path field only selects the route; the tunnel forwards the request path unchanged. `cloudflared tunnel ingress validate` rejects a service URL with a path (`ingress rules don't support proxying to a different path on the origin service`), so the gateway must serve the public path itself through `public_path`.
+- With the Path `^/agents(/files/.*)?$`, a file went up and down through ticket URLs, and `/mcp`, `/healthz`, and `/agents/other` gave 404 from outside (2026-12-17, [test-report.md](../test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)).
 - `Authorization` passes through the tunnel unchanged: a request without a key gets the gateway's own 401.
 - A `wait` of about one minute returned through the tunnel, with an SSE comment every 15 seconds. The full 90 seconds is untested.
 
@@ -322,13 +328,15 @@ Settings for a published route of a Cloudflare Tunnel that runs on the gateway h
 
 One image holds the gateway and the three CLIs (`claude`, `codex`, `agy`). You build it on the VPS, sign in to each CLI inside the container, and run setup. The build pulls its base image and dependencies from external registries and download services; the finished image stays on the host. The files are [compose.yaml](../compose.yaml) at the repository root, [deployment/docker/Dockerfile](docker/Dockerfile), and [deployment/docker/entrypoint.sh](docker/entrypoint.sh); the test harness (`tests/docker/compose.yaml` and `tests/docker/Dockerfile`) is a different thing and is not for deployment. Both installs use port 8766 by default. To run them together, follow [Choose an install](#choose-an-install).
 
-The image also builds and runs on Docker Desktop for Mac (arm64): tested on 2026-12-16 with the build, the health check, the key and `Host` checks, and the MCP calls ([test-report.md](../test-report.md#unreleased-native-and-docker-installs-on-a-mac-2026-12-16)). On a Mac, native stays the recommended install: a Keychain login of the Mac cannot be reused in a container, and workers see only the mounts. Not tested in the container: CLI logins, a real job, and the persistence of an `agy` login.
+The image also builds and runs on Docker Desktop for Mac (arm64): tested on 2026-12-16 with the build, the health check, the key and `Host` checks, and the MCP calls ([test-report.md](../test-report.md#unreleased-native-and-docker-installs-on-a-mac-2026-12-16)). On a Mac, native stays the recommended install: a Keychain login of the Mac cannot be reused in a container, and workers see only the mounts.
+
+On an ARM64 Ubuntu VPS, an upgraded install ran jobs of all three CLIs from the claude.ai connector on 2026-12-17, and the logins survived a restart ([test-report.md](../test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)). Those logins were copied from the host: a login made inside the container is unverified.
 
 ### What you need
 
 - A Linux VPS with Docker Engine 28 or newer (a port published on `127.0.0.1` then stays unreachable from the LAN) and the Compose plugin 2.24 or newer (`docker compose version`; the build uses an additional build context and `env_file` uses `required: false`), git, and about 6 GB of free disk: the image is about 2.4 GB on disk (a 0.65 GB download of layers), plus the build cache and the volumes.
 - Outbound access while building to Docker Hub (`python:3.13-slim`), the Debian APT mirror (`deb.debian.org`, over HTTP, or HTTPS when you add a proxy CA), `pypi.org` and `files.pythonhosted.org`, `nodejs.org`, `registry.npmjs.org`, `antigravity.google`, the Antigravity release service `antigravity-cli-auto-updater-974169037036.us-central1.run.app`, `storage.googleapis.com`, and the artifact host that the release manifest returns; and to each vendor's login and API hosts while running.
-- x86_64 (Linux VPS) and arm64 (Docker Desktop for Mac) are tested for the build and start; real CLI logins and jobs in the container are not.
+- x86_64 (Linux VPS) and arm64 (Docker Desktop for Mac, Ubuntu VPS) are tested for the build and start. Real jobs in the container are tested on the arm64 VPS only.
 - An account for each CLI you want. You may leave one out: `gw-admin setup` enables only the runtimes that pass.
 
 ### Install
@@ -358,7 +366,7 @@ Run every command from the root of the clone, where `compose.yaml` is.
    docker compose exec -it gateway agy login --no-browser
    ```
 
-   Other methods are in each vendor's documentation: `claude setup-token`, `codex login --with-api-key`, and API keys. Never write a key into a file of this repository or into `.env`. Compose keeps `/home/gw` (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`) in the volume `mcp-agent-gateway-home` across `down`, `up`, and rebuilds, so credentials the CLIs write there persist on disk. Container sign-ins and the reuse of an Antigravity login are unverified. Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
+   Other methods are in each vendor's documentation: `claude setup-token`, `codex login --with-api-key`, and API keys. Never write a key into a file of this repository or into `.env`. Compose keeps `/home/gw` (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`) in the volume `mcp-agent-gateway-home` across `down`, `up`, and rebuilds, so credentials the CLIs write there persist on disk. These sign-in commands are unverified inside the container. Read each vendor's current terms before you run the CLIs unattended, Google's for Antigravity included.
 3. Run setup. It finds the three CLIs on `PATH`, checks each login, runs the contract check per runtime (a little model usage), and updates `/config/config.toml` with `enabled = true` for each runtime that passes, keeping `listen_host` and `allowed_roots`:
 
    ```bash
@@ -376,7 +384,7 @@ Run every command from the root of the clone, where `compose.yaml` is.
 
    Expect `ok` lines (the `warning: listen_host 0.0.0.0 is not loopback` is normal in the image) and `{"status":"ok"}`.
 
-The image sets `SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22"` for every process, a placeholder that asks `agy` for its SSH login behavior (a login file under `~/.gemini/antigravity-cli/`, as in [Antigravity signed in over SSH](#antigravity-signed-in-over-ssh-linux)) instead of a system keyring that the container lacks; it opens no connection. Do not unset it. The smoke runs checked only the signed-out status. Whether `agy` keeps its login in that file and after a restart is unverified: after your first login, run `docker compose restart gateway`, then `docker compose exec gateway agy login --status`, and expect a signed-in answer.
+The image sets `SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22"` for every process, a placeholder that asks `agy` for its SSH login behavior (a login file under `~/.gemini/antigravity-cli/`, as in [Antigravity signed in over SSH](#antigravity-signed-in-over-ssh-linux)) instead of a system keyring that the container lacks; it opens no connection. Do not unset it. An `agy` login file copied from a host worked and survived a container restart (2026-12-17). Whether `agy login --no-browser` in the container writes that file is unverified: after your first login, run `docker compose restart gateway`, then `docker compose exec gateway agy login --status`, and expect a signed-in answer.
 
 ### Connect clients
 
@@ -446,6 +454,7 @@ docker compose up -d
 
 ### Logs, stop, restart
 
+- In a script that the shell reads from standard input, such as `ssh <vps> 'bash -s' < script.sh`, add `</dev/null` to each `docker compose exec -T` command: otherwise it reads the rest of the script, and the commands after it never run.
 - `docker compose logs -f gateway` shows the gateway log, kept by the `local` logging driver (it rotates by default and keeps 100 MB per container); `ps` shows the health.
 - `docker compose restart gateway` after a change of `config/config.toml`. A change of `.env` that the service uses needs `docker compose up -d --force-recreate gateway` (add `--build` for build arguments such as the CLI versions): a restart keeps the old environment. `stop` and `down` interrupt running jobs within 30 seconds (the compose file allows 40).
 - The container restarts after a reboot or a crash (`restart: unless-stopped`) when the Docker service starts at boot (`systemctl enable docker`).
