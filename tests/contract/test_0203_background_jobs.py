@@ -1013,6 +1013,14 @@ async def test_t0203_49_idle_team_cleanup(gateway_factory, tmp_path: Path) -> No
     engine, store = in_process(gw)
     offset = [0.0]
     engine.now = lambda: time.time() + offset[0]  # type: ignore[method-assign]
+
+    async def no_deadline(run: Any, deadline: float) -> None:
+        await asyncio.Event().wait()
+
+    # The clock jumps two days ahead while `t49-busy` runs; the deadline watcher, which polls every 0.5 s, could
+    # time that job out before `clean_team_folders` sees it, and `1.2` would be kept for "recent activity", not
+    # "active jobs". This case tests the cleanup, so the job keeps no deadline; job timeouts have their own cases.
+    engine._watch_deadline = no_deadline  # type: ignore[method-assign]  # noqa: SLF001
     root = team_root(gw)
     a = caller(key)
     await engine.start()
