@@ -27,6 +27,7 @@ Docker install (Linux VPS):
 - Docker Engine 28 or newer with the Compose plugin 2.24 or newer, git, and about 6 GB of free disk.
 - An account for each CLI you want; the image holds the three CLIs.
 - The image also builds and runs on Docker Desktop for Mac (arm64, tested 2026-12-16 with Docker Desktop 4.103). On a Mac, native is still the recommended install.
+- On an ARM64 Ubuntu VPS, jobs of all three CLIs ran in the container on 2026-12-17 ([test-report.md](test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)).
 
 Choose Docker for a VPS: the workers' files stay isolated and one image holds everything. Choose native for a personal machine, or when the client shares the host and workers must edit host project folders.
 
