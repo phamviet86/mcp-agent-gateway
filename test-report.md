@@ -41,7 +41,7 @@ The launchd fix of [CHANGELOG.md](CHANGELOG.md#fixes):
 
 | Check | Result |
 | --- | --- |
-| Before the fix, on a Mac | `gw-admin service install` over a running gateway: `launchctl bootstrap` exited with status 5 (`Input/output error`) and nothing listened on 8766; `launchctl bootstrap` by hand a few minutes later worked |
+| Before the fix, on a Mac | `gw-admin service install` over a running gateway: `launchctl bootstrap` exited with status 5 (`Input/output error`) and nothing listened on 8766; `launchctl bootstrap` by hand about 10 seconds later worked |
 | `launchctl print` exit status on that Mac | 0 for the loaded agent, 113 for an unknown service, 112 for a user with no GUI session |
 | Test harness | Package tests 122 passed. Contract suite 281 passed, 17 deselected (`live`), 0 failed, 637 s. New: `T0903-36`, which fails with status 5 on the code before the fix |
 
