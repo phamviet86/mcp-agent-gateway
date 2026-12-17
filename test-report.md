@@ -35,6 +35,18 @@ Docker install on arm64 (Docker Desktop), with `UID=501 GID=20` in `.env`:
 
 Not verified: a Mac with no console login (launchd and the Keychain), CLI logins and real jobs in the container, whether `agy` keeps its login in the container after a restart, the Keychain for secrets, `newsyslog` rotation, systemd (Linux), and `LoadCredential=` in a systemd user unit.
 
+## Unreleased: launchd reload (2026-12-17)
+
+The launchd fix of [CHANGELOG.md](CHANGELOG.md#fixes):
+
+| Check | Result |
+| --- | --- |
+| Before the fix, on a Mac | `gw-admin service install` over a running gateway: `launchctl bootstrap` exited with status 5 (`Input/output error`) and nothing listened on 8766; `launchctl bootstrap` by hand about 10 seconds later worked |
+| `launchctl print` exit status on that Mac | 0 for the loaded agent, 113 for an unknown service, 112 for a user with no GUI session |
+| Test harness | Package tests 122 passed. Contract suite 281 passed, 17 deselected (`live`), 0 failed, 637 s. New: `T0903-36`, which fails with status 5 on the code before the fix |
+
+Not verified: the fixed command under a real launchd; the tests use a `launchctl` stand-in.
+
 ## Unreleased: systemd user unit (2026-12-16)
 
 The systemd user unit fixes of [CHANGELOG.md](CHANGELOG.md#fixes), installed as in [deployment/README.md](deployment/README.md#install) by a normal user in an Ubuntu 24.04 arm64 container with systemd 255 as PID 1, linger on, and no runtime CLI (`gw-admin setup` exit 1, every runtime disabled):

@@ -3,6 +3,7 @@
 `install` renders the launchd agent (macOS) or the systemd user unit (Linux) from the templates in the install
 folder's `service/`, writes it, loads it with `launchctl` or `systemctl --user`, and waits up to 15 seconds for
 `/healthz`. `uninstall` unloads and removes the service file and keeps the configuration file and `data_dir`.
+On macOS both wait until launchd has dropped the running service (`_unload`).
 
 There is no `--tunnel`: 1.0.0 listens on 127.0.0.1 unless `listen_host` says otherwise, and reaching it from beyond the host is the host's job
 (ADR 0023). Every name is `mcp-agent-gateway`: unit `mcp-agent-gateway.service`, launchd label
@@ -39,6 +40,8 @@ UNIT = "mcp-agent-gateway"
 PLIST_TEMPLATE = "local.mcp-agent-gateway.plist.template"
 UNIT_TEMPLATE = "mcp-agent-gateway.service.template"
 HEALTH_WAIT_S = 15.0
+UNLOAD_WAIT_S = 45.0   # above the launchd agent's ExitTimeOut of 40 s
+NOT_LOADED = (112, 113)   # `launchctl print` exit status: no GUI session of the user, no such service
 BASE_PATH = {"darwin": ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"],
              "linux": ["/usr/local/bin", "/usr/bin", "/bin"]}
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
@@ -133,11 +136,26 @@ def _run(argv: list[str]) -> tuple[int, str]:
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
-def _unload(plat: str, uid: int) -> None:
-    if plat == "darwin":
-        _run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"])
-    else:
+def _unload(plat: str, uid: int) -> str | None:
+    """Stop and unload the service; an error text when launchd may still have it after `UNLOAD_WAIT_S`.
+
+    `launchctl bootout` can return while the gateway is still shutting down, and `launchctl bootstrap` of the same
+    label then fails with status 5. So wait until `launchctl print` says that it does not find it.
+    """
+    if plat != "darwin":
         _run(["systemctl", "--user", "disable", "--now", UNIT])
+        return None
+    bootout = _run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"])
+    end = time.monotonic() + UNLOAD_WAIT_S
+    while True:
+        probe = _run(["launchctl", "print", f"gui/{uid}/{LABEL}"])
+        if probe[0] in NOT_LOADED:
+            return None
+        if time.monotonic() >= end:
+            failed = [f"`launchctl {name}` exited with status {code}: {output}"
+                      for name, (code, output) in (("bootout", bootout), ("print", probe)) if code != 0]
+            return "; ".join([f"the running service did not stop within {int(UNLOAD_WAIT_S)} s", *failed])
+        time.sleep(0.2)
 
 
 def _load(plat: str, uid: int, file: Path) -> tuple[int, str, str]:
@@ -188,8 +206,12 @@ def install(args: argparse.Namespace, settings: Settings, out: TextIO, err: Text
             return EXIT_FAIL
     uid = os.getuid()
     file = service_file(plat, home)
-    if file.exists():
-        _unload(plat, uid)
+    # launchd can hold the service without its file, so on macOS always unload
+    problem = _unload(plat, uid) if plat == "darwin" or file.exists() else None
+    if problem:
+        print(f"error: {problem}; the service file is unchanged, run `gw-admin service install` again; "
+              f"log: {log_hint(plat, home)}", file=err)
+        return EXIT_FAIL
     credentials = credential_lines() if plat == "linux" else ""
     text = render(template, home=home, project=project, path=service_path(settings, plat, home),
                   credentials=credentials)
@@ -220,11 +242,14 @@ def install(args: argparse.Namespace, settings: Settings, out: TextIO, err: Text
     return result
 
 
-def uninstall(out: TextIO) -> int:
+def uninstall(out: TextIO, err: TextIO) -> int:
     plat = platform()
     home = Path.home()
     file = service_file(plat, home)
-    _unload(plat, os.getuid())
+    problem = _unload(plat, os.getuid())
+    if problem:
+        print(f"error: {problem}; {file} is kept, run `gw-admin service uninstall` again", file=err)
+        return EXIT_FAIL
     if file.exists():
         file.unlink()
         print(f"removed {file}; the configuration and the data folder are kept", file=out)
@@ -248,4 +273,4 @@ def service(args: argparse.Namespace, settings: Settings, out: TextIO, err: Text
         return EXIT_USAGE
     if args.service_command == "install":
         return install(args, settings, out, err)
-    return uninstall(out)
+    return uninstall(out, err)
