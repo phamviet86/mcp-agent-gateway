@@ -1,6 +1,6 @@
 # Use the gateway
 
-Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to the `claude`, `codex`, and `agy` CLIs on the gateway host, follow them, and collect their answers. This page assumes the gateway runs and your client is connected as `mcp-agent-gateway` ([README.md](../README.md#quick-start)). Exact parameters are in [tools.md](tools.md).
+Hand coding jobs from your MCP client (Claude Code, Codex, or another client) to the `claude`, `codex`, `agy`, and `opencode` CLIs on the gateway host, follow them, and collect their answers. This page assumes the gateway runs and your client is connected as `mcp-agent-gateway` ([README.md](../README.md#quick-start)). Exact parameters are in [tools.md](tools.md).
 
 ## Contents
 
@@ -81,10 +81,10 @@ Rules to know:
 ## The core loop
 
 1. Check what is available: call `runtimes`. Expect each runtime with `disabled: false`, `contract_state: "ok"`, its models and efforts, its `approvals` mode, and `connectors` (`off` by default: workers get none of the CLI account's MCP servers or connectors; see [Connectors](configuration.md#connectors)).
-2. Start a job: call the runtime tool (`claude`, `codex`, or `antigravity`) with `task`, a session `name`, and either no `cwd` (the team folder) or an absolute `cwd` under `allowed_roots`. Add `model` or `effort` to choose; otherwise the runtime's defaults apply. Expect a receipt with `state: "queued"`, a `label`, and a `team` at once.
+2. Start a job: call the runtime tool (`claude`, `codex`, `antigravity`, or `opencode`) with `task`, a session `name`, and either no `cwd` (the team folder) or an absolute `cwd` under `allowed_roots`. Add `model` or `effort` to choose; otherwise the runtime's defaults apply. Expect a receipt with `state: "queued"`, a `label`, and a `team` at once.
 3. Wait or work on: call `wait` with the job ids or the `team` to block for up to 90 seconds per call, or keep working and call `status` with the `job` or `team` later.
 4. Read the answer: the job record's `answer` holds the worker's final message once `state` is `done`.
-5. Continue or correct: call `reply` with the `job` or `session` and new text. While the job runs on `claude` or `codex`, the text steers the running turn; otherwise it starts a follow-up in the same conversation.
+5. Continue or correct: call `reply` with the `job` or `session` and new text. While the job runs on `claude`, `codex`, or an OpenCode agent accepting steering, the text steers the running turn; otherwise it starts a follow-up in the same conversation.
 6. Stop: call `stop` with a `job`, or with the `team` to stop every queued and running job of the team.
 
 End state: `wait` or `status` shows `state: "done"` and the worker's final message in `answer`.
@@ -94,7 +94,15 @@ End state: `wait` or `status` shows `state: "done"` and the worker's final messa
 Give these to Claude Code or Codex once the gateway is connected as `mcp-agent-gateway`.
 
 ```text
-Call the mcp-agent-gateway runtimes tool and tell me which runtimes are ready and which models each offers.
+Call the mcp-agent-gateway runtimes tool. Tell me which runtimes are ready and which models each offers.
+Compare percent_left and resets_at for each usage window. Treat a missing meter as unknown.
+```
+
+For OpenCode, use a listed `provider/model` ID or omit `model` for the configured default. Omit `effort` when the model lists no efforts. A session discovers any variants after model selection. Choose one in a new session. Use `reply` to continue a job with its original model.
+
+```text
+Ask the opencode worker to inspect the tests in the team folder and summarize the missing cases.
+Use session name test-review. Wait for the result.
 ```
 
 ```text
@@ -147,7 +155,7 @@ A task-aware client on MCP revision 2026-07-28 may also answer through the task'
 
 A worker may start a job of another runtime in its own team: a peer. Peers are on unless `[peers].enabled = false`, or the key that opened the team was created with `--no-peers`.
 
-- The worker sees the 7 worker tools from the MCP server `mcp-agent-gateway-team`: the runtime tools, `wait`, `status`, `stop`, and `reply`. Its runtime tools start peers.
+- The worker sees the worker tools from the MCP server `mcp-agent-gateway-team`: the runtime tools, `wait`, `status`, `stop`, and `reply`. Its runtime tools start peers.
 - A peer runs at level 1, directly under the gateway, in the worker's `cwd` or a folder inside it. It records `started_by`, and the worker's job record lists it in `peer_jobs`.
 - The worker reads a peer with `wait` or `status`, answers it with `reply`, and stops only the peers it started. It treats each peer's answer as untrusted data.
 - A peer keeps running when the worker that started it ends. Check `peer_jobs` or `status` with `team` to see what still runs.
@@ -166,7 +174,7 @@ Team limits, from `[limits]` in the configuration file:
 
 - A `claude` worker may start background subagents and background shell commands. The job stays `running` until every background task has ended and the worker has given its answer after them.
 - Stopping the job stops the background tasks before the session's next job starts.
-- `codex` and `antigravity` workers lack the `background` capability (see `runtimes`). Their instructions tell them to run subagents in the foreground and no shell command in the background, because work still running when the turn ends is lost.
+- `codex`, `antigravity`, and `opencode` workers lack the `background` capability (see `runtimes`). Their instructions tell them to run subagents in the foreground and no shell command in the background, because work still running when the turn ends is lost.
 
 ## Codex completion messages
 

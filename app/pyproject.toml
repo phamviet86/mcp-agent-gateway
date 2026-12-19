@@ -11,6 +11,7 @@ dependencies = [
     "gw-runtime-claude",
     "gw-runtime-codex",
     "gw-runtime-antigravity",
+    "gw-runtime-opencode",
     "starlette==1.10.0",
     "uvicorn==0.56.0",
     "claude-agent-sdk==0.2.193",
@@ -41,6 +42,7 @@ gw-tooling = { path = "packages/fastmcp" }
 gw-runtime-claude = { path = "packages/claude-agent-sdk" }
 gw-runtime-codex = { path = "packages/codex-app-server" }
 gw-runtime-antigravity = { path = "packages/antigravity-acp" }
+gw-runtime-opencode = { path = "packages/opencode-acp" }
 gw-testkit = { path = "packages/pytest" }
 
 [build-system]

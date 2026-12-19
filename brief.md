@@ -1,10 +1,10 @@
 # Brief: mcp-agent-gateway
 
-The real app this project builds: one person's MCP gateway that lets each session of their MCP client open a team and assign background jobs to the `claude`, `codex`, and `agy` CLIs of one host, whose workers call each other as peers through the gateway. It copies blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` of the library repository `phamviet86/viets-programming`. Stack 1.0.0 rebuilt the gateway in place (stack ADRs 0019 to 0024; plan sign-off 2026-12-14). This file states the app and its acceptance criteria. [architecture.md](architecture.md) says what the project changes from the blueprint, and [test-report.md](test-report.md) holds the results.
+The real app this project builds: one person's MCP gateway that lets each session of their MCP client open a team and assign background jobs to the `claude`, `codex`, `agy`, and `opencode` CLIs of one host, whose workers call each other as peers through the gateway. It copies blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` of the library repository `phamviet86/viets-programming`. Stack 1.0.0 rebuilt the gateway in place (stack ADRs 0019 to 0024; plan sign-off 2026-12-14). This file states the app and its acceptance criteria. [architecture.md](architecture.md) says what the project changes from the blueprint, and [test-report.md](test-report.md) holds the results.
 
 ## Goal
 
-Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers of their own MCP client, so each part of a task goes to the vendor that does it best, and follow, steer, and collect that work.
+Let one person use the `claude`, `codex`, `agy`, and `opencode` CLIs on one host as workers of their own MCP client, so each part of a task goes to the vendor that does it best, and follow, steer, and collect that work.
 
 - The gateway only connects, assigns, follows up, and lets workers call each other as peers.
 - The gateway does not touch Git, files between hosts, CI, or each CLI's own sandbox settings.
@@ -37,11 +37,11 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
 
 | Feature | Tools or commands |
 | --- | --- |
-| Assign work to a runtime in a chosen folder, in a team per client session | Runtime tools `claude`, `codex`, `antigravity` (one per enabled runtime) |
+| Assign work to a runtime in a chosen folder, in a team per client session | Runtime tools `claude`, `codex`, `antigravity`, `opencode` (one per enabled runtime) |
 | Wait for, follow, and collect work | `wait`, `status` |
 | Control running work and answer questions | `stop`, `reply` |
-| See each runtime's version, login, contract state, and models | `runtimes` (client keys only) |
-| Let workers start peers of another runtime in their team, within team limits | The 7 worker tools from the MCP server `mcp-agent-gateway-team`; worker instructions |
+| See each runtime's version, login, contract state, models, and available usage meters | `runtimes` (client keys only) |
+| Let workers start peers of another runtime in their team, within team limits | The worker tools from the MCP server `mcp-agent-gateway-team`; worker instructions |
 | Use the 12 tools of earlier versions | `--tools full` keys: `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers` |
 | Choose approvals per runtime | `approvals = "auto"` (default) or `"cli"` in each `[runtimes.<name>]` table |
 | Set up the host and the service | `gw-admin setup --root <folder>`, `gw-admin service install`, `service uninstall` |
@@ -56,7 +56,7 @@ Let one person use the `claude`, `codex`, and `agy` CLIs on one host as workers 
 Each criterion lists the test ids that check it. The `T` ids are rows of the copied contract-test tables in [tests/cases/](tests/cases/), each with one test in [tests/contract/](tests/contract/). A case marked `live` needs the user's own CLI logins or Mac and is not-tested-for-real in Docker.
 
 1. Every request without a valid key, with a bad `Host`, or with a bad `Origin` is refused with 401, 421, or 403; the listener binds only to `127.0.0.1`. Covered by the 0401 and 0602 request-check cases in [tests/cases/0401/README.md](tests/cases/0401/README.md) and [tests/cases/0602/README.md](tests/cases/0602/README.md).
-2. A client key gets the 8 simple tools with three runtimes enabled (one per runtime, `wait`, `status`, `stop`, `reply`, `runtimes`); a worker gets 7, without `runtimes`; a `full` key gets the 12 full tools; a disabled runtime's tool is hidden. Covered by `T0602-78`, `T0602-94`, `T0602-95`, and live cases `T0602-50` (real clients) and `T0602-88` (background jobs from Claude Code).
+2. With four enabled runtimes and files enabled, a simple client gets 12 tools and a full client gets 15. Workers get eight simple tools, excluding `runtimes` and the file tools. Disabled runtime tools stay hidden. Covered by `T0602-78`, `T0602-94`, `T0602-95`, `T0602-100`, `T0602-101`, and live cases `T0602-50` (real clients) and `T0602-88` (background jobs from Claude Code).
 3. The first runtime-tool call of a session opens a team and returns a receipt with `label` and `team` within 25 seconds; `wait` and `status` return the job record once the runtime finishes; a team's job numbers are never reused. Covered by the 0203 cases `T0203-01` to `T0203-42`.
 4. A follow-up with `reply` or `session` continues the runtime's own conversation; `reply` steers a running job when the runtime can steer. Covered by the 0203 reply cases and `T0607-04`.
 5. `stop` and `interrupt` leave no process of the job's process group alive. Covered by `T0607-06`, `T0607-07`, `T0607-16`, and the 0203 stop cases.

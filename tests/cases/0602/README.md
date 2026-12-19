@@ -111,6 +111,13 @@ Project cases, not yet in the library's table (the 0602 ids end at 99, so the re
 | T0602-98 | `upload` without `content`, then PUT 300 kB to its `url`; `download` and GET its `url`; a call with `Host` set to the public hostname, on a gateway with `public_path` | The ticket has `url`, `method: "PUT"`, `form_url` (`url` plus `/form`), `expiresAt`, `maxSize`; the PUT answers 201 with `{path, size, digest}` and leaves no temporary file; the GET returns the bytes with `Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename*=UTF-8''...`, `nosniff`, `no-store`, and `Content-Length`; the public call's URL is `https://<public hostname><public_path>/files/<token>` and works on `/mcp/files/...` too; two audit rows | simulated |
 | T0602-99 | A ticket used twice; a ticket after `ticket_ttl_s` (test clock); an upload ticket's `form_url` after use and after expiry; unknown and malformed tokens; an upload that fails | The second use, the expired ticket, and every bad token get 404 with an empty body; an upload ticket that failed on an existing file is gone too (409, then 404) and its audit row says `conflict` | simulated |
 
+## OpenCode and usage meters
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0602-100 | Start OpenCode with a simple key, validate effort, wait and reply | Only enabled tools appear, the configured model is used, unsupported effort fails, sessions resume | simulated |
+| T0602-101 | Read usage from both tool sets with fake CLIs | Shared one-minute cache, normalized windows, no reset identifiers, a failed meter warns and returns null | simulated |
+
 ## Live client cases
 
 | Id | Checks | Pass condition | Level |

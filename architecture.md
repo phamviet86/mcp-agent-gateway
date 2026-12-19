@@ -1,6 +1,6 @@
 # Architecture: mcp-agent-gateway
 
-What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default`, and the reason for each choice. The gateway's own design is the blueprint's, unchanged: teams, workers, and peers; the `simple` and `full` tool sets; the job and team engine; the runtime adapters; the store; keys and capability tokens; `approvals`; background work; the Codex completion message; `gw-admin setup`, `service`, `connect`, and `runtimes`. The stack documents linked under [Stack decisions](#stack-decisions) own it.
+What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@1.0.0/bp-01-default`, and the reason for each choice. The project keeps the blueprint's design for teams, workers, and peers; the `simple` and `full` tool sets; the job and team engine; the runtime adapters; the store; keys and capability tokens; `approvals`; background work; the Codex completion message; `gw-admin setup`, `service`, `connect`, and `runtimes`. The stack documents linked under [Stack decisions](#stack-decisions) own it.
 
 ## Contents
 
@@ -18,7 +18,7 @@ What this project changes or adds to blueprint `0705-mcp-agent-gateway-py@1.0.0/
 
 - The library repository is `phamviet86/viets-programming` (private). The blueprint lives there at `stacks/07-ai-apps/0705-mcp-agent-gateway-py/blueprints/bp-01-default`, and its eight module packages at `modules/<xx>-<slug>/<xxyy>-<type>/<module-id>/`.
 - This folder is pushed as-is to its own GitHub repository, whose root is this folder. So it must build, test, and release with no path outside itself.
-- The source code of `mcp-gateway` and of every package is the blueprint's 1.0.0 code at library commit `aa9ac0d`, which includes the F8 fix (`runtime_checks` shipped as migration `0002-runtime-checks.sql`). The project adds no feature of its own; the feature list in [brief.md](brief.md) is the blueprint's.
+- The starting point was the blueprint's 1.0.0 code at library commit `aa9ac0d`, which includes the F8 fix (`runtime_checks` shipped as migration `0002-runtime-checks.sql`). See [Changes from the blueprint](#changes-from-the-blueprint) for the project's additions and [brief.md](brief.md) for its features.
 
 ## What 1.0.0 is
 
@@ -75,6 +75,8 @@ docs/                 usage.md (how-to), tools.md and configuration.md (referenc
 | Compose services | Add `packages` (one `pytest` run per vendored package) and `build` (sdist and wheel of every package into `out/dist`) | Gives CI and the release one command each, and lets the release be checked locally. |
 | Service templates | `{{PROJECT_DIR}}` names the install folder that holds `.venv`; T0903-05 to 07 render it as `/home/tester/.mcp-agent-gateway`; `gw-admin service install` tests pass `GW_INSTALL_DIR` as `app/` | `service install` reads the templates from the install folder; in the image, `app/` holds them. |
 | File channel | Add `upload`, `download`, and `files` to both tool sets (tool set `both` in `tools.py`), the module `mcp_gateway/files.py`, and one-time ticket routes `<endpoint>/files/<token>` beside `/mcp` and `public_path` (a `FileGate` in the guard); `[files]` sets the limits | MCP has no usable file transfer yet, and a web or mobile client cannot share the gateway's disk. A side channel of plain HTTP carries large files: the token in the URL is the credential (random, in memory, single use, short TTL), so the client's browser or `curl` needs no API key and no MCP support; small files stay inline in the MCP call. The tools reuse the engine's team lookup, so a key reaches only its own teams. Report it back to the library as a feature made here. |
+| OpenCode V2 | Add `opencode-acp` as a ninth local module. Share `gw_tooling.acp` between the Antigravity and OpenCode adapters. Keep their SDK dependency in the adapters. | One ACP transport handles process groups, team credentials, events, permissions and cancellation. Each adapter maps its own configuration and approval choices. |
+| Usage meters | `TeamJobEngine.catalog` reads native meters on demand and shares one cache and lock per runtime across both tool sets. | Avoid repeated CLI calls and preserve model discovery and job submission when a meter fails. |
 | Package docstring | `mcp_gateway/__init__.py` describes the project instead of the blueprint | Package metadata is visible in releases. |
 
 ## Continuous integration
@@ -98,7 +100,7 @@ Reason: the same commands run locally under `~/Dev/mcp-agent-gateway` and in CI,
 3. Job `release` (`needs: test`): install uv with `astral-sh/setup-uv`, run `uv build` for `app/` and for each `app/packages/<module-id>/`, all into `dist/`, then attach every file in `dist/` to the release of the tag, creating it when absent, with `GITHUB_TOKEN` and `contents: write` on this job only.
 
 - The packages are not published to PyPI (out of scope in [brief.md](brief.md)). The release files are a record of each version; the install runs from a clone, because the contract installs with the lockfile.
-- With nine packages, a release carries 18 files.
+- With the app and nine module packages, a release carries 20 files.
 
 ## Deployment
 

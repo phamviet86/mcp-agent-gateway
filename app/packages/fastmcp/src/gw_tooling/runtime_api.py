@@ -146,6 +146,7 @@ class RuntimeConfig:
     cli: str
     approvals: Approvals = "auto"
     connectors: bool = False
+    default_model: str | None = None
 
 
 class RunHandle(Protocol):
@@ -170,6 +171,10 @@ class AgentRuntime(Protocol):
     async def probe(self) -> RuntimeStatus: ...
 
     async def models(self) -> dict[str, ModelSpec]: ...
+
+    async def usage(self) -> dict[str, object] | None:
+        """Native plan windows and optional credits, or None for an unmetered runtime."""
+        return None
 
     async def start(self, spec: JobSpec) -> RunHandle: ...
 
@@ -416,13 +421,15 @@ def check_cli(cli: str) -> str | None:
 
 
 async def run_status_command(argv: Sequence[str], cwd: str | None = None,
-                             timeout: float = PROBE_TIMEOUT_S) -> tuple[int, str]:
-    """Run a version or login command as the service user; (exit code, stdout+stderr), -1 on failure."""
+                             timeout: float = PROBE_TIMEOUT_S, *, env: Mapping[str, str] | None = None,
+                             stdout_only: bool = False) -> tuple[int, str]:
+    """Return the exit code and output, excluding stderr for structured stdout. Use -1 on failure."""
+    stderr = asyncio.subprocess.DEVNULL if stdout_only else asyncio.subprocess.STDOUT
     try:
         proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
                                                     stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.STDOUT, cwd=cwd,
-                                                    env=child_env(None), start_new_session=True)
+                                                    stderr=stderr, cwd=cwd, start_new_session=True,
+                                                    env=env if env is not None else child_env(None))
     except OSError as exc:
         return -1, str(exc)
     try:
@@ -430,6 +437,9 @@ async def run_status_command(argv: Sequence[str], cwd: str | None = None,
     except TimeoutError:
         await kill_group(proc.pid, proc, grace=1.0)
         return -1, "timed out"
+    except asyncio.CancelledError:
+        await kill_group(proc.pid, proc, grace=1.0)
+        raise
     return int(proc.returncode or 0), out.decode(errors="replace")
 
 

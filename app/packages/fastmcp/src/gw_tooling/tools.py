@@ -20,9 +20,9 @@ from typing import Any
 NAME = r"^[a-z0-9][a-z0-9-]{0,39}$"
 JOB = r"^job_[0-9a-f]{16}$"
 TEAM = r"^[0-9]+\.[0-9]+$"
-PRODUCTION_RUNTIMES = ("claude", "codex", "antigravity")
+PRODUCTION_RUNTIMES = ("claude", "codex", "antigravity", "opencode")
 SIMPLE_TOOLS = ("wait", "status", "stop", "reply", "runtimes")   # `runtimes`: client keys only (ADR 0024)
-RUNTIME_TITLES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity",
+RUNTIME_TITLES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "opencode": "OpenCode",
                   "fake": "the fake test agent", "fake-bare": "the bare fake test agent"}
 WAIT_MAX_S = 90   # one call stays well under 100 s: proxies cap a request (MCP service layout v2)
 WAIT_DEFAULT_S = 60
@@ -177,7 +177,7 @@ def simple_tools() -> list[ToolDef]:
                 "List the worker runtimes: CLI path, installed version, login, whether each is enabled and why "
                 "not, the result of its contract check with the gateway (contract_state ok, failed, or "
                 "unchecked, when it ran, on which CLI version, and why it failed), and its models with their "
-                "efforts and default, read live from the CLI. Use it to pick a runtime and model before you "
+                "efforts and default, plus usage windows when available. Use it to pick a runtime and model before you "
                 "start a worker.",
                 obj(),
                 out({"runtimes": {"type": "object"}, "warnings": {"type": "array"}}),
@@ -252,7 +252,7 @@ def full_tools(runtime_names: Sequence[str] = PRODUCTION_RUNTIMES) -> list[ToolD
                 out({"archived": {"type": "array"}, "stopped_process_groups": {"type": "array"},
                      "warnings": {"type": "array"}})),
         ToolDef("catalog", "read", False, False, {"readOnlyHint": True},
-                "List runtimes with version, login status, contract check state, capabilities, models, efforts, "
+                "List runtimes with version, login status, contract check state, capabilities, models, efforts, usage, "
                 "team limits, whether peers are on, allowed roots, the folder of the team folders, and the revision "
                 "in use.",
                 obj(),

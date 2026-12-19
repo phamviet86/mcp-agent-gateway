@@ -671,6 +671,9 @@ class ClaudeRuntime:
         detail = "ok" if logged_in else ("not logged in" if logged_in is False else "login status unknown")
         return RuntimeStatus(self.config.cli, version, logged_in, method, detail)
 
+    async def usage(self) -> None:
+        return None
+
     async def models(self) -> dict[str, ModelSpec]:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 

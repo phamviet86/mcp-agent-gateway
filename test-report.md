@@ -2,6 +2,33 @@
 
 Run date: 2026-12-15, project 1.0.0 based on `0705-mcp-agent-gateway-py@1.0.0/bp-01-default` (library commit `aa9ac0d`, which includes the F8 fix of migration `0002-runtime-checks.sql`). Result: pass. Every `real-local` and `simulated` contract case passed in Docker from the project folder alone: 198 cases as 249 tests, 0 failed, 16 `live` cases deselected. No `live` case ran in full from this repository; five ran in part on a Linux VPS ([Live run on Linux VPS](#live-run-on-linux-vps-2026-12-15)). The other live results below are inherited from the blueprint, whose application code this project does not change. ISO/IEC 25010:2023 characteristics tested: functional suitability, security, reliability, compatibility (side by side with 0.5.0), maintainability, flexibility (installability).
 
+## Unreleased OpenCode and usage meters (2026-12-19)
+
+Ran the [Docker harness](CONTRIBUTING.md#run-the-tests) on arm64 with Python 3.13.18. The image built, the shared test gateway became healthy and `down -v` removed the test resources.
+
+| Check | Result |
+| --- | --- |
+| Package tests | 129 passed, 0 failed. `sqlite` 21, `gateway-team-jobs` 18, `gateway-api-keys` 7, `fastmcp` 13, `claude-agent-sdk` 18, `codex-app-server` 23, `antigravity-acp` 15, `opencode-acp` 5 (after commit 365632f), `pytest` 10 |
+| Contract tests | 287 passed (53 unit and 234 integration), 0 failed, 17 live deselected, 669.09 seconds |
+| Case inventory | 259 registered IDs. Every real-local and simulated case has exactly one test |
+| Release build | 10 wheels and 10 source distributions. Verified the shared ACP client and OpenCode module in the wheels |
+| Deployment | Production Compose configuration validated. The entrypoint seeded four disabled runtimes with stand-in executables |
+
+New cases `T0607-42` to `T0607-44`, `T0602-100`, `T0602-101` and `T0903-37` used fake CLIs. They covered OpenCode V2 sessions, permissions, model variants, delegation headers, negotiated steering, cancellation, deletion, setup, checks, upgrades, tool visibility and cached usage including failures. Read-only checks confirmed the native `agy usage` and Codex `account/rateLimits/read` response formats. No reset credit was spent.
+
+Commit 365632f makes a free `opencode/` model the default when `default_model` is unset, so a job without a model never spends an API key; its package test and the OpenCode and tooling contract files passed again in Docker (69 passed, 3 live skipped).
+
+### Live runs on a Mac, 2026-12-19
+
+| Check | Result |
+| --- | --- |
+| Native upgrade | The live launchd service was paused, upgraded from this branch with `uv sync --reinstall-package`, checked, given `[runtimes.opencode]`, restarted, and resumed. `mcp-gateway check` reported `ok runtime opencode: version 2.6.4 logged_in True auth provider` |
+| Native meters | `runtimes` returned the Codex weekly window (88% left) and four Antigravity windows (Gemini and Claude-GPT, weekly and five-hour) read live; Claude and OpenCode report `usage: null` |
+| Native peer job | A Codex worker saw the `opencode` tool and started an OpenCode 2.6.4 job with `opencode/deepseek-v4.1-flash-free`: state `done`, answer `pong-opencode`, about 10,000 tokens, 2 seconds |
+| Docker install | Built in 77 s (3.59 GB) on Docker Desktop for Mac with no login inside the container. Healthy, `/healthz` 200, `gw-admin setup` exit 0 with `pass opencode 2.6.4` and the other three runtimes not logged in, `mcp-gateway check` exit 0 (`auth opencode-free`). Over MCP with a fresh key, `tools/list` showed `opencode` and an OpenCode job answered `pong-docker`. Every container, image, volume, and build-cache entry the test created was removed |
+
+Open: the Docker install has no documented way to change its published port while a native gateway holds 8766 (the test used a temporary Compose override); OpenCode still reports connectors as `not enforced` pending a live isolation test; no provider login was used inside the container.
+
 ## Unreleased: native and Docker installs on a Mac (2026-12-16)
 
 Both installs of commit `49d05fc` ran on one Mac: macOS 27.3 arm64, uv 0.13.16, `claude` 2.1.348, `codex` 0.178.0, `agy` 1.5.32, Docker Desktop 4.103.0 (Docker 29.10.2, Compose 5.8.1). The Docker run also used the Dockerfile fix of this branch. The documents were corrected against these results ([CHANGELOG.md](CHANGELOG.md)).

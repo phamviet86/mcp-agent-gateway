@@ -6,6 +6,7 @@
 #   docker compose exec -it gateway claude auth login
 #   docker compose exec -it gateway codex login --device-auth
 #   docker compose exec -it gateway agy login --no-browser
+#   docker compose exec -it gateway opencode auth login  # optional for free models
 #   docker compose exec gateway gw-admin setup
 #   docker compose restart gateway
 #
@@ -82,7 +83,7 @@ services:
       - mcp-agent-gateway-data:/data
       # config.toml (seeded on the first start, edited by you), on the host so you can edit it without sudo.
       - ./config:/config
-      # The CLI logins (~/.claude, ~/.claude.json, ~/.codex, ~/.gemini): a secret store, fresh headless logins made
+      # The CLI logins (~/.claude, ~/.claude.json, ~/.codex, ~/.gemini, ~/.local/share/opencode): a secret store, fresh headless logins made
       # inside the container (a Keychain login of the host cannot be reused). Never mount it into a workspace.
       - mcp-agent-gateway-home:/home/gw
       # The allowed root (allowed_roots = ["/work"]): a host folder for the owner's own projects, never a named

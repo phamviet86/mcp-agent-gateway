@@ -1,0 +1,13 @@
+id: opencode-acp
+type: "0607"
+version: 1.0.0
+status: written
+radar_ring: assess
+subtopics: ["0903"]
+connection: M5
+replacement_level: B
+fits: []
+variant_of: null
+official_docs: https://opencode.ai/docs/cli/acp/
+run_local: null
+tests: tests/

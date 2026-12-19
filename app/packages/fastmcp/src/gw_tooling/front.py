@@ -34,7 +34,7 @@ RELATED_TASK = "io.modelcontextprotocol/related-task"
 LIST_TTL_MS = 60_000
 MAX_BODY = 4 * 1024 * 1024
 INSTRUCTIONS = (
-    "This gateway is a pool of coding workers (Claude Code, Codex, Antigravity sessions) on its host, and you lead "
+    "This gateway is a pool of coding workers (Claude Code, Codex, Antigravity, OpenCode sessions) on its host, and you lead "
     "the team. Give each task to a suitable worker with the runtime tool named after it; the first call opens "
     "your team and its receipt names the team label, such as 1.2: pass team with that label in every later call. "
     "Run independent tasks in parallel, then call wait(jobs) or keep working and read results with status. "

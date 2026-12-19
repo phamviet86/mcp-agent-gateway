@@ -268,6 +268,9 @@ class FakeRuntime:
         detail = "ok" if logged_in else "not logged in"
         return RuntimeStatus(self.config.cli, version, logged_in, "fake", detail)
 
+    async def usage(self) -> None:
+        return None
+
     async def models(self) -> dict[str, ModelSpec]:
         return {name: {"efforts": list(spec["efforts"]), "default": spec["default"],
                        "default_effort": spec["default_effort"]} for name, spec in MODELS.items()}

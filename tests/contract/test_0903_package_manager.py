@@ -288,16 +288,16 @@ def test_t0903_10_systemd_on_linux_host() -> None:
 
 # ---- gw-admin setup and gw-admin service (contract 0903 v6) ------------------------------------------
 
-STAND_INS = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
+STAND_INS = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode"}
 
 
-def stand_ins(folder: Path, names: tuple[str, ...] = ("claude", "codex", "agy")) -> Path:
-    """`claude`, `codex`, and `agy` stand-ins: a version line, a login check that passes, else `fake-agent`."""
+def stand_ins(folder: Path, names: tuple[str, ...] = tuple(STAND_INS.values())) -> Path:
+    """Runtime stand-ins: a version line, a login check that passes, else `fake-agent`."""
     folder.mkdir(parents=True, exist_ok=True)
     for name in names:
         script = folder / name
-        script.write_text(f"#!/bin/sh\ncase \"$1\" in\n  --version) echo \"{name} 9.9.9\"; exit 0;;\n"
-                          f"  auth|login) exit 0;;\nesac\nexec {FAKE_AGENT} \"$@\"\n")
+        script.write_text(f"#!/bin/sh\ncase \"$1\" in\n  --version) echo \"{name} 2.6.4\"; exit 0;;\n"
+                          f"  models) echo opencode/free; exit 0;;\n  auth|login) exit 0;;\nesac\nexec {FAKE_AGENT} \"$@\"\n")
         script.chmod(0o755)
     return folder
 
@@ -333,7 +333,8 @@ def test_t0903_14_setup_first_run(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = proc.stdout.splitlines()
     for name, cli in STAND_INS.items():
-        assert f"pass {name} {cli} 9.9.9 approvals auto" in lines, proc.stdout
+        version = "2.6.4" if name == "opencode" else f"{cli} 2.6.4"
+        assert f"pass {name} {version} approvals auto" in lines, proc.stdout
     assert any("unattended" in line and "Google" in line and "terms" in line for line in lines)
     config = Path(env["GW_CONFIG"])
     assert stat_mode(config) == 0o600 and stat_mode(config.parent) == 0o700
@@ -349,7 +350,7 @@ def test_t0903_14_setup_first_run(tmp_path: Path) -> None:
     assert set(rows[0]["detail"]["runtimes"]) == set(STAND_INS)
     checks = Store_rows(tmp_path / "xdg" / "mcp-agent-gateway", "SELECT runtime, contract_state, cli_version FROM runtime_checks")
     assert {r["runtime"]: (r["contract_state"], r["cli_version"]) for r in checks} == {
-        name: ("ok", "9.9.9") for name in STAND_INS}
+        name: ("ok", "2.6.4") for name in STAND_INS}
     assert not [p for p in a.iterdir() if p.name.startswith("gw-setup-")]
 
 
@@ -847,7 +848,7 @@ def test_t0903_30_service_refused_in_container(gateway_factory) -> None:  # type
 @pytest.mark.integration
 @pytest.mark.timeout(600)
 def test_t0903_31_setup_keeps_listen_host(tmp_path: Path) -> None:
-    """The image seeds `listen_host`, `allowed_roots`, and three disabled runtimes; `setup` with no `--root` keeps
+    """The image seeds `listen_host`, `allowed_roots`, and four disabled runtimes; `setup` with no `--root` keeps
     the first two and enables the runtimes that pass."""
     bin_dir = stand_ins(tmp_path / "bin")
     env = setup_env(tmp_path, bin_dir)
@@ -855,7 +856,7 @@ def test_t0903_31_setup_keeps_listen_host(tmp_path: Path) -> None:
     config = Path(env["GW_CONFIG"])
     config.parent.mkdir(parents=True)
     seed = f'port = 8766\nlisten_host = "0.0.0.0"\nallowed_roots = ["{root}"]\n'
-    for name, cli in (("claude", "claude"), ("codex", "codex"), ("antigravity", "agy")):
+    for name, cli in STAND_INS.items():
         seed += f'\n[runtimes.{name}]\nenabled = false\ncli = "{bin_dir / cli}"\napprovals = "auto"\n'
     config.write_text(seed)
     check = subprocess.run([MCP_GATEWAY, "check"], env=env, capture_output=True, text=True, timeout=120)
@@ -864,7 +865,7 @@ def test_t0903_31_setup_keeps_listen_host(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     data = tomllib.loads(config.read_text())
     assert data["listen_host"] == "0.0.0.0" and data["allowed_roots"] == [str(root)] and data["port"] == 8766
-    assert all(data["runtimes"][n]["enabled"] is True for n in ("claude", "codex", "antigravity"))
+    assert all(data["runtimes"][n]["enabled"] is True for n in STAND_INS)
 
 
 # ---- MCP service layout v3 (T0903-32 to T0903-35, ADR 0027) ---------------------------------------------

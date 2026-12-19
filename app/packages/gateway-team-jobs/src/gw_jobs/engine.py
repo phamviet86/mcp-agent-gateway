@@ -47,6 +47,7 @@ log = logging.getLogger("gw_jobs")
 T = TypeVar("T")
 
 PROBE_TTL_S = 60.0
+USAGE_TTL_S = 60.0
 MODELS_TTL_S = 600.0
 INTERRUPT_WAIT_S = 25.0
 CONTROL_POLL_S = 2.0
@@ -153,6 +154,8 @@ class TeamJobEngine:
         self.wake = asyncio.Event()
         self.probes: dict[str, tuple[float, RuntimeStatus]] = {}
         self.models_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.usage_cache: dict[str, tuple[float, dict[str, object] | None, str | None]] = {}
+        self.usage_locks = {name: asyncio.Lock() for name in runtimes}
         self.checks: dict[str, asyncio.Task[None]] = {}
         self._paused = False
         self.background: list[asyncio.Task[None]] = []
@@ -408,7 +411,7 @@ class TeamJobEngine:
         elif conf.missing or status.version is None and status.detail.startswith("CLI not found"):
             reason = status.detail if status.detail.startswith("CLI not found") else f"CLI not found at {conf.cli}"
         elif status.logged_in is False:
-            reason = "not logged in"
+            reason = status.detail if status.version is None else "not logged in"
         contract = self._contract(row, status.version)
         if reason is None and contract == "failed":
             reason = f"contract check failed on {status.version}: {(row or {}).get('reason') or 'no reason'}"
@@ -508,10 +511,35 @@ class TeamJobEngine:
                 "cli_version": row.get("cli_version"), "checked_at": iso(row.get("checked_at")),
                 "reason": row.get("reason"), "steps": row.get("steps") or []}
 
+    async def _usage(self, name: str) -> tuple[dict[str, object] | None, str | None]:
+        """Coalesce simultaneous reads and cache failures too. Keep CLI error text out of tool results."""
+        async with self.usage_locks[name]:
+            cached = self.usage_cache.get(name)
+            if cached and self.now() - cached[0] < USAGE_TTL_S:
+                return cached[1], cached[2]
+            warning = None
+            try:
+                read = getattr(self.runtimes[name], "usage", None)
+                value = await asyncio.wait_for(read(), 15) if read is not None else None
+            except Exception as exc:
+                value = None
+                warning = f"{name}: usage unavailable ({type(exc).__name__})"
+            self.usage_cache[name] = (self.now(), value, warning)
+            return value, warning
+
+    async def _catalog_entry(self, name: str) -> tuple[dict[str, Any], list[str]]:
+        entry, warnings = await self.runtime_entry(name)
+        entry["usage"] = None
+        if not entry["disabled"] and entry["activity"] not in UPDATING:
+            entry["usage"], warning = await self._usage(name)
+            if warning:
+                warnings.append(warning)
+        return entry, warnings
+
     async def catalog(self) -> dict[str, Any]:
         runtimes: dict[str, Any] = {}
         warnings: list[str] = list(self.settings.warnings)
-        entries = await asyncio.gather(*(self.runtime_entry(n) for n in self.runtimes))
+        entries = await asyncio.gather(*(self._catalog_entry(n) for n in self.runtimes))
         for name, (entry, extra) in zip(self.runtimes, entries, strict=True):
             runtimes[name] = entry
             warnings += extra
@@ -783,7 +811,7 @@ class TeamJobEngine:
             try:
                 return await self._steer(target, run, text)
             except EngineError as failure:
-                if failure.code != "no_running_job":
+                if failure.code not in ("no_running_job", "unsupported"):
                     raise
         session_team = await self.db(self.store.session_team, target["id"])
         placement = await self.rules.place(caller, team=None, session_team=session_team)
@@ -1149,7 +1177,9 @@ class TeamJobEngine:
             instructions = worker_instructions(
                 "background" in runtime.capabilities, mcp is not None,
                 limits={k: self.limit(k) for k in TEAM_LIMITS}, label=await self.rules.job_label(job),
-                team=await self.rules.team_label(job.get("team_id")), runtimes=list(self.runtimes),
+                team=await self.rules.team_label(job.get("team_id")),
+                runtimes=[name for name, config in self.settings.runtimes.items()
+                          if config.enabled and not config.missing],
                 team_folder=is_team_dir(self.workspace_root, str(session["cwd"])))
             spec = JobSpec(job_id=job["id"], session_id=session["id"],
                            vendor_session_id=session.get("vendor_id") if "resume" in runtime.capabilities else None,
