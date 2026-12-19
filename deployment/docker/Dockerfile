@@ -1,5 +1,5 @@
-# Production image of mcp-agent-gateway for a Linux VPS: the gateway and the three runtime CLIs (claude, codex,
-# agy) in one image. Build it on the host that runs it; nothing goes to a registry:
+# Production image of mcp-agent-gateway for a Linux VPS: the gateway and the four runtime CLIs (claude, codex,
+# agy, opencode) in one image. Build it on the host that runs it; nothing goes to a registry:
 #
 #   docker compose build
 #
@@ -66,8 +66,8 @@ RUN set -e; \
         | tar -xJ -C /usr/local --strip-components=1 --exclude='*/CHANGELOG.md' --exclude='*/LICENSE' --exclude='*/README.md'; \
     node --version
 
-# claude and codex: npm, into /usr/local (root-owned: the CLIs never update themselves, a rebuild does).
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+# claude, codex and opencode: npm, into /usr/local (root-owned: the CLIs never update themselves, a rebuild does).
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" "@opencode/cli@2.6.4" \
     && npm cache clean --force \
     && claude --version && codex --version
 
@@ -96,6 +96,7 @@ ENV PATH=/app/.venv/bin:/opt/agy:${PATH} \
     HOME=/home/gw \
     SSH_CONNECTION="127.0.0.1 1 127.0.0.1 22" \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
     DISABLE_AUTOUPDATER=1 \
     GW_IN_CONTAINER=1 \
     GW_CONFIG=/config/config.toml \

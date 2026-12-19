@@ -1,12 +1,12 @@
 # mcp-agent-gateway
 
-An MCP server that lets Claude Code, Codex, or any MCP client hand background coding jobs to the `claude`, `codex`, and `agy` CLIs of one host, so one person runs a team of workers that call each other as peers.
+An MCP server that lets Claude Code, Codex, or any MCP client hand background coding jobs to the `claude`, `codex`, `agy`, and `opencode` CLIs of one host, so one person runs a team of workers that call each other as peers.
 
 [![test](https://github.com/phamviet86/mcp-agent-gateway/actions/workflows/test.yml/badge.svg)](https://github.com/phamviet86/mcp-agent-gateway/actions/workflows/test.yml)
 
 ## Overview
 
-- Gives a client 11 MCP tools: one per runtime (`claude`, `codex`, `antigravity`), `wait`, `status`, `stop`, `reply`, `runtimes`, and the file tools `upload`, `download`, and `files`.
+- Provides one tool per enabled runtime (`claude`, `codex`, `antigravity`, `opencode`), plus `wait`, `status`, `stop`, `reply`, `runtimes`, `upload`, `download`, and `files`.
 - Treats each client session as a team: workers share a team folder and can start a peer of another runtime.
 - Runs every job in the background with the CLI's own login and keeps its vendor session for follow-ups.
 - Moves files between web, mobile, desktop, or CLI clients and a team's folder, inline or through one-time URLs.
@@ -19,15 +19,15 @@ Native install:
 
 - macOS or Linux; run the gateway as the user who owns the CLI logins.
 - uv 0.13.15 or newer; Python 3.13 (uv can provide it).
-- At least one of the `claude`, `codex`, and `agy` CLIs, installed and signed in.
+- At least one working CLI. OpenCode requires V2 and can use free models without a provider login.
 - Claude Code v2.1.327 or later, only for `gw-admin connect claude-code`.
 
 Docker install (Linux VPS):
 
 - Docker Engine 28 or newer with the Compose plugin 2.24 or newer, git, and about 6 GB of free disk.
-- An account for each CLI you want; the image holds the three CLIs.
+- The image includes four CLIs, with OpenCode pinned to 2.6.4. Sign in where required.
 - The image also builds and runs on Docker Desktop for Mac (arm64, tested 2026-12-16 with Docker Desktop 4.103). On a Mac, native is still the recommended install.
-- On an ARM64 Ubuntu VPS, jobs of all three CLIs ran in the container on 2026-12-17 ([test-report.md](test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)).
+- On an ARM64 Ubuntu VPS, Claude Code, Codex, and Antigravity jobs ran in the container on 2026-12-17 ([test-report.md](test-report.md#unreleased-docker-upgrade-on-an-arm64-linux-vps-2026-12-17)).
 
 Choose Docker for a VPS: the workers' files stay isolated and one image holds everything. Choose native for a personal machine, or when the client shares the host and workers must edit host project folders.
 
@@ -44,7 +44,7 @@ Choose Docker for a VPS: the workers' files stay isolated and one image holds ev
    cp -R service config.example.toml pyproject.toml uv.lock .python-version ~/.mcp-agent-gateway/
    ```
 
-2. Install each CLI you want and sign in to it yourself (`claude`, `codex`, `agy`).
+2. Install the CLIs you want and sign in where required. For OpenCode, use `npm install -g @opencode/cli@2.6.4` and check `opencode models --standalone`. OpenCode has no OS sandbox. Setup tests and enables each working CLI, including OpenCode when free models are available.
 3. Set up the host. The command checks each CLI, writes `config.toml` in the configuration folder (folder mode `0700`, file `0600`; paths are in the table below), which you then edit by hand, and makes the empty secrets folder (mode `0700`). `--root <folder>` is optional: add it, once per folder, to let clients name a project folder as `cwd`. Without it every session works in its own team folder in the data folder.
 
    ```bash
@@ -82,12 +82,13 @@ The same steps build on Docker Desktop for Mac; see the notes in [deployment/REA
    docker compose up -d --build
    ```
 
-2. Sign in to each CLI inside the container. Open the URL each command prints in a browser on your own computer:
+2. Sign in to the CLIs you need inside the container. Skip the OpenCode login for free models.
 
    ```bash
    docker compose exec -it gateway claude auth login
    docker compose exec -it gateway codex login --device-auth
    docker compose exec -it gateway agy login --no-browser
+   docker compose exec -it gateway opencode auth login
    ```
 
 3. Enable the working runtimes, then restart so the gateway reads the new configuration:
@@ -117,13 +118,13 @@ Expect `setup` to print one `pass <name> <version> approvals auto` line per work
      ```
 
 3. Native Codex: add the profile line that `connect codex` prints to your shell profile and start Codex from a new shell; Codex reads the key from `MCP_AGENT_GATEWAY_API_KEY`. Docker: set `MCP_AGENT_GATEWAY_API_KEY` on the client machine and add the Codex entry of [Manual entries](deployment/README.md#manual-entries).
-4. Ask your client to call the `runtimes` tool of `mcp-agent-gateway`. Expect each runtime with its version, login, `contract_state: ok`, and models.
+4. Ask your client to call the `runtimes` tool of `mcp-agent-gateway`. Check each runtime's version, login, contract state and models. Codex and Antigravity also show remaining [usage windows](docs/tools.md#runtimes).
 
 ## Usage
 
 Talk to your client in plain language; it calls the tools. The everyday loop:
 
-1. Call a runtime tool (`claude`, `codex`, or `antigravity`) with `task`, a session `name`, and a `cwd`. Pass the `team` from the receipt in every later call of the conversation.
+1. Call a runtime tool (`claude`, `codex`, `antigravity`, or `opencode`) with `task`, a session `name`, and a `cwd`. Pass the `team` from the receipt in every later call of the conversation.
 2. Call `wait` to block for up to 90 seconds, or keep working and call `status` later.
 3. Call `reply` to answer a worker's questions or continue a session, and `stop` to stop a job or the team.
 

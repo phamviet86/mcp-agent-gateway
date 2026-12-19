@@ -58,6 +58,10 @@ Find the symptom, then apply the fix. Install and service problems are also cove
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Setup reports `OpenCode 2.x required` | V1, an unsupported build or a different binary on the service path | Check `opencode --version` and the configured absolute path. Install V2 and rerun setup |
+| OpenCode cannot list the default model | The configured ID is missing or the service profile has no available models | Run `opencode models --standalone` as the service user. Fix or remove `default_model`, then run `gw-admin runtimes check opencode` |
+| OpenCode or Antigravity reports `connectors: "not enforced"` | Isolation is unverified or unavailable | Disable sensitive MCP servers in the CLI profile or isolate the worker externally |
+| `usage` is `null` | No native meter, a disabled or updating runtime, or a failed read | Check `warnings` and try again after 60 seconds. For Antigravity check `agy usage` as the service user. Claude and OpenCode have no native meter here |
 | Jobs of one runtime stay `queued` for a while after a CLI update | The gateway runs that runtime's contract check before the first job on the new version | Wait; `runtimes` shows `activity: "checking"` |
 | Jobs end `failed` with `contract_failed`, or calls return `disabled_runtime` naming `contract check failed on <version>` | The installed CLI version failed a contract step | Run `gw-admin runtimes check <runtime>` to see the step; roll the CLI back with the vendor's method, or wait for a fixed adapter, then check again |
 | Calls return `runtime_updating` | `gw-admin runtimes update` holds the runtime | Wait for it to finish |

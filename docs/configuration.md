@@ -153,14 +153,19 @@ Each key is an integer of at least 1.
 | `daily_check` | boolean | `false` | `true`: the gateway runs the contract check of each enabled runtime once a day, besides the check before the first job on a new CLI version. Each check spends a little model usage |
 | `connectors` | boolean | `false` | The default of every runtime for `[runtimes.<name>] connectors`; see [Connectors](#connectors) |
 
-One `[runtimes.<name>]` table per runtime. Known names: `claude`, `codex`, `antigravity` (and `fake`, `fake-bare` for tests). The table name is also the name of the runtime's tool. The table order sets the default runtime of `assign`: the first table that is enabled and whose CLI file exists.
+One `[runtimes.<name>]` table per runtime. Known names: `claude`, `codex`, `antigravity`, `opencode` (and `fake`, `fake-bare` for tests). The table name is also the name of the runtime's tool. The table order sets the default runtime of `assign`: the first table that is enabled and whose CLI file exists.
 
 | Key | Type | Default | Validation and effect |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `true` | `false` hides the runtime's tool from `tools/list`, returns `disabled_runtime` on a direct call, keeps it listed as disabled in `runtimes`, and skips it in `mcp-gateway check` |
-| `cli` | string | `""` | Absolute path when `enabled = true`, from `command -v claude`, `command -v codex`, or `command -v agy`. A missing file disables the runtime with a warning instead of an error |
+| `cli` | string | `""` | Absolute path when `enabled = true`, from `command -v claude`, `command -v codex`, `command -v agy`, or `command -v opencode`. A missing file disables the runtime with a warning instead of an error |
 | `approvals` | string | `"auto"` | `"auto"` or `"cli"`; see [Approvals modes](#approvals-modes) |
-| `connectors` | boolean | `[runtimes] connectors` (`false`) | `false` keeps the runtime's own MCP servers and connectors away from its workers; `true` leaves them as the CLI has them; see [Connectors](#connectors) |
+| `connectors` | boolean | `[runtimes] connectors` (`false`) | `false` limits inherited MCP servers and connectors where supported; `true` leaves them as the CLI has them; see [Connectors](#connectors) |
+| `default_model` | string | first model listed | OpenCode only. Use a non-empty `provider/model` ID listed by `opencode models --standalone`. An unknown ID fails the model check |
+
+Use OpenCode V2. The example and Docker seed disable it. The `gw-admin setup` command enables it after a successful check, as it does for other runtimes. To leave it off, set `enabled = false` after setup. The adapter uses the service user's OpenCode login, data, and project settings. It sets `OPENCODE_DISABLE_AUTOUPDATE=1` in the child process.
+
+`auth_method` is `provider` when at least one connection does not need authentication. Otherwise, a nonempty model list suffices and the gateway reports `opencode-free`. Confirm that the selected model actually works with `gw-admin runtimes check opencode`. The check spends model usage.
 
 A runtime is also disabled while its CLI is logged out, or when its contract check failed on the CLI version installed now; `runtimes` shows the reason.
 
@@ -168,16 +173,17 @@ A runtime is also disabled while its CLI is logged out, or when its contract che
 
 | Mode | How the CLI starts | When the CLI asks for permission |
 | --- | --- | --- |
-| `auto` (default) | In its own unattended mode: `claude` answers each permission prompt with allow; `codex` runs with `approvalPolicy` `never` and sandbox `danger-full-access` and accepts every approval request; `antigravity` selects "allow once", else "allow always" | The gateway allows it, records a `permission` event and an audit row with `allow`, and the job goes on. Only your own CLI deny rules stop an action |
+| `auto` (default) | In its own unattended mode: `claude` answers each permission prompt with allow; `codex` runs with `approvalPolicy` `never` and sandbox `danger-full-access` and accepts every approval request; `antigravity` selects "allow once", else "allow always". OpenCode selects `once` | The gateway allows it, records a `permission` event and an audit row with `allow`, and the job goes on. Only your own CLI deny rules stop an action |
 | `cli` | With the CLI's own configuration | The gateway declines it and the job ends `needs_input` with a question naming the action |
 
+- OpenCode has no OS sandbox. Under `cli` the adapter selects `reject` for permission requests. Operations that OpenCode already allows can still run.
 - Under `auto` a worker has your full user access: it starts in `cwd` but may write and run commands anywhere the task needs. Read [SECURITY.md](../SECURITY.md) before you keep the default.
 - `runtimes`, `catalog`, `mcp-gateway check`, and `gw-admin status` show each runtime's mode.
 - In the stock Docker container, `codex sandbox` failed because `bwrap` could not create a namespace. Codex uses `danger-full-access` in `auto` mode. The image lacks `bubblewrap` and `socat` for Claude Code's Linux sandbox. The Claude and Antigravity adapters leave sandbox settings to their CLIs in both modes. Antigravity's sandbox was untested.
 
 ## Connectors
 
-A worker inherits what its CLI account has: MCP servers you added, claude.ai connectors in Claude Code (Gmail, Drive, and the rest), ChatGPT apps in Codex, MCP servers that plugins bundle, and Antigravity's MCP servers. By default the gateway cuts these, so a worker does only the assigned work. Turn them on with `connectors = true`, for every runtime in `[runtimes]` or for one runtime in its own table; a runtime table wins over the shared key.
+A worker inherits what its CLI account has: MCP servers you added, claude.ai connectors in Claude Code (Gmail, Drive, and the rest), ChatGPT apps in Codex, MCP servers that plugins bundle, and MCP servers in Antigravity or OpenCode. The gateway limits these by default where the runtime supports it. Turn them on with `connectors = true`, for every runtime in `[runtimes]` or for one runtime in its own table; a runtime table wins over the shared key.
 
 ```toml
 [runtimes]
@@ -195,9 +201,10 @@ With `connectors = false` the gateway changes how it launches each CLI; it never
 | `claude` | Starts Claude Code with only the gateway's MCP configuration (`--strict-mcp-config`, which also skips MCP servers from `.mcp.json`, `~/.claude.json`, and plugins) and sets `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so the claude.ai connectors are not fetched. The gateway always starts Claude Code in strict MCP mode, so `connectors = true` brings back the claude.ai connectors only; your own MCP servers stay off in both modes | [CLI reference](https://code.claude.com/docs/en/cli-reference), [environment variables](https://code.claude.com/docs/en/env-vars) |
 | `codex` | Starts `codex app-server` with `-c features.apps=false`, which turns off the ChatGPT apps, and `-c mcp_servers.<name>.enabled=false` for every `[mcp_servers.<name>]` entry in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) except the worker's own gateway entry. An entry whose name has a character other than letters, digits, `_`, or `-` stays on. MCP servers that a plugin bundles are not covered: Codex has no per-plugin switch that keeps the plugin's skills | [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) |
 | `antigravity` | Not enforced. `agy acp` reads `~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json`, and plugins, and has no flag, environment variable, or ACP field that limits them. The only switches are `agy mcp disable` and `agy plugin disable`, which edit your own files, and the gateway does not. The gateway logs a warning at start, and `runtimes` shows `connectors: "not enforced"`. To keep servers away from workers, disable them with `agy mcp disable <name>` yourself | [MCP](https://antigravity.google/docs/settings?tab=cli), [CLI reference](https://antigravity.google/docs/cli/reference), [ACP](https://antigravity.google/docs/cli/acp) |
+| `opencode` | Sets `OPENCODE_CONFIG_CONTENT` with ordered `mcp.use` policies. Deny `*` first, then allow `mcp-agent-gateway-team`. The last matching rule wins. Treat isolation as unverified until a live test confirms a user server is unreachable. The gateway reports `not enforced` | [OpenCode configuration](https://opencode.ai/docs/config/) |
 
 - What stays on in every mode: the worker's own gateway entry `mcp-agent-gateway-team` with its capability token (the peer tools, when peers are on), skills, and the CLI's built-in tools: read and write files, shell, web search and fetch, and local image tools.
-- `runtimes` and `catalog` show `connectors` for each runtime: `"off"`, `"on"`, or `"not enforced"` (the setting is off, but the runtime cannot enforce it).
+- `runtimes` and `catalog` show `connectors` for each runtime: `"off"`, `"on"`, or `"not enforced"` (the setting is off, but enforcement is unavailable or unverified).
 - The setting applies to jobs that start after the gateway restarts; a running job keeps its launch.
 - A setting changed from `false` to `true` for `claude` or `codex` gives workers every connector of that account, with the permissions of the account. Read [SECURITY.md](../SECURITY.md) first.
 

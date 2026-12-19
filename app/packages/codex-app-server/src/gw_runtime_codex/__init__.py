@@ -63,6 +63,7 @@ import re
 import tomllib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -277,6 +278,32 @@ def parse_login_status(code: int, output: str) -> tuple[bool | None, str | None]
     return None, None
 
 
+def parse_usage(result: Mapping[str, Any]) -> dict[str, object]:
+    """Only expose the rate windows, balance and reset count. Never return reset credit IDs."""
+    limits = result["rateLimits"]
+    windows = []
+    for label in ("primary", "secondary"):
+        window = limits.get(label)
+        if window is None:
+            continue
+        reset = window.get("resetsAt")
+        when = datetime.fromtimestamp(reset, UTC).isoformat().replace("+00:00", "Z") if reset is not None else None
+        windows.append({"label": label, "percent_left": max(0, min(100, 100 - window["usedPercent"])),
+                        "resets_at": when, "window_minutes": window.get("windowDurationMins")})
+    usage: dict[str, object] = {"windows": windows}
+    credits = limits.get("credits")
+    balance = ({"has_credits": credits["hasCredits"], "unlimited": credits["unlimited"],
+                "balance": credits.get("balance")} if credits else {})
+    count = (result.get("rateLimitResetCredits") or {}).get("availableCount")
+    if type(count) is int:
+        balance["available_reset_credits"] = count
+    if balance:
+        usage["credits"] = balance
+    elif not windows:
+        raise ValueError("empty rate limits")
+    return usage
+
+
 async def package_version(cli: str) -> str | None:
     """Run `codex --version` (it prints `codex-cli <version>` on codex-cli 0.178.0)."""
     code, output = await run_status_command([cli, "--version"])
@@ -349,11 +376,14 @@ class Connection:
         try:
             await asyncio.wait_for(conn.call("initialize", {"clientInfo": CLIENT_INFO,
                                                             "capabilities": {"experimentalApi": True}}), 30)
+            await proc.send({"method": "initialized", "params": {}})
+        except asyncio.CancelledError:
+            await conn.close()
+            raise
         except (AdapterError, TimeoutError) as exc:
             tail = proc.stderr_tail
             await conn.close()
             raise RuntimeUnavailable(str(exc) or tail.strip() or "codex app-server did not start") from exc
-        await proc.send({"method": "initialized", "params": {}})
         return conn
 
     async def call(self, method: str, params: Mapping[str, Any]) -> Any:
@@ -616,6 +646,13 @@ class CodexRuntime:
     async def _home_conn(self) -> Connection:
         return await Connection.open(self.config.cli, os.path.expanduser("~"), None, self.user_entries,
                                     self.config.connectors)
+
+    async def usage(self) -> dict[str, object]:
+        conn = await self._home_conn()
+        try:
+            return parse_usage(await conn.call("account/rateLimits/read", {}))
+        finally:
+            await conn.close()
 
     async def models(self) -> dict[str, ModelSpec]:
         conn = await self._home_conn()

@@ -52,7 +52,7 @@ def add_runtimes_parser(subparsers: Any) -> None:
     update = sub.add_parser("update", help="drain a runtime, update its CLI, and check it again")
     update.add_argument("runtime", nargs="?", default="all", help="a runtime name, or all (default)")
     update.add_argument("--method", help="install method instead of the detected one (native, npm, homebrew, "
-                                         "installer, as the runtime offers)")
+                                         "installer, curl, brew, as the runtime offers)")
     update.add_argument("--force", action="store_true",
                         help="interrupt jobs still running after --timeout instead of giving up")
     update.add_argument("--timeout", type=int, default=DRAIN_TIMEOUT_S,

@@ -11,7 +11,7 @@ TEAM_LIMIT_DEFAULTS = {"peer_jobs_per_hour": 12, "concurrent_per_team": 8, "chai
 
 def worker_instructions(background: bool, peers: bool, *, limits: Mapping[str, int] | None = None,
                         label: str | None = None, team: str | None = None,
-                        runtimes: Sequence[str] = ("claude", "codex", "antigravity"),
+                        runtimes: Sequence[str] = ("claude", "codex", "antigravity", "opencode"),
                         team_folder: bool = False) -> str:
     """The worker instructions of contract 0607, parts 1 to 6 in order.
 

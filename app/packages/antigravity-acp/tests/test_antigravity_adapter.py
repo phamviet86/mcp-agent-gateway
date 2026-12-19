@@ -245,3 +245,14 @@ def test_connectors_are_not_enforced() -> None:
     # the launch is the same either way: `agy acp`, and `session/new` carries only the job's own entry
     assert acp_argv("/u/agy") == ["/u/agy", "acp"]
     assert mcp_entries(spec()) == []
+
+
+def test_usage_timezones_and_malformed_lines():
+    from gw_runtime_antigravity import parse_usage
+
+    report = parse_usage("Gemini Models\tFive Hour Limit Remaining\t12.5%\t2026-12-19T09:30:00+07:00")
+    assert report["windows"] == [{"label": "Gemini Models / Five Hour Limit Remaining", "percent_left": 12.5,
+                                   "resets_at": "2026-12-19T02:30:00Z", "window_minutes": 300}]
+    for bad in ("", "error", "Gemini Models\tWeekly Limit Remaining\t101%\t"):
+        with pytest.raises(ValueError):
+            parse_usage(bad)

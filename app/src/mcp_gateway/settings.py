@@ -26,6 +26,7 @@ REGISTRY = {
     "claude": "gw_runtime_claude:ClaudeRuntime",
     "codex": "gw_runtime_codex:CodexRuntime",
     "antigravity": "gw_runtime_antigravity:AntigravityRuntime",
+    "opencode": "gw_runtime_opencode:OpenCodeRuntime",
     "fake": "gw_testkit.fake_runtime:FakeRuntime",
     "fake-bare": "gw_testkit.fake_runtime:FakeBareRuntime",
 }
@@ -85,6 +86,7 @@ class RuntimeSettings:
     missing: bool          # the configured CLI file does not exist; the runtime is disabled with a warning
     approvals: str = DEFAULT_APPROVALS   # "cli" or "auto" (decision 12)
     connectors: bool = False   # the runtime's own MCP servers and connectors reach workers; default off
+    default_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -460,8 +462,11 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         for sub in table:
             if sub in ("network", "sandbox"):
                 raise ConfigError(f"{key}.{sub}", RUNTIME_OWNED)
-            if sub not in RUNTIME_KEYS:
+            if sub not in RUNTIME_KEYS and not (name == "opencode" and sub == "default_model"):
                 raise ConfigError(f"{key}.{sub}", "unknown key")
+        default_model = table.get("default_model")
+        if default_model is not None and (not isinstance(default_model, str) or not default_model.strip()):
+            raise ConfigError(f"{key}.default_model", "must be a non-empty model id")
         enabled = table.get("enabled", True)
         cli = table.get("cli", "")
         if not isinstance(enabled, bool):
@@ -477,7 +482,8 @@ def parse_settings(raw: dict[str, Any], path: Path) -> Settings:
         missing = bool(enabled and not os.path.isfile(cli))
         if missing:
             warnings.append(f"{name}: CLI not found at {cli}; the runtime is disabled")
-        runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals, connectors)
+        runtimes[name] = RuntimeSettings(name, enabled, cli, missing, approvals, connectors=connectors,
+                                         default_model=default_model)
     if not runtimes:
         raise ConfigError("runtimes", "must hold at least one [runtimes.<name>] table")
     if listen_host not in LOOPBACK_HOSTS:

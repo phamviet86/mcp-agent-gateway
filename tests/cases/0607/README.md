@@ -77,3 +77,11 @@ Follow these steps for `T0607-19` to `T0607-21`, `T0607-25`, `T0607-29`, `T0607-
 - Keep the configuration file and `data_dir` outside every allowed root; a `cwd` under the configuration folder is refused with `cwd_not_allowed` (`gateway directory`).
 - For a long Claude turn, wait with `python3 -c 'import time; time.sleep(25)'`; the Claude Code harness blocks a standalone `sleep`.
 - Start the gateway from a login shell or the service, not from a Claude Desktop shell, so it does not inherit that app's `CLAUDE_CODE_*` and `ANTHROPIC_BASE_URL` variables.
+
+## OpenCode V2
+
+| Id | Checks | Pass condition | Level |
+| --- | --- | --- | --- |
+| T0607-42 | Probe, handshake and model selection | Accept free models and provider connections, refuse V1, discover only offered efforts | simulated |
+| T0607-43 | Fake agent permissions, launch and session lifecycle | Send the team header and policies, select once or reject, collect chunks and tokens, resume and delete | simulated |
+| T0607-44 | Steer and cancel a running turn | Use the negotiated extension and reap the group after cancel | simulated |

@@ -358,3 +358,16 @@ async def test_updating_runtime_refuses_and_holds(engine: TeamJobEngine, roots: 
     store.set_runtime_activity("fake", None)
     later = await engine.submit(client(), SubmitRequest(text="echo c", name="s3", cwd=folder(roots, "c")))
     assert (await engine.wait(client(), jobs=[later.job], timeout_s=30))["finished"][0]["state"] == "done"
+
+
+async def test_concurrent_usage_cache(engine: TeamJobEngine, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    read = AsyncMock(side_effect=ValueError("sensitive CLI output"))
+    monkeypatch.setattr(engine.runtimes["fake"], "usage", read)
+    first, second = await asyncio.gather(engine.catalog(), engine.catalog())
+    assert read.await_count == 1
+    for entry in (first, second):
+        assert entry["runtimes"]["fake"]["usage"] is None
+        assert "fake: usage unavailable (ValueError)" in entry["warnings"]
+        assert "sensitive" not in str(entry)

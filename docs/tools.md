@@ -21,7 +21,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 
 | Tool | Set | Scope | Worker may call | Refused while paused |
 | --- | --- | --- | --- | --- |
-| `claude`, `codex`, `antigravity` (one per enabled runtime, in configuration order) | `simple` | `run` | yes, starts a peer | yes |
+| `claude`, `codex`, `antigravity`, `opencode` (one per enabled runtime, in configuration order) | `simple` | `run` | yes, starts a peer | yes |
 | `wait` | `simple` | `read` | yes | no |
 | `status` | `simple` | `read` | yes | no |
 | `stop` | `simple` | `run` | yes, only peers it started | no |
@@ -31,7 +31,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 | `download`, `files` | both | `read` | no | no |
 | `assign`, `steer`, `interrupt`, `list`, `result`, `transcript`, `archive`, `unarchive`, `delete`, `prune`, `catalog`, `peers` | `full` | see [Full tool set](#full-tool-set) | no | the writing tools |
 
-- A client key with three runtimes enabled sees 11 tools: the 8 above and the three file tools, which both tool sets share (a `full` key sees the 12 tools of 0.5.0 and the file tools). A worker always has the `simple` set without `runtimes` and without the file tools: 7 tools from the MCP server `mcp-agent-gateway-team`.
+- With four runtimes enabled, a `simple` client key sees nine core tools and a `full` key sees twelve. Each set includes three additional file tools by default. Workers see eight tools on `mcp-agent-gateway-team` because their simple set excludes `runtimes` and the file tools.
 - With `[files].enabled = false` the file tools are not listed.
 - A runtime tool is named after its `[runtimes.<name>]` table. A disabled runtime's tool is hidden from `tools/list`; a direct call answers `disabled_runtime`.
 - `tools/list` is built per request from the caller's key, so a key or runtime change shows on the client's next `tools/list`.
@@ -74,7 +74,7 @@ The MCP tools the gateway serves at `/mcp`, in `tools/list` order, with every pa
 
 ## Runtime tools
 
-`claude`, `codex`, and `antigravity` start a job on their runtime. They return at once; the job runs in the background.
+`claude`, `codex`, `antigravity`, and `opencode` start a job on their runtime. They return at once; the job runs in the background.
 
 | Parameter | Type | Default | Rules |
 | --- | --- | --- | --- |
@@ -170,7 +170,7 @@ Send text to a session: steer its running job, or start a follow-up.
 | `text` | string, required | none | 1 to 20000 characters |
 
 - Give exactly one of `job` or `session`, else `invalid_argument`.
-- When the session's job is running and the runtime can steer (`claude`, `codex`): the text joins the running turn, and the result is `{"job", "method": "steer"}`.
+- When the session's job is running and the runtime can steer (`claude`, `codex`, or `opencode` with negotiated steering): the text joins the running turn, and the result is `{"job", "method": "steer"}`.
 - Otherwise: a follow-up job in the same session and team, with the receipt fields plus `"method": "assign"`. From a worker it is a peer.
 - A worker may not reply to its own session (`invalid_argument`), because the follow-up would queue behind its own running job.
 - Errors: `invalid_argument`, `not_found`, `disabled_runtime`, `runtime_updating`, `limit_exceeded`, `paused`, `rate_limited`.
@@ -189,6 +189,12 @@ List each runtime for a client key. No parameters. A worker's capability token g
       "disabled": false, "disabled_reason": null,
       "contract_state": "ok", "contract_checked_at": "<ISO time>", "contract_cli_version": "<cli version>",
       "contract_reason": null, "activity": null,
+      "usage": {
+        "windows": [
+          {"label": "primary", "percent_left": 91, "resets_at": "2026-12-20T05:36:03Z", "window_minutes": 10080}
+        ],
+        "credits": {"has_credits": true, "unlimited": false, "balance": "5", "available_reset_credits": 1}
+      },
       "models": {"<model id>": {"efforts": ["low", "medium", "high"], "default": true, "default_effort": "medium"}}
     }
   },
@@ -196,10 +202,14 @@ List each runtime for a client key. No parameters. A worker's capability token g
 }
 ```
 
-- `connectors` is `off` when the runtime keeps its own MCP servers and connectors away from workers, `on` when `connectors = true`, and `not enforced` when it is off in the configuration but the runtime cannot enforce it (Antigravity); see [Connectors](configuration.md#connectors).
+- `usage` shows plan availability. Job records separately report the worker's token usage. Both `runtimes` and `catalog` share a 60-second cache per runtime. A failed read returns `null` and adds a warning. Disabled, updating and stopping runtimes, Claude and OpenCode return `null` without reading a meter.
+- Codex reads `account/rateLimits/read`. Each available `primary` or `secondary` window reports the percent left, UTC reset time and duration in minutes. Missing times or durations are `null`. Optional `credits` contains the reported balance and flags when present. Only the count of available reset credits is exposed. The gateway never spends a reset credit.
+- Antigravity reads `agy usage`. A label such as `Gemini Models / Weekly Limit Remaining` identifies the group and window. The weekly window spans 10080 minutes and the five-hour window spans 300. An empty reset time becomes `null`.
+- OpenCode supports interrupt, resume, delete, peer delegation and negotiated steering. It has no native archive or background support. The model list starts with empty efforts. Once a session selects a model, its offered effort variants become available for new sessions.
+- `connectors` is `off` when the runtime keeps its own MCP servers and connectors away from workers, `on` when `connectors = true`, and `not enforced` when it is off in the configuration but enforcement is unavailable or unverified (Antigravity and OpenCode); see [Connectors](configuration.md#connectors).
 - `contract_state` is `ok` or `failed` for the CLI version installed now, or `unchecked` when no check covers that version yet. `contract_reason` is set only when the state is `failed`.
 - `activity` is `updating` or `stopping` while `gw-admin runtimes update` holds the runtime, `checking` while a check runs, else null.
-- `disabled_reason` names why a runtime is off: `disabled in configuration`, `CLI not found at <cli>`, `not logged in`, or `contract check failed on <version>: <reason>`.
+- `disabled_reason` names why a runtime is off: `disabled in configuration`, `CLI not found at <cli>`, `not logged in`, an unsupported CLI version, or `contract check failed on <version>: <reason>`.
 - Version and login status are cached for 60 seconds, model lists for 10 minutes; a failed model listing returns the last known list with a warning.
 - No field reports the latest available CLI version: no vendor documents a command for it.
 

@@ -366,3 +366,15 @@ def test_connectors_follow_the_runtime_config(tmp_path, monkeypatch: pytest.Monk
     on = CodexRuntime(RuntimeConfig(cli="/usr/bin/codex", connectors=True)).mcp_plan(spec(env={"GW_CAP_TOKEN": "t"}))
     assert "apps off" in off.detail and "user MCP servers off" in off.detail and "apps off" not in on.detail
     assert mcp_plan("/usr/bin/codex", spec(), (), connectors=False).gateway_entries == (TEAM_ENTRY,)
+
+
+def test_usage_optional_fields_and_reset_count():
+    from gw_runtime_codex import parse_usage
+
+    report = parse_usage({"rateLimits": {"primary": {"usedPercent": 1, "windowDurationMins": 10080},
+                                         "secondary": None, "credits": None},
+                          "rateLimitResetCredits": {"availableCount": 0, "credits": [{"id": "private"}]}})
+    assert report == {"windows": [{"label": "primary", "percent_left": 99, "resets_at": None,
+                                   "window_minutes": 10080}], "credits": {"available_reset_credits": 0}}
+    with pytest.raises(ValueError):
+        parse_usage({"rateLimits": {}})

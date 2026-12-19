@@ -788,7 +788,7 @@ def test_t0602_93_codex_message_for_a_runtime_tool(gateway_factory, tmp_path: Pa
 
 RUNTIME_ENTRY_KEYS = {"cli", "version", "logged_in", "auth_method", "approvals", "connectors", "supports", "unsupported",
                       "disabled", "disabled_reason", "contract_state", "contract_checked_at",
-                      "contract_cli_version", "contract_reason", "activity", "models"}
+                      "contract_cli_version", "contract_reason", "activity", "models", "usage"}
 
 
 def test_t0602_94_runtimes_tool(gateway: Gateway, workdir: Path) -> None:

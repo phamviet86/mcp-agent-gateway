@@ -570,6 +570,21 @@ dependencies = [
 requires-dist = [{ name = "gw-tooling", directory = "packages/fastmcp" }]
 
 [[package]]
+name = "gw-runtime-opencode"
+version = "1.0.0"
+source = { directory = "packages/opencode-acp" }
+dependencies = [
+    { name = "agent-client-protocol" },
+    { name = "gw-tooling" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "agent-client-protocol", specifier = "==1.1.0" },
+    { name = "gw-tooling", directory = "packages/fastmcp" },
+]
+
+[[package]]
 name = "gw-store"
 version = "1.0.0"
 source = { directory = "packages/sqlite" }
@@ -898,6 +913,7 @@ dependencies = [
     { name = "gw-runtime-antigravity" },
     { name = "gw-runtime-claude" },
     { name = "gw-runtime-codex" },
+    { name = "gw-runtime-opencode" },
     { name = "gw-store" },
     { name = "gw-tooling" },
     { name = "starlette" },
@@ -925,6 +941,7 @@ requires-dist = [
     { name = "gw-runtime-antigravity", directory = "packages/antigravity-acp" },
     { name = "gw-runtime-claude", directory = "packages/claude-agent-sdk" },
     { name = "gw-runtime-codex", directory = "packages/codex-app-server" },
+    { name = "gw-runtime-opencode", directory = "packages/opencode-acp" },
     { name = "gw-store", directory = "packages/sqlite" },
     { name = "gw-tooling", directory = "packages/fastmcp" },
     { name = "starlette", specifier = "==1.10.0" },

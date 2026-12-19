@@ -67,7 +67,7 @@ services:
       - sh
       - -c
       - >-
-        rc=0; for p in sqlite gateway-team-jobs gateway-api-keys fastmcp claude-agent-sdk codex-app-server antigravity-acp pytest;
+        rc=0; for p in sqlite gateway-team-jobs gateway-api-keys fastmcp claude-agent-sdk codex-app-server antigravity-acp opencode-acp pytest;
         do echo "== $$p"; (cd /project/app/packages/$$p && pytest -q -rs) || rc=1; done; exit $$rc
   build:
     image: mcp-agent-gateway-tests

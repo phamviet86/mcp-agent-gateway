@@ -67,14 +67,15 @@ audit_retention_days = 90
 #            workers start in their cwd and may write and run commands anywhere the task needs. claude
 #            answers each permission prompt with allow, codex runs with approvalPolicy "never" and sandbox
 #            "danger-full-access" and accepts every approval request, antigravity selects "allow once" or
-#            else "allow always". Only your own CLI deny rules can still stop an action.
+#            else "allow always". OpenCode selects "once" and has no OS sandbox. Only your own CLI deny rules can still stop an action.
 
 # connectors, one default in [runtimes] and one optional override per runtime; false when the key is absent.
 # false keeps the CLI's own MCP servers and connectors away from workers (the gateway's own team entry, skills,
 # and the built-in tools stay): claude starts in strict MCP mode with ENABLE_CLAUDEAI_MCP_SERVERS=false, codex
 # gets -c features.apps=false and enabled=false on each [mcp_servers.<name>] of ~/.codex/config.toml.
 # antigravity cannot be limited by the gateway (not enforced; it logs a warning at start). true leaves a
-# runtime's connectors as its CLI has them.
+# runtime's connectors as its CLI has them. OpenCode gets an mcp.use deny policy with a team exception.
+# Its enforcement has not been verified, so the tools report "not enforced".
 
 # Contract checks (ADR 0024): before the first job on a new CLI version the gateway checks that runtime once and
 # refuses its jobs while the check fails; `gw-admin runtimes check` and `gw-admin runtimes update` run it by hand.
@@ -99,3 +100,10 @@ approvals = "auto"
 enabled = true
 cli = "/usr/local/bin/agy"
 approvals = "auto"
+
+[runtimes.opencode]
+enabled = false
+cli = "/Users/me/.opencode/bin/opencode"  # V2 only
+approvals = "auto"
+connectors = false
+# default_model = "opencode/big-pickle"  # otherwise the first id from opencode models --standalone

@@ -45,7 +45,7 @@ from mcp_gateway.settings import (
     teams_dir,
 )
 
-SETUP_RUNTIMES = {"claude": "claude", "codex": "codex", "antigravity": "agy"}   # runtime -> CLI name on PATH
+SETUP_RUNTIMES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode"}   # runtime -> CLI name on PATH
 ADAPTER_VAR = "GW_SETUP_ADAPTER"
 TERMS_LINE = ("note: the gateway runs these runtimes unattended on your accounts, and each contract check spent "
               "model usage; read each vendor's current terms for unattended and automated use, Google's for Antigravity "
@@ -171,10 +171,14 @@ async def check_runtime(name: str, entry: dict[str, Any], root: str) -> Outcome:
         return Outcome(name, configured, None, approvals, False,
                        f"CLI not found: no executable {SETUP_RUNTIMES[name]} on PATH"
                        + (f" or at {configured}" if configured else ""))
-    version = await first_version_line(cli)
-    runtime = build_adapter(name, cli, approvals, os.environ.get(ADAPTER_VAR) or None)
+    version = None if name == "opencode" else await first_version_line(cli)
+    runtime = build_adapter(name, cli, approvals, os.environ.get(ADAPTER_VAR) or None,
+                            entry.get("connectors", False), entry.get("default_model"))
     try:
         status = await asyncio.wait_for(runtime.probe(), 30)
+        version = version or status.version
+        if status.version is None:
+            return Outcome(name, cli, version, approvals, False, status.detail)
         if status.logged_in is False:
             return Outcome(name, cli, version, approvals, False, f"not logged in ({status.detail})")
         result = await contract_check(runtime, root)
@@ -204,8 +208,13 @@ def setup(args: argparse.Namespace, out: TextIO, err: TextIO, clock: Any = None)
     raw = raw or {}
     work = roots[0] if roots else _team_root(raw)
     tables: dict[str, Any] = raw["runtimes"] if isinstance(raw.get("runtimes"), dict) else {}
-    outcomes = [asyncio.run(check_runtime(name, dict(tables.get(name) or {}), work))
-                for name in SETUP_RUNTIMES]
+    outcomes = []
+    for name in SETUP_RUNTIMES:
+        entry = dict(tables.get(name) or {})
+        entry.setdefault("connectors", tables.get("connectors", False))
+        if name == "opencode":
+            print("OpenCode has no OS sandbox. Its commands run with the service user's access.", file=out, flush=True)
+        outcomes.append(asyncio.run(check_runtime(name, entry, work)))
     for item in outcomes:
         print(item.line(), file=out)
     print(TERMS_LINE, file=out)

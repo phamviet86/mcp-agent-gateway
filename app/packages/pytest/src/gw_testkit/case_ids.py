@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-ROW = re.compile(r"^\|\s*(T\d{4}-\d{2})\s*\|.*\|\s*([a-z-]+)\s*\|\s*$")
-TEST_CASE = re.compile(r"^test_(t\d{4})_(\d{2})(?:_[a-z0-9_]+)?$")
+ROW = re.compile(r"^\|\s*(T\d{4}-\d{2,})\s*\|.*\|\s*([a-z-]+)\s*\|\s*$")
+TEST_CASE = re.compile(r"^test_(t\d{4})_(\d{2,})(?:_[a-z0-9_]+)?$")
 LOCAL_LEVELS = ("real-local", "simulated")
 
 

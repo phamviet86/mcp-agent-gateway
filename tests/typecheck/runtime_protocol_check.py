@@ -9,6 +9,7 @@ from __future__ import annotations
 from gw_runtime_antigravity import AntigravityRuntime
 from gw_runtime_claude import ClaudeRuntime
 from gw_runtime_codex import CodexRuntime
+from gw_runtime_opencode import OpenCodeRuntime
 from gw_testkit.fake_runtime import FakeBareRuntime, FakeRuntime
 from gw_tooling.runtime_api import AgentRuntime, RuntimeConfig
 
@@ -19,4 +20,4 @@ def adapters(config: RuntimeConfig) -> list[AgentRuntime]:
     claude: AgentRuntime = ClaudeRuntime(config)
     codex: AgentRuntime = CodexRuntime(config)
     antigravity: AgentRuntime = AntigravityRuntime(config)
-    return [fake, bare, claude, codex, antigravity]
+    return [fake, bare, claude, codex, antigravity, OpenCodeRuntime(config)]
