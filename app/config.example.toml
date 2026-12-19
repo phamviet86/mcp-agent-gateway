@@ -106,4 +106,4 @@ enabled = false
 cli = "/Users/me/.opencode/bin/opencode"  # V2 only
 approvals = "auto"
 connectors = false
-# default_model = "opencode/big-pickle"  # otherwise the first id from opencode models --standalone
+# default_model = "opencode/big-pickle"  # otherwise the first free opencode/ model, else the first id listed

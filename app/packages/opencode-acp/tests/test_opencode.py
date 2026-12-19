@@ -44,3 +44,26 @@ def test_connector_policy(monkeypatch):
         {"action": "mcp.use", "resource": "*", "effect": "deny"},
         {"action": "mcp.use", "resource": TEAM_ENTRY, "effect": "allow"},
     ]
+
+
+def test_paid_model_is_never_the_silent_default(monkeypatch):
+    import asyncio
+
+    from gw_runtime_opencode import OpenCodeRuntime
+
+    listing = "anthropic/claude-fable-5\nopenai/gpt-6.3-astra\nopencode/big-pickle\nopencode/other-free\n"
+
+    async def fake_command(self, *args, timeout=5):
+        return 0, listing
+
+    monkeypatch.setattr(OpenCodeRuntime, "_command", fake_command)
+    models = asyncio.run(OpenCodeRuntime(RuntimeConfig("/cli")).models())
+    assert [m for m, spec in models.items() if spec["default"]] == ["opencode/big-pickle"]
+    named = asyncio.run(OpenCodeRuntime(RuntimeConfig("/cli", default_model="openai/gpt-6.3-astra")).models())
+    assert named["openai/gpt-6.3-astra"]["default"]
+    monkeypatch.setattr(OpenCodeRuntime, "_command", lambda self, *a, timeout=5: _paid_only())
+    assert asyncio.run(OpenCodeRuntime(RuntimeConfig("/cli")).models())["anthropic/claude-fable-5"]["default"]
+
+
+async def _paid_only():
+    return 0, "anthropic/claude-fable-5\nopenai/gpt-6.3-astra\n"

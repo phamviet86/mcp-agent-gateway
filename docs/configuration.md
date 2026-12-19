@@ -161,7 +161,7 @@ One `[runtimes.<name>]` table per runtime. Known names: `claude`, `codex`, `anti
 | `cli` | string | `""` | Absolute path when `enabled = true`, from `command -v claude`, `command -v codex`, `command -v agy`, or `command -v opencode`. A missing file disables the runtime with a warning instead of an error |
 | `approvals` | string | `"auto"` | `"auto"` or `"cli"`; see [Approvals modes](#approvals-modes) |
 | `connectors` | boolean | `[runtimes] connectors` (`false`) | `false` limits inherited MCP servers and connectors where supported; `true` leaves them as the CLI has them; see [Connectors](#connectors) |
-| `default_model` | string | first model listed | OpenCode only. Use a non-empty `provider/model` ID listed by `opencode models --standalone`. An unknown ID fails the model check |
+| `default_model` | string | first free `opencode/` model, else the first model listed | OpenCode only. A model that costs money is never the default unless named here. Use a non-empty `provider/model` ID listed by `opencode models --standalone`. An unknown ID fails the model check |
 
 Use OpenCode V2. The example and Docker seed disable it. The `gw-admin setup` command enables it after a successful check, as it does for other runtimes. To leave it off, set `enabled = false` after setup. The adapter uses the service user's OpenCode login, data, and project settings. It sets `OPENCODE_DISABLE_AUTOUPDATE=1` in the child process.
 

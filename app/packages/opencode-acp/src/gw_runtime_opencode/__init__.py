@@ -190,7 +190,9 @@ class OpenCodeRuntime:
         ids = model_ids(output)
         if not ids:
             return {}
-        default = self.config.default_model or ids[0]
+        # A model that costs money is never the silent default: prefer OpenCode's free models.
+        free = [model for model in ids if model.startswith("opencode/")]
+        default = self.config.default_model or (free[0] if free else ids[0])
         if default not in ids:
             raise InvalidOption(f"OpenCode default_model {default} is not listed by opencode models")
         return {model: {"efforts": self.efforts.setdefault(model, []), "default": model == default,
