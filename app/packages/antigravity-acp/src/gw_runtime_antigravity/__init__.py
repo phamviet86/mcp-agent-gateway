@@ -142,19 +142,49 @@ def parse_models(stdout: str) -> dict[str, ModelSpec]:
     return models
 
 
+USAGE_WINDOW_MINUTES = {"Weekly Limit Remaining": 10080, "Five Hour Limit Remaining": 300}
+
+
+def parse_usage_line(line: str) -> dict[str, object]:
+    """One `<group>\\t<window>\\t<remaining>[\\t<reset ISO>]` line of `agy usage` as a usage window.
+
+    A remaining value that is not a percentage, such as `disabled`, gives `percent_left: 0` and `state` set to
+    that word in lower case. A missing or empty reset time gives `resets_at: None`, and an unknown window label
+    gives `window_minutes: None`. Raises ValueError for a line with too few fields, an out-of-range percentage,
+    or an unreadable reset time.
+    """
+    fields = [field.strip() for field in line.split("\t")]
+    if len(fields) < 3 or not fields[0] or not fields[1] or not fields[2]:
+        raise ValueError("usage line has too few fields")
+    group, label, remaining = fields[:3]
+    reset = fields[3] if len(fields) > 3 else ""
+    window: dict[str, object] = {"label": f"{group} / {label}", "percent_left": 0.0, "resets_at": None,
+                                 "window_minutes": USAGE_WINDOW_MINUTES.get(label)}
+    if remaining.endswith("%"):
+        left = float(remaining.removesuffix("%"))
+        if not 0 <= left <= 100:
+            raise ValueError("invalid usage percentage")
+        window["percent_left"] = left
+    else:
+        window["state"] = remaining.lower()
+    if reset:
+        window["resets_at"] = datetime.fromisoformat(reset).astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return window
+
+
 def parse_usage(output: str) -> dict[str, object]:
+    """Every readable line of `agy usage` as a window; a line that cannot be read is skipped, not fatal.
+
+    Raises ValueError only when no line gives a window.
+    """
     windows = []
-    minutes = {"Weekly Limit Remaining": 10080, "Five Hour Limit Remaining": 300}
     for line in output.splitlines():
         if not line.strip():
             continue
-        group, label, percent, reset = line.split("\t")
-        left = float(percent.removesuffix("%"))
-        if not percent.endswith("%") or not 0 <= left <= 100:
-            raise ValueError("invalid usage percentage")
-        when = datetime.fromisoformat(reset).astimezone(UTC).isoformat().replace("+00:00", "Z") if reset else None
-        windows.append({"label": f"{group} / {label}", "percent_left": left,
-                        "resets_at": when, "window_minutes": minutes[label]})
+        try:
+            windows.append(parse_usage_line(line))
+        except ValueError:
+            continue
     if not windows:
         raise ValueError("empty usage report")
     return {"windows": windows}
