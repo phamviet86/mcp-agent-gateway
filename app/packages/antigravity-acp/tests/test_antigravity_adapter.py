@@ -256,3 +256,57 @@ def test_usage_timezones_and_malformed_lines():
     for bad in ("", "error", "Gemini Models\tWeekly Limit Remaining\t101%\t"):
         with pytest.raises(ValueError):
             parse_usage(bad)
+
+
+AGY_USAGE_2026_12_20 = (
+    "Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-27T05:36:03Z\n"
+    "Gemini Models\tFive Hour Limit Remaining\t96%\t2026-12-20T15:06:57Z\n"
+    "Claude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-26T04:39:32Z\n"
+    "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\n"
+)
+
+
+def test_usage_disabled_window_without_reset():
+    """The `agy usage` output of 2026-12-20: `disabled` and no reset time no longer drop the report."""
+    from gw_runtime_antigravity import parse_usage
+
+    assert parse_usage(AGY_USAGE_2026_12_20)["windows"] == [
+        {"label": "Gemini Models / Weekly Limit Remaining", "percent_left": 99.0,
+         "resets_at": "2026-12-27T05:36:03Z", "window_minutes": 10080},
+        {"label": "Gemini Models / Five Hour Limit Remaining", "percent_left": 96.0,
+         "resets_at": "2026-12-20T15:06:57Z", "window_minutes": 300},
+        {"label": "Claude and GPT models / Weekly Limit Remaining", "percent_left": 0.0,
+         "resets_at": "2026-12-26T04:39:32Z", "window_minutes": 10080},
+        {"label": "Claude and GPT models / Five Hour Limit Remaining", "percent_left": 0.0,
+         "resets_at": None, "window_minutes": 300, "state": "disabled"},
+    ]
+
+
+def test_usage_bad_line_keeps_other_windows():
+    from gw_runtime_antigravity import parse_usage
+
+    output = ("garbage\n"
+              "Gemini Models\tWeekly Limit Remaining\t150%\t2026-12-27T05:36:03Z\n"
+              "Gemini Models\tWeekly Limit Remaining\t50%\tnot-a-date\n"
+              + AGY_USAGE_2026_12_20 +
+              "New Group\tMonthly Limit Remaining\t40%\t\n")
+    windows = parse_usage(output)["windows"]
+    assert [w["label"] for w in windows] == [
+        "Gemini Models / Weekly Limit Remaining", "Gemini Models / Five Hour Limit Remaining",
+        "Claude and GPT models / Weekly Limit Remaining", "Claude and GPT models / Five Hour Limit Remaining",
+        "New Group / Monthly Limit Remaining"]
+    assert windows[-1] == {"label": "New Group / Monthly Limit Remaining", "percent_left": 40.0,
+                           "resets_at": None, "window_minutes": None}
+
+
+def test_runtime_usage_reads_disabled_window(monkeypatch):
+    import gw_runtime_antigravity as module
+
+    async def fake_status(argv, **_kwargs):
+        assert argv == ["/u/agy", "usage"]
+        return 0, AGY_USAGE_2026_12_20
+
+    monkeypatch.setattr(module, "run_status_command", fake_status)
+    report = asyncio.run(module.AntigravityRuntime(RuntimeConfig(cli="/u/agy")).usage())
+    assert len(report["windows"]) == 4
+    assert report["windows"][3]["state"] == "disabled"
